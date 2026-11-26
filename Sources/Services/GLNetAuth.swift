@@ -19,8 +19,16 @@ final class GLNetAuth {
     private struct ChallengeResp: Decodable {
         struct Result: Decodable {
             let alg: Int?
+            let hashMethod: String?
             let salt: String
             let nonce: String
+
+            enum CodingKeys: String, CodingKey {
+                case alg
+                case hashMethod = "hash-method"
+                case salt
+                case nonce
+            }
         }
         let result: Result?
     }
@@ -65,7 +73,12 @@ final class GLNetAuth {
             cipher = sha256Crypt(password: password, salt: res1.salt)
         }
         let raw = "\(username):\(cipher):\(res1.nonce)"
-        let hash = Insecure.MD5.hash(data: Data(raw.utf8)).map { String(format: "%02x", $0) }.joined()
+        let hash: String
+        if res1.hashMethod == "sha256" {
+            hash = SHA256.hash(data: Data(raw.utf8)).map { String(format: "%02x", $0) }.joined()
+        } else {
+            hash = Insecure.MD5.hash(data: Data(raw.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
 
         // 3. Login
         let loginBody: [String: Any] = [
