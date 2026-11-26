@@ -4,6 +4,7 @@ struct QueryLogView: View {
     @EnvironmentObject var client: AGHClient
     @State private var searchText = ""
     @State private var onlyBlocked = false
+    @State private var isLive = true
 
     private var filtered: [QueryLogItem] {
         client.queryLog.filter { item in
@@ -43,7 +44,15 @@ struct QueryLogView: View {
                                     .foregroundStyle(.secondary)
                             }
                         }
-                        HStack {
+                        HStack(spacing: 6) {
+                            if !item.formattedTime.isEmpty {
+                                Text(item.formattedTime)
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                Text("·")
+                                    .font(.caption)
+                                    .foregroundStyle(.tertiary)
+                            }
                             Text(item.displayClient)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
@@ -72,7 +81,36 @@ struct QueryLogView: View {
             }
             .searchable(text: $searchText, prompt: "Домен или устройство")
             .navigationTitle("Журнал запросов")
-            .refreshable { await client.refreshAll() }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        isLive.toggle()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(isLive ? Color.green : Color.secondary)
+                                .frame(width: 8, height: 8)
+                            Text(isLive ? "Live" : "Пауза")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(
+                            (isLive ? Color.green : Color.secondary).opacity(0.16),
+                            in: Capsule()
+                        )
+                    }
+                    .tint(isLive ? .green : .secondary)
+                }
+            }
+            .refreshable { await client.refreshQueryLogOnly() }
+            .task(id: isLive) {
+                guard isLive else { return }
+                while !Task.isCancelled {
+                    await client.refreshQueryLogOnly()
+                    try? await Task.sleep(nanoseconds: 2_000_000_000)
+                }
+            }
         }
     }
 }

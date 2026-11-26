@@ -108,6 +108,14 @@ final class AGHClient: ObservableObject {
         return data
     }
 
+    func refreshQueryLogOnly() async {
+        guard let data = try? await request("/control/querylog?limit=120"),
+              let decoded = try? JSONDecoder().decode(QueryLogResponse.self, from: data) else {
+            return
+        }
+        self.queryLog = decoded.data
+    }
+
     func refreshAll() async {
         isLoading = true
         lastError = nil

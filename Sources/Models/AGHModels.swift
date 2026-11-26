@@ -69,6 +69,35 @@ struct QueryLogItem: Codable, Identifiable {
         if let name = client_info?.name, !name.isEmpty { return name }
         return client
     }
+
+    var formattedTime: String {
+        if let date = Self.isoFractional.date(from: time) ?? Self.isoPlain.date(from: time) {
+            return Self.hhmmss.string(from: date)
+        }
+        if let tIdx = time.firstIndex(of: "T") {
+            let afterT = time[time.index(after: tIdx)...]
+            return String(afterT.prefix(8))
+        }
+        return ""
+    }
+
+    private static let isoFractional: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return f
+    }()
+
+    private static let isoPlain: ISO8601DateFormatter = {
+        let f = ISO8601DateFormatter()
+        f.formatOptions = [.withInternetDateTime]
+        return f
+    }()
+
+    private static let hhmmss: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        return f
+    }()
 }
 
 struct ClientInfoShort: Codable {
