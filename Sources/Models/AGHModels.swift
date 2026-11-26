@@ -1,0 +1,132 @@
+import Foundation
+
+enum AuthMode: String, Codable, CaseIterable, Identifiable {
+    case glinet = "glinet"
+    case standard = "standard"
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .glinet: return "GL.iNet (Flint 4 / OpenWrt)"
+        case .standard: return "Обычный AdGuard Home"
+        }
+    }
+}
+
+struct ServerConfig: Codable, Equatable {
+    var baseURL: String       // e.g. http://192.168.8.1:3000
+    var routerURL: String     // e.g. http://192.168.8.1 (for GL.iNet /rpc)
+    var username: String
+    var password: String
+    var authMode: AuthMode
+}
+
+struct AGHStatus: Codable {
+    let protection_enabled: Bool
+    let protection_disabled_duration: Int64?
+    let running: Bool
+    let version: String?
+    let dns_port: Int?
+}
+
+struct AGHStats: Codable {
+    let num_dns_queries: Int
+    let num_blocked_filtering: Int
+    let num_replaced_safebrowsing: Int
+    let num_replaced_parental: Int
+    let num_replaced_safesearch: Int
+    let avg_processing_time: Double
+    let dns_queries: [Int]?
+    let blocked_filtering: [Int]?
+    let top_queried_domains: [[String: Int]]?
+    let top_blocked_domains: [[String: Int]]?
+    let top_clients: [[String: Int]]?
+}
+
+struct QueryLogResponse: Codable {
+    let data: [QueryLogItem]
+    let oldest: String?
+}
+
+struct QueryLogItem: Codable, Identifiable {
+    var id: String { "\(time)-\(question.name)-\(client)" }
+    let time: String
+    let client: String
+    let client_info: ClientInfoShort?
+    let question: DNSQuestion
+    let reason: String
+    let elapsedMs: String?
+    let status: String?
+    let upstream: String?
+    let cached: Bool?
+    let rules: [QueryRule]?
+
+    var isBlocked: Bool {
+        reason.hasPrefix("Filtered") || reason == "SafeBrowsing" || reason == "Parental"
+    }
+
+    var displayClient: String {
+        if let name = client_info?.name, !name.isEmpty { return name }
+        return client
+    }
+}
+
+struct ClientInfoShort: Codable {
+    let name: String?
+}
+
+struct DNSQuestion: Codable {
+    let name: String
+    let type: String?
+}
+
+struct QueryRule: Codable {
+    let text: String?
+    let filter_list_id: Int?
+}
+
+struct FilteringStatus: Codable {
+    let enabled: Bool
+    let interval: Int
+    let filters: [FilterList]?
+    let user_rules: [String]?
+}
+
+struct FilterList: Codable, Identifiable {
+    let id: Int
+    let url: String
+    let name: String
+    let rules_count: Int
+    let enabled: Bool
+    let last_updated: String?
+}
+
+struct ClientsResponse: Codable {
+    let clients: [AGHClientItem]?
+    let auto_clients: [AutoClientItem]?
+}
+
+struct AGHClientItem: Codable, Identifiable {
+    var id: String { name }
+    let name: String
+    let ids: [String]
+    let use_global_settings: Bool?
+    let filtering_enabled: Bool?
+}
+
+struct AutoClientItem: Codable, Identifiable {
+    var id: String { ip }
+    let ip: String
+    let name: String?
+    let source: String?
+}
+
+struct DNSInfo: Codable {
+    let upstream_mode: String?
+    let cache_enabled: Bool?
+    let cache_size: Int?
+    let cache_ttl_min: Int?
+    let cache_ttl_max: Int?
+    let cache_optimistic: Bool?
+    let ratelimit: Int?
+}
