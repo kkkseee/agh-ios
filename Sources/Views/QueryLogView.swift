@@ -73,6 +73,11 @@ struct QueryLogView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .onAppear {
+                        if item.id == filtered.last?.id {
+                            Task { await client.loadMoreQueryLog() }
+                        }
+                    }
                     .swipeActions(edge: .trailing) {
                         if item.isBlocked {
                             Button("Разрешить") {
@@ -86,6 +91,14 @@ struct QueryLogView: View {
                             .tint(.red)
                         }
                     }
+                }
+                if client.isLoadingMoreLog {
+                    HStack {
+                        Spacer()
+                        ProgressView()
+                        Spacer()
+                    }
+                    .listRowBackground(Color.clear)
                 }
             }
             .searchable(text: $searchText, prompt: "Домен или устройство")
@@ -166,6 +179,14 @@ private struct QueryDetailSheet: View {
                     }
                     LabeledContent("Тип", value: item.question.type ?? "A")
                     LabeledContent("Протокол", value: item.protocolLabel)
+                }
+
+                if let tracker = TrackerLookup.find(item.question.name) {
+                    Section("Известный трекер") {
+                        LabeledContent("Имя", value: tracker.name)
+                        LabeledContent("Категория", value: tracker.category)
+                        LabeledContent("Источник трекинга", value: tracker.source)
+                    }
                 }
 
                 Section("Детали ответа") {

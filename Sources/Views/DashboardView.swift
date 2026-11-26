@@ -22,7 +22,7 @@ struct DashboardView: View {
                     if let stats = client.stats {
                         metricsGrid(stats)
                         hourlyChart(stats)
-                        topListCard(title: "Топ устройств", items: stats.top_clients ?? [], color: .blue)
+                        topListCard(title: "Топ устройств", items: stats.top_clients ?? [], color: .blue, resolveClients: true)
                         topListCard(title: "Топ заблокированных", items: stats.top_blocked_domains ?? [], color: .red)
                         topListCard(title: "Топ доменов", items: stats.top_queried_domains ?? [], color: .green)
                     }
@@ -143,17 +143,19 @@ struct DashboardView: View {
                         x: .value("Час", idx),
                         y: .value("Запросы", val)
                     )
-                    .foregroundStyle(.blue.opacity(0.25))
+                    .foregroundStyle(.blue.opacity(0.22))
                     LineMark(
                         x: .value("Час", idx),
-                        y: .value("Запросы", val)
+                        y: .value("Запросы", val),
+                        series: .value("Серия", "Всего")
                     )
                     .foregroundStyle(.blue)
                 }
                 ForEach(Array(blocked.enumerated()), id: \.offset) { idx, val in
                     LineMark(
                         x: .value("Час", idx),
-                        y: .value("Блок", val)
+                        y: .value("Блок", val),
+                        series: .value("Серия", "Блок")
                     )
                     .foregroundStyle(.red)
                 }
@@ -164,7 +166,7 @@ struct DashboardView: View {
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
     }
 
-    private func topListCard(title: String, items: [[String: Int]], color: Color) -> some View {
+    private func topListCard(title: String, items: [[String: Int]], color: Color, resolveClients: Bool = false) -> some View {
         let pairs: [(String, Int)] = items.prefix(6).compactMap { dict in
             guard let k = dict.keys.first, let v = dict[k] else { return nil }
             return (k, v)
@@ -177,11 +179,19 @@ struct DashboardView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
-                ForEach(pairs, id: \.0) { name, count in
+                ForEach(pairs, id: \.0) { rawName, count in
+                    let resolved = resolveClients ? client.deviceName(for: rawName) : nil
                     HStack {
-                        Text(name)
-                            .font(.subheadline)
-                            .lineLimit(1)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(resolved ?? rawName)
+                                .font(.subheadline)
+                                .lineLimit(1)
+                            if let resolved, resolved != rawName {
+                                Text(rawName)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
                         Spacer()
                         Text("\(count)")
                             .font(.subheadline.monospacedDigit().bold())

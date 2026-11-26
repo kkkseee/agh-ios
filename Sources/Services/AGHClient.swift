@@ -20,6 +20,8 @@ final class AGHClient: ObservableObject {
     @Published var status: AGHStatus?
     @Published var stats: AGHStats?
     @Published var queryLog: [QueryLogItem] = []
+    @Published var queryLogOldest: String?
+    @Published var isLoadingMoreLog = false
     @Published var filtering: FilteringStatus?
     @Published var clients: ClientsResponse?
     @Published var dnsInfo: DNSInfo?
@@ -113,7 +115,44 @@ final class AGHClient: ObservableObject {
               let decoded = try? JSONDecoder().decode(QueryLogResponse.self, from: data) else {
             return
         }
-        self.queryLog = decoded.data
+        if self.queryLog.count <= 120 {
+            self.queryLog = decoded.data
+            self.queryLogOldest = decoded.oldest
+        } else {
+            let freshIDs = Set(decoded.data.map { $0.id })
+            let tail = self.queryLog.filter { !freshIDs.contains($0.id) }
+            self.queryLog = decoded.data + tail
+        }
+    }
+
+    func loadMoreQueryLog() async {
+        guard !isLoadingMoreLog,
+              let oldest = queryLogOldest,
+              !oldest.isEmpty,
+              let encoded = oldest.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else {
+            return
+        }
+        isLoadingMoreLog = true
+        defer { isLoadingMoreLog = false }
+        guard let data = try? await request("/control/querylog?older_than=\(encoded)&limit=100"),
+              let decoded = try? JSONDecoder().decode(QueryLogResponse.self, from: data) else {
+            return
+        }
+        let existingIDs = Set(self.queryLog.map { $0.id })
+        let older = decoded.data.filter { !existingIDs.contains($0.id) }
+        self.queryLog.append(contentsOf: older)
+        self.queryLogOldest = decoded.oldest
+    }
+
+    func deviceName(for ip: String) -> String? {
+        if let saved = clients?.clients?.first(where: { $0.ids.contains(ip) }), !saved.name.isEmpty {
+            return saved.name
+        }
+        if let auto = clients?.auto_clients?.first(where: { $0.ip == ip }),
+           let name = auto.name, !name.isEmpty {
+            return name
+        }
+        return nil
     }
 
     func refreshAll() async {
@@ -131,7 +170,9 @@ final class AGHClient: ObservableObject {
             let decoder = JSONDecoder()
             self.status = try decoder.decode(AGHStatus.self, from: try await stData)
             self.stats = try decoder.decode(AGHStats.self, from: try await statsData)
-            self.queryLog = try decoder.decode(QueryLogResponse.self, from: try await logData).data
+            let logResp = try decoder.decode(QueryLogResponse.self, from: try await logData)
+            self.queryLog = logResp.data
+            self.queryLogOldest = logResp.oldest
             self.filtering = try decoder.decode(FilteringStatus.self, from: try await filtData)
             self.clients = try? decoder.decode(ClientsResponse.self, from: try await cliData)
             self.dnsInfo = try? decoder.decode(DNSInfo.self, from: try await dnsData)
