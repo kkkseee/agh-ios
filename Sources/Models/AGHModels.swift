@@ -52,6 +52,7 @@ struct QueryLogItem: Codable, Identifiable {
     var id: String { "\(time)-\(question.name)-\(client)" }
     let time: String
     let client: String
+    let client_proto: String?
     let client_info: ClientInfoShort?
     let question: DNSQuestion
     let reason: String
@@ -60,6 +61,7 @@ struct QueryLogItem: Codable, Identifiable {
     let upstream: String?
     let cached: Bool?
     let rules: [QueryRule]?
+    let answer: [DNSAnswer]?
 
     var isBlocked: Bool {
         reason.hasPrefix("Filtered") || reason == "SafeBrowsing" || reason == "Parental"
@@ -70,8 +72,23 @@ struct QueryLogItem: Codable, Identifiable {
         return client
     }
 
+    var protocolLabel: String {
+        switch (client_proto ?? "").lowercased() {
+        case "", "plain": return "Нешифрованный DNS"
+        case "doh": return "DNS-over-HTTPS"
+        case "dot": return "DNS-over-TLS"
+        case "doq": return "DNS-over-QUIC"
+        case "dnscrypt": return "DNSCrypt"
+        default: return client_proto ?? "DNS"
+        }
+    }
+
+    private var parsedDate: Date? {
+        Self.isoFractional.date(from: time) ?? Self.isoPlain.date(from: time)
+    }
+
     var formattedTime: String {
-        if let date = Self.isoFractional.date(from: time) ?? Self.isoPlain.date(from: time) {
+        if let date = parsedDate {
             return Self.hhmmss.string(from: date)
         }
         if let tIdx = time.firstIndex(of: "T") {
@@ -79,6 +96,20 @@ struct QueryLogItem: Codable, Identifiable {
             return String(afterT.prefix(8))
         }
         return ""
+    }
+
+    var formattedTimeWithMs: String {
+        if let date = parsedDate {
+            return Self.hhmmssMs.string(from: date)
+        }
+        return formattedTime
+    }
+
+    var formattedDate: String {
+        if let date = parsedDate {
+            return Self.ddmmyyyy.string(from: date)
+        }
+        return String(time.prefix(10))
     }
 
     private static let isoFractional: ISO8601DateFormatter = {
@@ -98,6 +129,24 @@ struct QueryLogItem: Codable, Identifiable {
         f.dateFormat = "HH:mm:ss"
         return f
     }()
+
+    private static let hhmmssMs: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss.SSS"
+        return f
+    }()
+
+    private static let ddmmyyyy: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "dd.MM.yyyy"
+        return f
+    }()
+}
+
+struct DNSAnswer: Codable {
+    let type: String?
+    let value: String?
+    let ttl: Int?
 }
 
 struct ClientInfoShort: Codable {

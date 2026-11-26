@@ -137,43 +137,77 @@ private struct QueryDetailSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("Домен") {
+                Section("Запрос") {
+                    if !item.formattedTimeWithMs.isEmpty {
+                        LabeledContent("Время", value: item.formattedTimeWithMs)
+                    }
+                    if !item.formattedDate.isEmpty {
+                        LabeledContent("Дата", value: item.formattedDate)
+                    }
+                    LabeledContent("Статус") {
+                        Text(item.isBlocked ? "Заблокировано" : "Разрешено")
+                            .fontWeight(.semibold)
+                            .foregroundStyle(item.isBlocked ? .red : .green)
+                    }
                     HStack {
-                        Text(item.question.name)
-                            .font(.body.weight(.semibold))
-                            .textSelection(.enabled)
+                        Text("Домен")
+                            .foregroundStyle(.secondary)
                         Spacer()
+                        Text(item.question.name)
+                            .font(.subheadline.weight(.semibold))
+                            .multilineTextAlignment(.trailing)
+                            .textSelection(.enabled)
                         Button {
                             UIPasteboard.general.string = item.question.name
                         } label: {
                             Image(systemName: "doc.on.doc")
                         }
-                    }
-                    LabeledContent("Статус") {
-                        Label(
-                            item.isBlocked ? "Заблокирован" : "Разрешён",
-                            systemImage: item.isBlocked ? "xmark.shield.fill" : "checkmark.shield.fill"
-                        )
-                        .foregroundStyle(item.isBlocked ? .red : .green)
-                    }
-                    LabeledContent("Причина", value: item.reason)
-                }
-
-                Section("Детали запроса") {
-                    if !item.formattedTime.isEmpty {
-                        LabeledContent("Время", value: item.formattedTime)
-                    }
-                    LabeledContent("Устройство", value: item.displayClient)
-                    if item.displayClient != item.client {
-                        LabeledContent("IP клиента", value: item.client)
+                        .buttonStyle(.borderless)
                     }
                     LabeledContent("Тип", value: item.question.type ?? "A")
-                    if let status = item.status, !status.isEmpty {
-                        LabeledContent("Ответ DNS", value: status)
-                    }
+                    LabeledContent("Протокол", value: item.protocolLabel)
+                }
+
+                Section("Детали ответа") {
                     if let ms = item.elapsedMs, let val = Double(ms) {
-                        LabeledContent("Время ответа", value: "\(String(format: "%.2f", val)) мс")
+                        LabeledContent("Затрачено", value: "\(String(format: "%.2f", val)) мс")
                     }
+                    if let rules = item.rules, !rules.isEmpty {
+                        ForEach(Array(rules.enumerated()), id: \.offset) { _, r in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Правило")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Text(r.text ?? "—")
+                                    .font(.caption.monospaced())
+                                    .textSelection(.enabled)
+                                if let listName = client.filterName(for: r.filter_list_id) {
+                                    Text(listName)
+                                        .font(.caption.italic())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                    if let answers = item.answer, !answers.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Ответ")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            ForEach(Array(answers.enumerated()), id: \.offset) { _, a in
+                                let t = a.type ?? "A"
+                                let v = a.value ?? ""
+                                let ttlStr = a.ttl != nil ? " (ttl=\(a.ttl!))" : ""
+                                Text("\(t): \(v)\(ttlStr)")
+                                    .font(.caption.monospaced())
+                                    .textSelection(.enabled)
+                            }
+                        }
+                    }
+                    if let status = item.status, !status.isEmpty {
+                        LabeledContent("Код ответа", value: status)
+                    }
+                    LabeledContent("Причина", value: item.reason)
                     if let cached = item.cached {
                         LabeledContent("Из кэша", value: cached ? "Да" : "Нет")
                     }
@@ -182,13 +216,10 @@ private struct QueryDetailSheet: View {
                     }
                 }
 
-                if let rules = item.rules, !rules.isEmpty {
-                    Section("Сработавшие правила") {
-                        ForEach(Array(rules.enumerated()), id: \.offset) { _, r in
-                            Text(r.text ?? "—")
-                                .font(.caption.monospaced())
-                                .textSelection(.enabled)
-                        }
+                Section("Информация о клиенте") {
+                    LabeledContent("IP-адрес", value: item.client)
+                    if item.displayClient != item.client {
+                        LabeledContent("Имя", value: item.displayClient)
                     }
                 }
 
@@ -207,7 +238,7 @@ private struct QueryDetailSheet: View {
                                 ProgressView()
                             } else {
                                 Label(
-                                    item.isBlocked ? "Разблокировать домен" : "Заблокировать домен",
+                                    item.isBlocked ? "Разблокировать" : "Заблокировать",
                                     systemImage: item.isBlocked ? "checkmark.circle.fill" : "hand.raised.fill"
                                 )
                                 .font(.headline)
@@ -216,6 +247,32 @@ private struct QueryDetailSheet: View {
                         }
                     }
                     .tint(item.isBlocked ? .green : .red)
+                    .disabled(isUpdating)
+
+                    Button {
+                        isUpdating = true
+                        Task {
+                            await client.toggleBlockDomain(
+                                item.question.name,
+                                block: !item.isBlocked,
+                                clientIP: item.client
+                            )
+                            isUpdating = false
+                            dismiss()
+                        }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            Text(
+                                item.isBlocked
+                                    ? "Разблокировать только для этого клиента"
+                                    : "Заблокировать только для этого клиента"
+                            )
+                            .font(.subheadline.weight(.medium))
+                            Spacer()
+                        }
+                    }
+                    .tint(.primary)
                     .disabled(isUpdating)
                 }
             }

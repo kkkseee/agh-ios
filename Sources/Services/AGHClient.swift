@@ -196,9 +196,16 @@ final class AGHClient: ObservableObject {
         }
     }
 
-    func toggleBlockDomain(_ domain: String, block: Bool) async {
+    func toggleBlockDomain(_ domain: String, block: Bool, clientIP: String? = nil) async {
         let clean = domain.trimmingCharacters(in: CharacterSet(charactersIn: "."))
-        let rule = block ? "||\(clean)^" : "@@||\(clean)^"
+        let suffix = (clientIP != nil && !(clientIP ?? "").isEmpty) ? "$client=\(clientIP!)" : ""
+        let rule = block ? "||\(clean)^\(suffix)" : "@@||\(clean)^\(suffix)"
         await addUserRule(rule)
+    }
+
+    func filterName(for id: Int?) -> String? {
+        guard let id else { return nil }
+        if id == 0 { return "Пользовательские правила" }
+        return filtering?.filters?.first(where: { $0.id == id })?.name
     }
 }
