@@ -9,6 +9,12 @@ struct QueryLogView: View {
 
     private var filtered: [QueryLogItem] {
         client.queryLog.filter { item in
+            if let ipFilter = client.logClientFilterIP, !ipFilter.isEmpty {
+                let nameFilter = client.logClientFilterName ?? ""
+                if item.client != ipFilter && (nameFilter.isEmpty || item.displayClient != nameFilter) {
+                    return false
+                }
+            }
             if onlyBlocked && !item.isBlocked { return false }
             if !searchText.isEmpty {
                 let q = searchText.lowercased()
@@ -22,8 +28,29 @@ struct QueryLogView: View {
     var body: some View {
         NavigationStack {
             List {
+                if let ipFilter = client.logClientFilterIP {
+                    HStack(spacing: 8) {
+                        Image(systemName: "desktopcomputer")
+                            .foregroundStyle(.green)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(client.logClientFilterName ?? ipFilter)
+                                .font(.subheadline.weight(.semibold))
+                            Text("Живой журнал устройства · \(ipFilter)")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Все") {
+                            client.clearLogClientFilter()
+                        }
+                        .font(.caption.bold())
+                        .buttonStyle(.bordered)
+                    }
+                    .listRowBackground(Color.green.opacity(0.12))
+                }
+
                 Picker("Фильтр", selection: $onlyBlocked) {
-                    Text("Все (\(client.queryLog.count))").tag(false)
+                    Text("Все (\(filtered.count))").tag(false)
                     Text("Заблокированные").tag(true)
                 }
                 .pickerStyle(.segmented)

@@ -83,12 +83,12 @@ struct QueryLogItem: Codable, Identifiable {
         }
     }
 
-    private var parsedDate: Date? {
+    var queryDate: Date? {
         Self.isoFractional.date(from: time) ?? Self.isoPlain.date(from: time)
     }
 
     var formattedTime: String {
-        if let date = parsedDate {
+        if let date = queryDate {
             return Self.hhmmss.string(from: date)
         }
         if let tIdx = time.firstIndex(of: "T") {
@@ -99,14 +99,14 @@ struct QueryLogItem: Codable, Identifiable {
     }
 
     var formattedTimeWithMs: String {
-        if let date = parsedDate {
+        if let date = queryDate {
             return Self.hhmmssMs.string(from: date)
         }
         return formattedTime
     }
 
     var formattedDate: String {
-        if let date = parsedDate {
+        if let date = queryDate {
             return Self.ddmmyyyy.string(from: date)
         }
         return String(time.prefix(10))
@@ -207,4 +207,31 @@ struct DNSInfo: Codable {
     let cache_ttl_max: Int?
     let cache_optimistic: Bool?
     let ratelimit: Int?
+}
+
+struct OnlineDevice: Codable, Identifiable {
+    var id: String { ip }
+    let ip: String
+    let mac: String
+    let state: String
+    let host: String
+}
+
+struct OnlineDevicesResponse: Codable {
+    let online: [OnlineDevice]
+}
+
+enum StatsPeriod: String, CaseIterable, Identifiable {
+    case allTime = "all"
+    case today = "today"
+    case day = "day"
+
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .allTime: return "Всё время"
+        case .today: return "Сегодня"
+        case .day: return "За день"
+        }
+    }
 }

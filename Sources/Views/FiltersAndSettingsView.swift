@@ -37,20 +37,56 @@ struct FiltersAndSettingsView: View {
                 }
 
                 Section("Пользовательские правила") {
+                    if let deleted = client.lastDeletedRule {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Удалено правило")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                Text(deleted.rule)
+                                    .font(.caption.monospaced())
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Button("Вернуть") {
+                                Task { await client.undoDeleteUserRule() }
+                            }
+                            .font(.caption.bold())
+                            .buttonStyle(.borderedProminent)
+                            .tint(.green)
+                        }
+                        .listRowBackground(Color.orange.opacity(0.14))
+                    }
                     HStack {
                         TextField("||example.com^ или @@||site.com^", text: $newRule)
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
                         Button("Добавить") {
-                            let r = newRule.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let r = newRule.trimmingCharacters(in: CharacterSet(charactersIn: ". \t\n")).isEmpty ? "" : newRule.trimmingCharacters(in: .whitespacesAndNewlines)
                             guard !r.isEmpty else { return }
                             newRule = ""
                             Task { await client.addUserRule(r) }
                         }
                     }
                     ForEach(client.filtering?.user_rules ?? [], id: \.self) { rule in
-                        Text(rule)
-                            .font(.caption.monospaced())
+                        HStack {
+                            Text(rule)
+                                .font(.caption.monospaced())
+                            Spacer()
+                            Button(role: .destructive) {
+                                Task { await client.removeUserRule(rule) }
+                            } label: {
+                                Image(systemName: "trash")
+                                    .font(.caption)
+                                    .foregroundStyle(.red)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .swipeActions(edge: .trailing) {
+                            Button("Удалить", role: .destructive) {
+                                Task { await client.removeUserRule(rule) }
+                            }
+                        }
                     }
                 }
 

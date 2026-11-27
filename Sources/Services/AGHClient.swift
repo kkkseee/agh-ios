@@ -25,6 +25,14 @@ final class AGHClient: ObservableObject {
     @Published var filtering: FilteringStatus?
     @Published var clients: ClientsResponse?
     @Published var dnsInfo: DNSInfo?
+    @Published var onlineDevices: [OnlineDevice] = []
+    @Published var selectedTab: Int = 0
+    @Published var logClientFilterIP: String?
+    @Published var logClientFilterName: String?
+    @Published var statsPeriod: StatsPeriod = .allTime
+    @Published var selectedStatsDay: Date = Date()
+    @Published var isLoadingStats = false
+    @Published var lastDeletedRule: (rule: String, index: Int)?
     @Published var isLoading = false
     @Published var lastError: String?
 
@@ -161,7 +169,6 @@ final class AGHClient: ObservableObject {
         defer { isLoading = false }
         do {
             async let stData = request("/control/status")
-            async let statsData = request("/control/stats")
             async let logData = request("/control/querylog?limit=120")
             async let filtData = request("/control/filtering/status")
             async let cliData = request("/control/clients")
@@ -169,16 +176,170 @@ final class AGHClient: ObservableObject {
 
             let decoder = JSONDecoder()
             self.status = try decoder.decode(AGHStatus.self, from: try await stData)
-            self.stats = try decoder.decode(AGHStats.self, from: try await statsData)
             let logResp = try decoder.decode(QueryLogResponse.self, from: try await logData)
             self.queryLog = logResp.data
             self.queryLogOldest = logResp.oldest
             self.filtering = try decoder.decode(FilteringStatus.self, from: try await filtData)
             self.clients = try? decoder.decode(ClientsResponse.self, from: try await cliData)
             self.dnsInfo = try? decoder.decode(DNSInfo.self, from: try await dnsData)
+            await loadStats(for: statsPeriod, day: selectedStatsDay)
+            await refreshOnlineDevices()
         } catch {
             self.lastError = error.localizedDescription
         }
+    }
+
+    func refreshOnlineDevices() async {
+        let baseRouter = (config?.routerURL.isEmpty == false ? config?.routerURL : nil) ?? "http://192.168.8.1"
+        let clean = baseRouter.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if let url = URL(string: "\(clean):8089/cgi-bin/online"),
+           let (data, resp) = try? await session.data(from: url),
+           let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+           let decoded = try? JSONDecoder().decode(OnlineDevicesResponse.self, from: data) {
+            self.onlineDevices = decoded.online.sorted {
+                let n1 = deviceName(for: $0.ip) ?? ($0.host.isEmpty ? $0.ip : $0.host)
+                let n2 = deviceName(for: $1.ip) ?? ($1.host.isEmpty ? $1.ip : $1.host)
+                return n1.localizedCaseInsensitiveCompare(n2) == .orderedAscending
+            }
+            return
+        }
+        // Fallback: active in AGH queryLog over last 20 minutes
+        let cutoff = Date().addingTimeInterval(-20 * 60)
+        var seen: [String: OnlineDevice] = [:]
+        for item in queryLog {
+            if let d = item.queryDate, d >= cutoff, seen[item.client] == nil {
+                seen[item.client] = OnlineDevice(ip: item.client, mac: "", state: "ACTIVE", host: deviceName(for: item.client) ?? item.client)
+            }
+        }
+        self.onlineDevices = Array(seen.values)
+    }
+
+    func openLiveLog(forIP ip: String, name: String) {
+        self.logClientFilterIP = ip
+        self.logClientFilterName = name
+        self.selectedTab = 1
+    }
+
+    func clearLogClientFilter() {
+        self.logClientFilterIP = nil
+        self.logClientFilterName = nil
+    }
+
+    func loadStats(for period: StatsPeriod, day: Date) async {
+        self.statsPeriod = period
+        self.selectedStatsDay = day
+        isLoadingStats = true
+        defer { isLoadingStats = false }
+
+        switch period {
+        case .allTime:
+            if let data = try? await request("/control/stats"),
+               let decoded = try? JSONDecoder().decode(AGHStats.self, from: data) {
+                self.stats = decoded
+            }
+        case .today:
+            let cal = Calendar.current
+            let startOfDay = cal.startOfDay(for: Date())
+            let hours = max(1, Int(ceil(Date().timeIntervalSince(startOfDay) / 3600.0)))
+            let recentMs = hours * 3_600_000
+            if let data = try? await request("/control/stats?recent=\(recentMs)"),
+               let decoded = try? JSONDecoder().decode(AGHStats.self, from: data) {
+                self.stats = decoded
+            } else {
+                await computeStatsFromQueryLog(forDay: Date())
+            }
+        case .day:
+            await computeStatsFromQueryLog(forDay: day)
+        }
+    }
+
+    private func computeStatsFromQueryLog(forDay day: Date) async {
+        let cal = Calendar.current
+        let dayStart = cal.startOfDay(for: day)
+        guard let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart) else { return }
+
+        var collected: [QueryLogItem] = []
+        var olderThan: String? = nil
+        var pages = 0
+
+        while pages < 30 {
+            pages += 1
+            let path: String
+            if let ot = olderThan, let enc = ot.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+                path = "/control/querylog?older_than=\(enc)&limit=200"
+            } else {
+                path = "/control/querylog?limit=200"
+            }
+            guard let data = try? await request(path),
+                  let resp = try? JSONDecoder().decode(QueryLogResponse.self, from: data),
+                  !resp.data.isEmpty else {
+                break
+            }
+            var reachedBeforeDay = false
+            for item in resp.data {
+                if let d = item.queryDate {
+                    if d >= dayStart && d < dayEnd {
+                        collected.append(item)
+                    } else if d < dayStart {
+                        reachedBeforeDay = true
+                    }
+                }
+            }
+            if reachedBeforeDay || resp.oldest == nil || resp.oldest == olderThan {
+                break
+            }
+            olderThan = resp.oldest
+        }
+
+        var hourlyTotal = Array(repeating: 0, count: 24)
+        var hourlyBlocked = Array(repeating: 0, count: 24)
+        var blockedCount = 0
+        var safeCount = 0
+        var elapsedSum = 0.0
+        var elapsedCount = 0
+        var domainCounts: [String: Int] = [:]
+        var blockedDomainCounts: [String: Int] = [:]
+        var clientCounts: [String: Int] = [:]
+
+        for item in collected {
+            let h = item.queryDate.map { cal.component(.hour, from: $0) } ?? 0
+            if (0..<24).contains(h) {
+                hourlyTotal[h] += 1
+                if item.isBlocked { hourlyBlocked[h] += 1 }
+            }
+            if item.isBlocked {
+                blockedCount += 1
+                blockedDomainCounts[item.question.name, default: 0] += 1
+            }
+            if item.reason == "SafeBrowsing" || item.reason == "Parental" {
+                safeCount += 1
+            }
+            if let msStr = item.elapsedMs, let ms = Double(msStr) {
+                elapsedSum += ms / 1000.0
+                elapsedCount += 1
+            }
+            domainCounts[item.question.name, default: 0] += 1
+            clientCounts[item.client, default: 0] += 1
+        }
+
+        let topDomains = domainCounts.sorted { $0.value > $1.value }.prefix(10).map { [$0.key: $0.value] }
+        let topBlocked = blockedDomainCounts.sorted { $0.value > $1.value }.prefix(10).map { [$0.key: $0.value] }
+        let topClients = clientCounts.sorted { $0.value > $1.value }.prefix(10).map { [$0.key: $0.value] }
+        let avgTime = elapsedCount > 0 ? elapsedSum / Double(elapsedCount) : 0.0
+
+        self.stats = AGHStats(
+            num_dns_queries: collected.count,
+            num_blocked_filtering: blockedCount,
+            num_replaced_safebrowsing: safeCount,
+            num_replaced_parental: 0,
+            num_replaced_safesearch: 0,
+            avg_processing_time: avgTime,
+            dns_queries: hourlyTotal,
+            blocked_filtering: hourlyBlocked,
+            top_queried_domains: topDomains,
+            top_blocked_domains: topBlocked,
+            top_clients: topClients
+        )
     }
 
     func setProtection(enabled: Bool, durationMs: Int64? = nil) async {
@@ -229,6 +390,35 @@ final class AGHClient: ObservableObject {
             var current = filtering?.user_rules ?? []
             if !current.contains(rule) {
                 current.append(rule)
+            }
+            _ = try await request("/control/filtering/set_rules", method: "POST", body: ["rules": current])
+            await refreshAll()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    func removeUserRule(_ rule: String) async {
+        do {
+            var current = filtering?.user_rules ?? []
+            guard let idx = current.firstIndex(of: rule) else { return }
+            current.remove(at: idx)
+            self.lastDeletedRule = (rule: rule, index: idx)
+            _ = try await request("/control/filtering/set_rules", method: "POST", body: ["rules": current])
+            await refreshAll()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    func undoDeleteUserRule() async {
+        guard let deleted = lastDeletedRule else { return }
+        self.lastDeletedRule = nil
+        do {
+            var current = filtering?.user_rules ?? []
+            let insertIdx = min(deleted.index, current.count)
+            if !current.contains(deleted.rule) {
+                current.insert(deleted.rule, at: insertIdx)
             }
             _ = try await request("/control/filtering/set_rules", method: "POST", body: ["rules": current])
             await refreshAll()

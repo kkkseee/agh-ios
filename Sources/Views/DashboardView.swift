@@ -19,7 +19,12 @@ struct DashboardView: View {
 
                     statusCard
 
-                    if let stats = client.stats {
+                    periodPicker
+
+                    if client.isLoadingStats {
+                        ProgressView("Считаю статистику...")
+                            .padding()
+                    } else if let stats = client.stats {
                         metricsGrid(stats)
                         hourlyChart(stats)
                         topListCard(title: "Топ устройств", items: stats.top_clients ?? [], color: .blue, resolveClients: true)
@@ -101,6 +106,40 @@ struct DashboardView: View {
         }
         .padding()
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var periodPicker: some View {
+        VStack(spacing: 10) {
+            Picker("Период", selection: Binding(
+                get: { client.statsPeriod },
+                set: { newPeriod in
+                    Task { await client.loadStats(for: newPeriod, day: client.selectedStatsDay) }
+                }
+            )) {
+                ForEach(StatsPeriod.allCases) { p in
+                    Text(p.title).tag(p)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            if client.statsPeriod == .day {
+                DatePicker(
+                    "Выберите день",
+                    selection: Binding(
+                        get: { client.selectedStatsDay },
+                        set: { newDay in
+                            Task { await client.loadStats(for: .day, day: newDay) }
+                        }
+                    ),
+                    in: ...Date(),
+                    displayedComponents: .date
+                )
+                .datePickerStyle(.compact)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+            }
+        }
     }
 
     private func metricsGrid(_ s: AGHStats) -> some View {

@@ -6,38 +6,48 @@ struct ClientsView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("Сохранённые устройства (\(client.clients?.clients?.count ?? 0))") {
-                    ForEach(client.clients?.clients ?? []) { c in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(c.name)
-                                .font(.headline)
-                            Text(c.ids.joined(separator: " • "))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                }
-
-                Section("Автообнаруженные (\(client.clients?.auto_clients?.count ?? 0))") {
-                    ForEach(client.clients?.auto_clients ?? []) { c in
-                        HStack {
-                            VStack(alignment: .leading) {
-                                Text(c.name?.isEmpty == false ? c.name! : c.ip)
-                                    .font(.subheadline)
-                                Text(c.ip)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                Section("Онлайн сейчас (\(client.onlineDevices.count))") {
+                    if client.onlineDevices.isEmpty {
+                        Text("Нет активных устройств или список ещё загружается")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        ForEach(client.onlineDevices) { dev in
+                            let displayName = client.deviceName(for: dev.ip) ?? (dev.host.isEmpty ? dev.ip : dev.host)
+                            Button {
+                                client.openLiveLog(forIP: dev.ip, name: displayName)
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Circle()
+                                        .fill(Color.green)
+                                        .frame(width: 9, height: 9)
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        Text(displayName)
+                                            .font(.headline)
+                                            .foregroundStyle(.primary)
+                                        Text("\(dev.ip) • \(dev.mac)")
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.caption)
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .contentShape(Rectangle())
                             }
-                            Spacer()
-                            Text(c.source ?? "")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
+                            .buttonStyle(.plain)
                         }
                     }
                 }
             }
             .navigationTitle("Устройства")
-            .refreshable { await client.refreshAll() }
+            .refreshable {
+                await client.refreshOnlineDevices()
+            }
+            .task {
+                await client.refreshOnlineDevices()
+            }
         }
     }
 }
