@@ -33,6 +33,7 @@ final class AGHClient: ObservableObject {
     @Published var selectedStatsDay: Date = Date()
     @Published var isLoadingStats = false
     @Published var lastDeletedRule: (rule: String, index: Int)?
+    @Published var deletedRulesHistory: [String] = UserDefaults.standard.stringArray(forKey: "agh_deleted_rules") ?? []
     @Published var isLoading = false
     @Published var lastError: String?
 
@@ -238,16 +239,7 @@ final class AGHClient: ObservableObject {
                 self.stats = decoded
             }
         case .today:
-            let cal = Calendar.current
-            let startOfDay = cal.startOfDay(for: Date())
-            let hours = max(1, Int(ceil(Date().timeIntervalSince(startOfDay) / 3600.0)))
-            let recentMs = hours * 3_600_000
-            if let data = try? await request("/control/stats?recent=\(recentMs)"),
-               let decoded = try? JSONDecoder().decode(AGHStats.self, from: data) {
-                self.stats = decoded
-            } else {
-                await computeStatsFromQueryLog(forDay: Date())
-            }
+            await computeStatsFromQueryLog(forDay: Date())
         case .day:
             await computeStatsFromQueryLog(forDay: day)
         }
@@ -262,13 +254,13 @@ final class AGHClient: ObservableObject {
         var olderThan: String? = nil
         var pages = 0
 
-        while pages < 30 {
+        while pages < 100 {
             pages += 1
             let path: String
             if let ot = olderThan, let enc = ot.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-                path = "/control/querylog?older_than=\(enc)&limit=200"
+                path = "/control/querylog?older_than=\(enc)&limit=1000"
             } else {
-                path = "/control/querylog?limit=200"
+                path = "/control/querylog?limit=1000"
             }
             guard let data = try? await request(path),
                   let resp = try? JSONDecoder().decode(QueryLogResponse.self, from: data),
@@ -400,15 +392,33 @@ final class AGHClient: ObservableObject {
 
     func removeUserRule(_ rule: String) async {
         do {
-            var current = filtering?.user_rules ?? []
+            var current = (filtering?.user_rules ?? []).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             guard let idx = current.firstIndex(of: rule) else { return }
             current.remove(at: idx)
             self.lastDeletedRule = (rule: rule, index: idx)
+            if !deletedRulesHistory.contains(rule) {
+                deletedRulesHistory.insert(rule, at: 0)
+                if deletedRulesHistory.count > 50 { deletedRulesHistory = Array(deletedRulesHistory.prefix(50)) }
+                UserDefaults.standard.set(deletedRulesHistory, forKey: "agh_deleted_rules")
+            }
             _ = try await request("/control/filtering/set_rules", method: "POST", body: ["rules": current])
             await refreshAll()
         } catch {
             lastError = error.localizedDescription
         }
+    }
+
+    func restoreDeletedRule(_ rule: String) async {
+        deletedRulesHistory.removeAll { $0 == rule }
+        UserDefaults.standard.set(deletedRulesHistory, forKey: "agh_deleted_rules")
+        if lastDeletedRule?.rule == rule { lastDeletedRule = nil }
+        await addUserRule(rule)
+    }
+
+    func clearDeletedHistory() {
+        deletedRulesHistory.removeAll()
+        UserDefaults.standard.set(deletedRulesHistory, forKey: "agh_deleted_rules")
+        lastDeletedRule = nil
     }
 
     func undoDeleteUserRule() async {

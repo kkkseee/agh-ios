@@ -68,7 +68,7 @@ struct FiltersAndSettingsView: View {
                             Task { await client.addUserRule(r) }
                         }
                     }
-                    ForEach(client.filtering?.user_rules ?? [], id: \.self) { rule in
+                    ForEach((client.filtering?.user_rules ?? []).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }, id: \.self) { rule in
                         HStack {
                             Text(rule)
                                 .font(.caption.monospaced())
@@ -87,6 +87,31 @@ struct FiltersAndSettingsView: View {
                                 Task { await client.removeUserRule(rule) }
                             }
                         }
+                    }
+                }
+
+                if !client.deletedRulesHistory.isEmpty {
+                    Section {
+                        ForEach(client.deletedRulesHistory, id: \.self) { rule in
+                            HStack {
+                                Text(rule)
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button("Вернуть") {
+                                    Task { await client.restoreDeletedRule(rule) }
+                                }
+                                .font(.caption.bold())
+                                .buttonStyle(.bordered)
+                                .tint(.green)
+                            }
+                        }
+                        Button("Очистить корзину", role: .destructive) {
+                            client.clearDeletedHistory()
+                        }
+                        .font(.caption)
+                    } header: {
+                        Text("Корзина удалённых правил")
                     }
                 }
 
