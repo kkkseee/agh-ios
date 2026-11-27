@@ -90,8 +90,12 @@ struct FiltersAndSettingsView: View {
                     }
                 }
 
-                if !client.deletedRulesHistory.isEmpty {
-                    Section {
+                Section {
+                    if client.deletedRulesHistory.isEmpty {
+                        Text("Корзина пуста. Удалённые правила появятся здесь.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
                         ForEach(client.deletedRulesHistory, id: \.self) { rule in
                             HStack {
                                 Text(rule)
@@ -110,9 +114,9 @@ struct FiltersAndSettingsView: View {
                             client.clearDeletedHistory()
                         }
                         .font(.caption)
-                    } header: {
-                        Text("Корзина удалённых правил")
                     }
+                } header: {
+                    Text("Корзина удалённых правил")
                 }
 
                 Section("Подключение") {

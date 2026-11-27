@@ -246,6 +246,19 @@ final class AGHClient: ObservableObject {
     }
 
     private func computeStatsFromQueryLog(forDay day: Date) async {
+        let df = DateFormatter()
+        df.dateFormat = "yyyy-MM-dd"
+        let dayStr = df.string(from: day)
+        let baseRouter = (config?.routerURL.isEmpty == false ? config?.routerURL : nil) ?? "http://192.168.8.1"
+        let cleanRouter = baseRouter.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if let url = URL(string: "\(cleanRouter):8089/cgi-bin/stats?day=\(dayStr)"),
+           let (data, resp) = try? await session.data(from: url),
+           let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+           let decoded = try? JSONDecoder().decode(AGHStats.self, from: data) {
+            self.stats = decoded
+            return
+        }
+
         let cal = Calendar.current
         let dayStart = cal.startOfDay(for: day)
         guard let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart) else { return }
