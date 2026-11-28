@@ -112,6 +112,23 @@ struct QueryLogItem: Codable, Identifiable {
         return String(time.prefix(10))
     }
 
+    /// Дата и время для строки журнала: «28.11 17:33:59», с годом — если он не текущий.
+    var formattedStamp: String {
+        if let date = queryDate {
+            let cal = Calendar.current
+            let sameYear = cal.component(.year, from: date) == cal.component(.year, from: Date())
+            return sameYear ? Self.ddmmhhmmss.string(from: date) : Self.ddmmhhmmssyy.string(from: date)
+        }
+        let parts = time.split(separator: "T")
+        if parts.count == 2 {
+            let d = parts[0].split(separator: "-")
+            if d.count == 3 {
+                return "\(d[2]).\(d[1]) \(parts[1].prefix(8))"
+            }
+        }
+        return time
+    }
+
     private static let isoFractional: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
@@ -139,6 +156,20 @@ struct QueryLogItem: Codable, Identifiable {
     private static let ddmmyyyy: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "dd.MM.yyyy"
+        return f
+    }()
+
+    private static let ddmmhhmmss: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "dd.MM HH:mm:ss"
+        return f
+    }()
+
+    private static let ddmmhhmmssyy: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "dd.MM.yy HH:mm:ss"
         return f
     }()
 }

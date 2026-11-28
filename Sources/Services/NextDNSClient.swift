@@ -59,6 +59,9 @@ final class NextDNSClient: ObservableObject {
     @Published var logSearch: String = ""
     @Published var logDevice: String?
     @Published var logRaw = false
+    @Published var logDateFilter: NextDNSLogDateFilter = .all
+    /// Фильтр дня подставился из текста поиска, а не выбран чипом.
+    private var logDateFilterInferred = false
 
     // MARK: - Списки
     @Published var denylist: [NextDNSListEntry] = []
@@ -258,6 +261,56 @@ final class NextDNSClient: ObservableObject {
 
     // MARK: - Журнал запросов
 
+    /// Поиск, разложенный на текст и даты: «28.11 google» → дата и «google».
+    private var logSearchParts: (text: String, dates: [NextDNSDateToken]) {
+        var words: [String] = []
+        var dates: [NextDNSDateToken] = []
+        for raw in logSearch.split(separator: " ", omittingEmptySubsequences: true) {
+            let token = String(raw)
+            if let parsed = NextDNSDateToken.parse(token) {
+                dates.append(parsed)
+            } else {
+                words.append(token)
+            }
+        }
+        return (words.joined(separator: " "), dates)
+    }
+
+    /// Строки для экрана: то, что пришло с сервера, плюс мгновенный отбор по дате из текста поиска.
+    var displayedLogs: [NextDNSLogItem] {
+        let dates = logSearchParts.dates
+        guard !dates.isEmpty else { return logs }
+        return logs.filter { item in dates.contains { item.matches(dayToken: $0) } }
+    }
+
+    /// Смена фильтра даты чипом — уже не подсказка из текста поиска.
+    func setLogDateFilter(_ filter: NextDNSLogDateFilter) async {
+        logDateFilter = filter
+        logDateFilterInferred = false
+        await resetAndLoadLogs()
+    }
+
+    /// Нажатие «Найти»: дата, набранная текстом, сразу становится фильтром дня
+    /// (тогда from/to уходят в API и дата находится по всей истории, а не только в загруженной странице).
+    func applyLogSearch() async {
+        let parts = logSearchParts
+        if logSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if logDateFilterInferred {
+                logDateFilter = .all
+                logDateFilterInferred = false
+            }
+        } else if parts.dates.count == 1, let date = parts.dates[0].date() {
+            if logDateFilter != .day(date) {
+                logDateFilter = .day(date)
+            }
+            logDateFilterInferred = true
+        } else if parts.dates.count > 1 {
+            logDateFilter = .all
+            logDateFilterInferred = false
+        }
+        await resetAndLoadLogs()
+    }
+
     func resetAndLoadLogs() async {
         logs = []
         logCursor = nil
@@ -282,7 +335,11 @@ final class NextDNSClient: ObservableObject {
         if let st = logFilter.apiStatus {
             q["status"] = st
         }
-        let search = logSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let r = logDateFilter.utcRange() {
+            q["from"] = r.from
+            q["to"] = r.to
+        }
+        let search = logSearchParts.text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !search.isEmpty {
             q["search"] = search
         }

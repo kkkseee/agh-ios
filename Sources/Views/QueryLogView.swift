@@ -77,8 +77,8 @@ struct QueryLogView: View {
                                 }
                             }
                             HStack(spacing: 6) {
-                                if !item.formattedTime.isEmpty {
-                                    Text(item.formattedTime)
+                                if !item.formattedStamp.isEmpty {
+                                    Text(item.formattedStamp)
                                         .font(.caption.monospacedDigit())
                                         .foregroundStyle(.secondary)
                                     Text("·")

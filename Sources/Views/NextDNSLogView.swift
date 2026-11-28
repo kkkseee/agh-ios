@@ -3,20 +3,22 @@ import SwiftUI
 struct NextDNSLogView: View {
     @EnvironmentObject var nextdns: NextDNSClient
     @State private var selected: NextDNSLogItem?
+    @State private var showDatePicker = false
+    @State private var pickedDate = Date()
 
     var body: some View {
         NavigationStack {
             List {
                 filtersRow
 
-                if nextdns.logs.isEmpty && !nextdns.isLoadingLogs {
-                    Text(nextdns.lastError ?? "Записей нет. Проверь, что в профиле включён журнал запросов.")
+                if nextdns.displayedLogs.isEmpty && !nextdns.isLoadingLogs {
+                    Text(emptyText)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .listRowBackground(Color.clear)
                 }
 
-                ForEach(nextdns.logs) { item in
+                ForEach(nextdns.displayedLogs) { item in
                     Button {
                         selected = item
                     } label: {
@@ -24,7 +26,7 @@ struct NextDNSLogView: View {
                     }
                     .buttonStyle(.plain)
                     .onAppear {
-                        if item.id == nextdns.logs.last?.id {
+                        if item.id == nextdns.displayedLogs.last?.id {
                             Task { await nextdns.loadMoreLogs() }
                         }
                     }
@@ -39,9 +41,9 @@ struct NextDNSLogView: View {
                     .listRowBackground(Color.clear)
                 }
             }
-            .searchable(text: $nextdns.logSearch, prompt: "Поиск по домену")
+            .searchable(text: $nextdns.logSearch, prompt: "Домен или дата: 28.11")
             .onSubmit(of: .search) {
-                Task { await nextdns.resetAndLoadLogs() }
+                Task { await nextdns.applyLogSearch() }
             }
             .navigationTitle("Журнал NextDNS")
             .toolbar {
@@ -87,7 +89,88 @@ struct NextDNSLogView: View {
                 NextDNSDomainDetailView(item: item)
                     .environmentObject(nextdns)
             }
+            .sheet(isPresented: $showDatePicker) {
+                datePickerSheet
+            }
         }
+    }
+
+    private var emptyText: String {
+        if let err = nextdns.lastError, nextdns.logs.isEmpty { return err }
+        let searchIsEmpty = nextdns.logSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if nextdns.logDateFilter != .all {
+            return searchIsEmpty
+                ? "За \(nextdns.logDateFilter.inPhrase) записей нет"
+                : "За \(nextdns.logDateFilter.inPhrase) записей с таким поиском нет"
+        }
+        if !nextdns.logs.isEmpty {
+            return "В загруженных записях нет такой даты"
+        }
+        return "Записей нет. Проверь, что в профиле включён журнал запросов."
+    }
+
+    private var datePickerSheet: some View {
+        NavigationStack {
+            List {
+                DatePicker("День журнала", selection: $pickedDate, displayedComponents: .date)
+                    .datePickerStyle(.graphical)
+
+                if let range = NextDNSLogDateFilter.day(pickedDate).utcRange() {
+                    Section {
+                        LabeledContent("С", value: range.from)
+                        LabeledContent("По", value: range.to)
+                    } header: {
+                        Text("Запрос к NextDNS")
+                    } footer: {
+                        Text("Сутки считаются по часовому поясу iPhone, а в NextDNS уходят в UTC.")
+                    }
+                }
+            }
+            .navigationTitle("Журнал за день")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Отмена") { showDatePicker = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Показать") {
+                        let day = NextDNSLogDateFilter.day(pickedDate)
+                        showDatePicker = false
+                        setDateFilter(day)
+                    }
+                }
+            }
+        }
+        .presentationDetents([.large])
+    }
+
+    private func setDateFilter(_ filter: NextDNSLogDateFilter) {
+        Task { await nextdns.setLogDateFilter(filter) }
+    }
+
+    private var customDay: Date? {
+        if case .day(let day) = nextdns.logDateFilter { return day }
+        return nil
+    }
+
+    private func dateChip(_ title: String, active: Bool, icon: String? = nil, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 3) {
+                if let icon = icon {
+                    Image(systemName: icon).font(.caption2)
+                }
+                Text(title)
+                    .font(.caption.weight(active ? .semibold : .regular))
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4)
+            .background(
+                active ? Color.accentColor.opacity(0.20) : Color.secondary.opacity(0.12),
+                in: Capsule()
+            )
+            .foregroundStyle(active ? Color.accentColor : Color.primary)
+        }
+        .buttonStyle(.plain)
     }
 
     private var filtersRow: some View {
@@ -105,6 +188,32 @@ struct NextDNSLogView: View {
             }
             .pickerStyle(.segmented)
 
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    dateChip("Все даты", active: nextdns.logDateFilter == .all) {
+                        setDateFilter(.all)
+                    }
+                    dateChip("Сегодня", active: nextdns.logDateFilter == .today) {
+                        setDateFilter(.today)
+                    }
+                    dateChip("Вчера", active: nextdns.logDateFilter == .yesterday) {
+                        setDateFilter(.yesterday)
+                    }
+                    if let day = customDay {
+                        dateChip(nextdns.logDateFilter.title, active: true, icon: "calendar") {
+                            pickedDate = day
+                            showDatePicker = true
+                        }
+                    } else {
+                        dateChip("Выбрать дату", active: false, icon: "calendar") {
+                            pickedDate = Date()
+                            showDatePicker = true
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+
             HStack(spacing: 6) {
                 if let deviceID = nextdns.logDevice {
                     let name = nextdns.devices.first { $0.id == deviceID }?.displayName ?? deviceID
@@ -121,7 +230,7 @@ struct NextDNSLogView: View {
                         .background(Color.orange.opacity(0.18), in: Capsule())
                 }
                 Spacer()
-                Text("\(nextdns.logs.count)")
+                Text("\(nextdns.displayedLogs.count)")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
             }

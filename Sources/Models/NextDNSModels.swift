@@ -156,18 +156,25 @@ struct NextDNSLogItem: Decodable, Identifiable {
         return nil
     }
 
+    /// Дата и время строки журнала в локальной таймзоне: «28.11 17:33:59»,
+    /// а если год не текущий — «28.11.25 17:33:59».
     var formattedTime: String {
         guard let date = NextDNSDate.parse(timestamp) else { return "" }
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm:ss"
-        return f.string(from: date)
+        return NextDNSDate.logStamp(date)
     }
 
     var formattedDateTime: String {
         guard let date = NextDNSDate.parse(timestamp) else { return timestamp }
-        let f = DateFormatter()
-        f.dateFormat = "dd.MM HH:mm:ss"
-        return f.string(from: date)
+        return NextDNSDate.fullStamp(date)
+    }
+
+    /// Совпадение строки с датой, набранной в поиске текстом (28.11 / 28.11.25 / 28.11.2025).
+    func matches(dayToken token: NextDNSDateToken) -> Bool {
+        guard let date = NextDNSDate.parse(timestamp) else { return false }
+        let c = Calendar.current.dateComponents([.day, .month, .year], from: date)
+        guard c.day == token.day, c.month == token.month else { return false }
+        if let year = token.year { return c.year == year }
+        return true
     }
 
     var reasonNames: [String] {
@@ -194,6 +201,134 @@ enum NextDNSDate {
 
     static func parse(_ s: String) -> Date? {
         withFraction.date(from: s) ?? plain.date(from: s)
+    }
+
+    private static func formatter(_ format: String, timeZone: TimeZone) -> DateFormatter {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = timeZone
+        f.dateFormat = format
+        return f
+    }
+
+    private static let logStampSameYear = formatter("dd.MM HH:mm:ss", timeZone: .current)
+    private static let logStampOtherYear = formatter("dd.MM.yy HH:mm:ss", timeZone: .current)
+    private static let fullStampFormatter = formatter("dd.MM.yyyy HH:mm:ss", timeZone: .current)
+    private static let dayMonthFormatter = formatter("dd.MM", timeZone: .current)
+    private static let dayMonthYearFormatter = formatter("dd.MM.yy", timeZone: .current)
+    private static let isoUTCFormatter = formatter("yyyy-MM-dd'T'HH:mm:ss'Z'", timeZone: TimeZone(secondsFromGMT: 0) ?? .current)
+
+    /// «28.11 17:33:59», с годом — если он не текущий.
+    static func logStamp(_ date: Date) -> String {
+        let cal = Calendar.current
+        let sameYear = cal.component(.year, from: date) == cal.component(.year, from: Date())
+        return sameYear ? logStampSameYear.string(from: date) : logStampOtherYear.string(from: date)
+    }
+
+    static func fullStamp(_ date: Date) -> String {
+        fullStampFormatter.string(from: date)
+    }
+
+    /// «28.11» — для чипа выбранной даты; с годом, если он не текущий.
+    static func dayMonth(_ date: Date) -> String {
+        let cal = Calendar.current
+        let sameYear = cal.component(.year, from: date) == cal.component(.year, from: Date())
+        return sameYear ? dayMonthFormatter.string(from: date) : dayMonthYearFormatter.string(from: date)
+    }
+
+    /// ISO 8601 в UTC — формат параметров from/to у NextDNS.
+    static func isoUTCString(_ date: Date) -> String {
+        isoUTCFormatter.string(from: date)
+    }
+}
+
+/// Дата, набранная в поиске текстом: «28.11», «28.11.25», «28.11.2025».
+struct NextDNSDateToken: Equatable {
+    let day: Int
+    let month: Int
+    let year: Int?
+
+    static func parse(_ raw: String) -> NextDNSDateToken? {
+        let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = token.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 2 || parts.count == 3 else { return nil }
+        guard let day = Int(parts[0]), let month = Int(parts[1]),
+              (1...31).contains(day), (1...12).contains(month) else { return nil }
+        var year: Int?
+        if parts.count == 3 {
+            let rawYear = parts[2]
+            if rawYear.count == 2, let short = Int(rawYear) {
+                year = 2000 + short
+            } else if rawYear.count == 4, let full = Int(rawYear) {
+                year = full
+            } else {
+                return nil
+            }
+        }
+        return NextDNSDateToken(day: day, month: month, year: year)
+    }
+
+    /// Полночь этого дня в локальной таймзоне; nil, если такой даты нет (31.02).
+    func date(calendar: Calendar = .current) -> Date? {
+        var comps = DateComponents()
+        comps.year = year ?? calendar.component(.year, from: Date())
+        comps.month = month
+        comps.day = day
+        guard let date = calendar.date(from: comps) else { return nil }
+        let check = calendar.dateComponents([.day, .month, .year], from: date)
+        guard check.day == day, check.month == month, check.year == comps.year else { return nil }
+        return calendar.startOfDay(for: date)
+    }
+}
+
+/// Фильтр журнала по дате: сутки считаются в локальной таймзоне устройства,
+/// а в NextDNS уходят как from/to в ISO 8601 UTC.
+enum NextDNSLogDateFilter: Equatable {
+    case all
+    case today
+    case yesterday
+    case day(Date)
+
+    var isCustom: Bool {
+        if case .day = self { return true }
+        return false
+    }
+
+    var title: String {
+        switch self {
+        case .all: return "Все даты"
+        case .today: return "Сегодня"
+        case .yesterday: return "Вчера"
+        case .day(let d): return NextDNSDate.dayMonth(d)
+        }
+    }
+
+    /// Для фраз вида «за сегодня записей нет».
+    var inPhrase: String {
+        switch self {
+        case .all: return "выбранный период"
+        case .today: return "сегодня"
+        case .yesterday: return "вчера"
+        case .day(let d): return NextDNSDate.dayMonth(d)
+        }
+    }
+
+    /// Границы суток в локальной таймзоне, переведённые в ISO 8601 UTC.
+    func utcRange(now: Date = Date(), calendar: Calendar = .current) -> (from: String, to: String)? {
+        let anchor: Date
+        switch self {
+        case .all:
+            return nil
+        case .today:
+            anchor = now
+        case .yesterday:
+            anchor = calendar.date(byAdding: .day, value: -1, to: now) ?? now
+        case .day(let d):
+            anchor = d
+        }
+        let start = calendar.startOfDay(for: anchor)
+        guard let end = calendar.date(byAdding: .day, value: 1, to: start) else { return nil }
+        return (NextDNSDate.isoUTCString(start), NextDNSDate.isoUTCString(end))
     }
 }
 
