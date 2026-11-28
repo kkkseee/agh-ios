@@ -1,41 +1,114 @@
 import SwiftUI
 
+enum AGHDataSource: String, CaseIterable, Identifiable {
+    case agh
+    case nextdns
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .agh: return "Flint 4 (AGH)"
+        case .nextdns: return "NextDNS"
+        }
+    }
+}
+
 struct ContentView: View {
     @EnvironmentObject var client: AGHClient
+    @EnvironmentObject var nextdns: NextDNSClient
+    @AppStorage("agh_data_source") private var sourceRaw: String = AGHDataSource.agh.rawValue
+
+    private var source: AGHDataSource {
+        AGHDataSource(rawValue: sourceRaw) ?? .agh
+    }
 
     var body: some View {
-        Group {
-            if client.config == nil {
-                LoginView()
+        VStack(spacing: 0) {
+            Picker("Источник", selection: Binding(
+                get: { source },
+                set: { sourceRaw = $0.rawValue }
+            )) {
+                ForEach(AGHDataSource.allCases) { s in
+                    Text(s.title).tag(s)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+            .padding(.top, 6)
+            .padding(.bottom, 8)
+
+            if source == .agh {
+                aghContent
             } else {
-                TabView(selection: $client.selectedTab) {
-                    DashboardView()
-                        .tabItem {
-                            Label("Обзор", systemImage: "shield.checkered")
-                        }
-                        .tag(0)
-                    QueryLogView()
-                        .tabItem {
-                            Label("Журнал", systemImage: "list.bullet.rectangle")
-                        }
-                        .tag(1)
-                    ClientsView()
-                        .tabItem {
-                            Label("Устройства", systemImage: "desktopcomputer")
-                        }
-                        .tag(2)
-                    FiltersAndSettingsView()
-                        .tabItem {
-                            Label("Управление", systemImage: "slider.horizontal.3")
-                        }
-                        .tag(3)
-                }
-                .tint(Color(red: 0.41, green: 0.76, blue: 0.49))
-                .task {
-                    if client.status == nil {
-                        await client.refreshAll()
+                nextDNSContent
+            }
+        }
+        .tint(source == .agh ? Color(red: 0.41, green: 0.76, blue: 0.49) : Color(red: 0.20, green: 0.60, blue: 0.98))
+    }
+
+    @ViewBuilder
+    private var aghContent: some View {
+        if client.config == nil {
+            LoginView()
+        } else {
+            TabView(selection: $client.selectedTab) {
+                DashboardView()
+                    .tabItem {
+                        Label("Обзор", systemImage: "shield.checkered")
                     }
+                    .tag(0)
+                QueryLogView()
+                    .tabItem {
+                        Label("Журнал", systemImage: "list.bullet.rectangle")
+                    }
+                    .tag(1)
+                ClientsView()
+                    .tabItem {
+                        Label("Устройства", systemImage: "desktopcomputer")
+                    }
+                    .tag(2)
+                FiltersAndSettingsView()
+                    .tabItem {
+                        Label("Управление", systemImage: "slider.horizontal.3")
+                    }
+                    .tag(3)
+            }
+            .task {
+                if client.status == nil {
+                    await client.refreshAll()
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var nextDNSContent: some View {
+        TabView(selection: $nextdns.selectedTab) {
+            NextDNSDashboardView()
+                .tabItem {
+                    Label("Обзор", systemImage: "chart.bar.fill")
+                }
+                .tag(0)
+            NextDNSLogView()
+                .tabItem {
+                    Label("Журнал", systemImage: "list.bullet.rectangle")
+                }
+                .tag(1)
+            NextDNSListsView()
+                .tabItem {
+                    Label("Списки", systemImage: "hand.raised")
+                }
+                .tag(2)
+            NextDNSSettingsView()
+                .tabItem {
+                    Label("Настройки", systemImage: "gearshape")
+                }
+                .tag(3)
+        }
+        .task {
+            if nextdns.profiles.isEmpty {
+                await nextdns.loadProfiles()
             }
         }
     }

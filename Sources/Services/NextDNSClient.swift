@@ -1,0 +1,386 @@
+import Foundation
+
+enum NextDNSError: LocalizedError {
+    case noAPIKey
+    case noProfile
+    case invalidURL
+    case http(Int, String)
+    case api([String])
+
+    var errorDescription: String? {
+        switch self {
+        case .noAPIKey: return "Не задан API-ключ NextDNS"
+        case .noProfile: return "Не выбран профиль NextDNS"
+        case .invalidURL: return "Неверный адрес API NextDNS"
+        case .http(let code, let msg): return "HTTP \(code): \(msg)"
+        case .api(let msgs): return msgs.isEmpty ? "Ошибка NextDNS" : msgs.joined(separator: "; ")
+        }
+    }
+}
+
+@MainActor
+final class NextDNSClient: ObservableObject {
+    static let defaultAPIKey = ""
+
+    // MARK: - Состояние подключения
+    @Published var apiKey: String {
+        didSet {
+            KeychainStore.shared.saveNextDNSKey(apiKey)
+        }
+    }
+    @Published var profiles: [NextDNSProfile] = []
+    @Published var selectedProfileID: String? {
+        didSet {
+            UserDefaults.standard.set(selectedProfileID, forKey: "nextdns_profile_id")
+        }
+    }
+    @Published var isLoading = false
+    @Published var lastError: String?
+    @Published var lastUpdated: Date?
+
+    // MARK: - Аналитика
+    @Published var statusRows: [NextDNSStatusRow] = []
+    @Published var range: NextDNSTimeRange = .day
+    @Published var seriesLabels: [Date] = []
+    @Published var blockedSeries: [Int] = []
+    @Published var allowedSeries: [Int] = []
+    @Published var defaultSeries: [Int] = []
+    @Published var topBlocked: [NextDNSDomainRow] = []
+    @Published var topQueried: [NextDNSDomainRow] = []
+    @Published var reasons: [NextDNSReasonRow] = []
+    @Published var devices: [NextDNSDeviceRow] = []
+    @Published var protocols: [NextDNSProtocolRow] = []
+
+    // MARK: - Журнал
+    @Published var logs: [NextDNSLogItem] = []
+    @Published var logCursor: String?
+    @Published var isLoadingLogs = false
+    @Published var logFilter: NextDNSLogFilter = .all
+    @Published var logSearch: String = ""
+    @Published var logDevice: String?
+    @Published var logRaw = false
+
+    // MARK: - Списки
+    @Published var denylist: [NextDNSListEntry] = []
+    @Published var allowlist: [NextDNSListEntry] = []
+
+    @Published var selectedTab: Int = 0
+
+    private let session: URLSession
+    private let base = "https://api.nextdns.io"
+
+    init() {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 15
+        cfg.waitsForConnectivity = false
+        self.session = URLSession(configuration: cfg)
+
+        if let saved = KeychainStore.shared.loadNextDNSKey(), !saved.isEmpty {
+            self.apiKey = saved
+        } else {
+            self.apiKey = NextDNSClient.defaultAPIKey
+            KeychainStore.shared.saveNextDNSKey(NextDNSClient.defaultAPIKey)
+        }
+        self.selectedProfileID = UserDefaults.standard.string(forKey: "nextdns_profile_id")
+    }
+
+    var currentProfile: NextDNSProfile? {
+        guard let id = selectedProfileID else { return nil }
+        return profiles.first { $0.id == id }
+    }
+
+    var totalQueries: Int { statusRows.reduce(0) { $0 + $1.queries } }
+    var blockedQueries: Int { statusRows.first { $0.status == "blocked" }?.queries ?? 0 }
+    var allowedQueries: Int { statusRows.first { $0.status == "allowed" }?.queries ?? 0 }
+    var defaultQueries: Int { statusRows.first { $0.status == "default" }?.queries ?? 0 }
+
+    var blockedPercent: Double {
+        let total = totalQueries
+        guard total > 0 else { return 0 }
+        return Double(blockedQueries) / Double(total) * 100
+    }
+
+    // MARK: - Сеть
+
+    private var profilePath: String {
+        guard let id = selectedProfileID else { return "" }
+        return "/profiles/\(id)"
+    }
+
+    private func rawRequest(_ path: String,
+                            query: [String: String] = [:],
+                            method: String = "GET",
+                            body: [String: Any]? = nil) async throws -> Data {
+        guard !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw NextDNSError.noAPIKey
+        }
+        guard var comps = URLComponents(string: base + path) else { throw NextDNSError.invalidURL }
+        if !query.isEmpty {
+            comps.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
+        }
+        guard let url = comps.url else { throw NextDNSError.invalidURL }
+
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.setValue(apiKey.trimmingCharacters(in: .whitespacesAndNewlines), forHTTPHeaderField: "X-Api-Key")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if let body = body {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+
+        let (data, resp) = try await session.data(for: req)
+        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            let text = String(data: data, encoding: .utf8) ?? ""
+            throw NextDNSError.http(http.statusCode, text)
+        }
+        return data
+    }
+
+    /// Запрос, ответ которого обёрнут в { data, meta, errors }.
+    private func fetch<T: Decodable>(_ path: String,
+                                     query: [String: String] = [:],
+                                     as type: T.Type) async throws -> NextDNSEnvelope<T> {
+        let data = try await rawRequest(path, query: query)
+        let env = try JSONDecoder().decode(NextDNSEnvelope<T>.self, from: data)
+        if let errs = env.errors, !errs.isEmpty {
+            throw NextDNSError.api(errs.map { $0.detail ?? $0.code ?? "error" })
+        }
+        return env
+    }
+
+    /// Изменяющий запрос: NextDNS отвечает 200 даже на ошибку, поэтому проверяем errors.
+    private func mutate(_ path: String, method: String, body: [String: Any]? = nil) async throws {
+        let data = try await rawRequest(path, query: [:], method: method, body: body)
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let errs = obj["errors"] as? [[String: Any]], !errs.isEmpty {
+            throw NextDNSError.api(errs.map { ($0["detail"] as? String) ?? ($0["code"] as? String) ?? "error" })
+        }
+    }
+
+    // MARK: - Профили
+
+    func loadProfiles() async {
+        isLoading = true
+        lastError = nil
+        defer { isLoading = false }
+        do {
+            let env = try await fetch("/profiles", as: [NextDNSProfile].self)
+            profiles = env.data ?? []
+            if profiles.isEmpty {
+                lastError = "У ключа нет ни одного профиля NextDNS"
+                return
+            }
+            if selectedProfileID == nil || !profiles.contains(where: { $0.id == selectedProfileID }) {
+                selectedProfileID = profiles.first?.id
+            }
+            await reloadAll()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    func reloadAll() async {
+        guard selectedProfileID != nil else { return }
+        isLoading = true
+        defer { isLoading = false }
+        await loadStatusAndSeries()
+        await loadBreakdowns()
+        await loadLists()
+        lastUpdated = Date()
+    }
+
+    func loadStatusAndSeries() async {
+        guard !profilePath.isEmpty else { return }
+        do {
+            let statusEnv = try await fetch("\(profilePath)/analytics/status",
+                                            query: ["from": range.fromParam],
+                                            as: [NextDNSStatusRow].self)
+            statusRows = statusEnv.data ?? []
+        } catch {
+            lastError = error.localizedDescription
+        }
+
+        do {
+            let seriesEnv = try await fetch("\(profilePath)/analytics/status;series",
+                                            query: ["from": range.fromParam, "interval": range.intervalParam],
+                                            as: [NextDNSSeriesRow].self)
+            let rows = seriesEnv.data ?? []
+            blockedSeries = rows.first { $0.status == "blocked" }?.queries ?? []
+            allowedSeries = rows.first { $0.status == "allowed" }?.queries ?? []
+            defaultSeries = rows.first { $0.status == "default" }?.queries ?? []
+            seriesLabels = (seriesEnv.meta?.series?.times ?? []).compactMap { NextDNSDate.parse($0) }
+        } catch {
+            // серия не критична — оставляем прежние значения
+            if lastError == nil { lastError = error.localizedDescription }
+        }
+    }
+
+    func loadBreakdowns() async {
+        guard !profilePath.isEmpty else { return }
+        let from = ["from": range.fromParam]
+        let limit = ["limit": "14"]
+
+        if let env = try? await fetch("\(profilePath)/analytics/domains",
+                                      query: merge(from, ["status": "blocked"], limit),
+                                      as: [NextDNSDomainRow].self) {
+            topBlocked = env.data ?? []
+        }
+        if let env = try? await fetch("\(profilePath)/analytics/domains",
+                                      query: merge(from, limit),
+                                      as: [NextDNSDomainRow].self) {
+            topQueried = env.data ?? []
+        }
+        if let env = try? await fetch("\(profilePath)/analytics/reasons",
+                                      query: merge(from, limit),
+                                      as: [NextDNSReasonRow].self) {
+            reasons = env.data ?? []
+        }
+        if let env = try? await fetch("\(profilePath)/analytics/devices",
+                                      query: merge(from, limit),
+                                      as: [NextDNSDeviceRow].self) {
+            devices = env.data ?? []
+        }
+        if let env = try? await fetch("\(profilePath)/analytics/protocols",
+                                      query: merge(from, limit),
+                                      as: [NextDNSProtocolRow].self) {
+            protocols = env.data ?? []
+        }
+    }
+
+    private func merge(_ dicts: [String: String]...) -> [String: String] {
+        var out: [String: String] = [:]
+        for d in dicts {
+            for (k, v) in d { out[k] = v }
+        }
+        return out
+    }
+
+    // MARK: - Журнал запросов
+
+    func resetAndLoadLogs() async {
+        logs = []
+        logCursor = nil
+        await loadLogs(nextPage: false)
+    }
+
+    func loadMoreLogs() async {
+        guard logCursor != nil, !isLoadingLogs else { return }
+        await loadLogs(nextPage: true)
+    }
+
+    func loadLogs(nextPage: Bool) async {
+        guard !profilePath.isEmpty else { return }
+        if isLoadingLogs { return }
+        isLoadingLogs = true
+        defer { isLoadingLogs = false }
+
+        var q: [String: String] = ["limit": "100", "sort": "desc"]
+        if nextPage, let cursor = logCursor {
+            q["cursor"] = cursor
+        }
+        if let st = logFilter.apiStatus {
+            q["status"] = st
+        }
+        let search = logSearch.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !search.isEmpty {
+            q["search"] = search
+        }
+        if let d = logDevice, !d.isEmpty {
+            q["device"] = d
+        }
+        if logRaw {
+            q["raw"] = "1"
+        }
+
+        do {
+            let env = try await fetch("\(profilePath)/logs", query: q, as: [NextDNSLogItem].self)
+            let items = env.data ?? []
+            if nextPage {
+                logs.append(contentsOf: items)
+            } else {
+                logs = items
+            }
+            logCursor = env.meta?.pagination?.cursor
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    // MARK: - Списки
+
+    func loadLists() async {
+        guard !profilePath.isEmpty else { return }
+        if let env = try? await fetch("\(profilePath)/denylist", as: [NextDNSListEntry].self) {
+            denylist = env.data ?? []
+        }
+        if let env = try? await fetch("\(profilePath)/allowlist", as: [NextDNSListEntry].self) {
+            allowlist = env.data ?? []
+        }
+    }
+
+    func isDenied(_ domain: String) -> Bool {
+        let d = normalizeDomain(domain)
+        return denylist.contains { normalizeDomain($0.id) == d }
+    }
+
+    func isAllowed(_ domain: String) -> Bool {
+        let d = normalizeDomain(domain)
+        return allowlist.contains { normalizeDomain($0.id) == d }
+    }
+
+    func normalizeDomain(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        while s.hasPrefix(".") { s.removeFirst() }
+        if s.hasSuffix(".") { s.removeLast() }
+        return s
+    }
+
+    /// Возвращает человекочитаемый текст для тоста/ошибки.
+    @discardableResult
+    func add(_ domain: String, to kind: NextDNSListKind) async -> String? {
+        guard !profilePath.isEmpty else { return NextDNSError.noProfile.localizedDescription }
+        let d = normalizeDomain(domain)
+        guard !d.isEmpty else { return "Пустой домен" }
+        do {
+            try await mutate("\(profilePath)/\(kind.rawValue)", method: "POST", body: ["id": d, "active": true])
+            await loadLists()
+            await resetAndLoadLogs()
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    func remove(_ domain: String, from kind: NextDNSListKind) async -> String? {
+        guard !profilePath.isEmpty else { return NextDNSError.noProfile.localizedDescription }
+        let d = normalizeDomain(domain)
+        guard let enc = d.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
+            return "Неверный домен"
+        }
+        do {
+            try await mutate("\(profilePath)/\(kind.rawValue)/\(enc)", method: "DELETE")
+            await loadLists()
+            await resetAndLoadLogs()
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    /// Быстрое действие из карточки домена в журнале.
+    @discardableResult
+    func blockNow(_ domain: String) async -> String? {
+        let msg = await add(domain, to: .denylist)
+        if msg == nil { lastError = nil }
+        return msg
+    }
+
+    @discardableResult
+    func allowNow(_ domain: String) async -> String? {
+        let msg = await add(domain, to: .allowlist)
+        if msg == nil { lastError = nil }
+        return msg
+    }
+}
