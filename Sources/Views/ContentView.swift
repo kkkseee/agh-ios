@@ -3,13 +3,15 @@ import SwiftUI
 enum AGHDataSource: String, CaseIterable, Identifiable {
     case agh
     case nextdns
+    case router
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
-        case .agh: return "Flint 4 (AGH)"
+        case .agh: return "Flint 4"
         case .nextdns: return "NextDNS"
+        case .router: return "Роутер"
         }
     }
 }
@@ -40,11 +42,15 @@ struct ContentView: View {
 
             if source == .agh {
                 aghContent
+            } else if source == .router {
+                RouterView()
             } else {
                 nextDNSContent
             }
         }
-        .tint(source == .agh ? Color(red: 0.41, green: 0.76, blue: 0.49) : Color(red: 0.20, green: 0.60, blue: 0.98))
+        .tint(source == .agh ? Color(red: 0.41, green: 0.76, blue: 0.49)
+              : (source == .nextdns ? Color(red: 0.20, green: 0.60, blue: 0.98)
+                 : Color(red: 0.62, green: 0.44, blue: 0.98)))
     }
 
     @ViewBuilder
