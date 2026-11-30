@@ -46,6 +46,12 @@ struct NextDNSProfile: Decodable, Identifiable, Hashable {
     }
 }
 
+/// Расход запросов одного профиля с начала месяца — для виджета лимита.
+struct NextDNSProfileUsage: Identifiable, Equatable {
+    let id: String
+    let used: Int
+}
+
 // MARK: - Аналитика
 
 struct NextDNSStatusRow: Decodable, Identifiable {
@@ -226,6 +232,13 @@ enum NextDNSDate {
     private static let dayMonthFormatter = formatter("dd.MM", timeZone: .current)
     private static let dayMonthYearFormatter = formatter("dd.MM.yy", timeZone: .current)
     private static let isoUTCFormatter = formatter("yyyy-MM-dd'T'HH:mm:ss'Z'", timeZone: TimeZone(secondsFromGMT: 0) ?? .current)
+
+    /// Календарь в UTC: по нему NextDNS считает месячную квоту.
+    static let utcCalendar: Calendar = {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+        return c
+    }()
 
     /// «28.11 17:33:59», с годом — если он не текущий.
     static func logStamp(_ date: Date) -> String {

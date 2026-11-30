@@ -167,11 +167,87 @@ final class NextDNSClient: ObservableObject {
     func refreshLive() async {
         guard selectedProfileID != nil else { return }
         await loadStatusAndSeries()
+        // Месячный лимит обновляется не чаще раза в минуту (проверка внутри).
+        await loadMonthlyUsage()
         liveTick += 1
         if liveTick % 4 == 0 {
             await loadBreakdowns()
         }
         lastUpdated = Date()
+    }
+
+    // MARK: - Месячный лимит бесплатного плана
+
+    /// У бесплатного плана NextDNS 300 000 запросов на календарный месяц.
+    static let freeMonthlyLimit = 300_000
+
+    /// Сколько запросов ушло с 1-го числа месяца по всем профилям аккаунта.
+    @Published var monthlyUsed: Int?
+    /// Расход по профилям — для подробностей в алерте.
+    @Published var monthlyByProfile: [NextDNSProfileUsage] = []
+    @Published var monthlyUpdated: Date?
+    private var monthlyFetchedAt: Date?
+    private var monthlyInFlight = false
+    /// Не чаще раза в минуту: живые обновления экрана не должны жечь квоту API.
+    private let monthlyMinInterval: TimeInterval = 60
+
+    var monthlyRemaining: Int {
+        max(0, Self.freeMonthlyLimit - (monthlyUsed ?? 0))
+    }
+
+    /// Начало текущего месяца (UTC) — с этой метки NextDNS считает квоту.
+    var monthStart: Date {
+        let cal = NextDNSDate.utcCalendar
+        return cal.date(from: cal.dateComponents([.year, .month], from: Date())) ?? Date()
+    }
+
+    /// Сброс квоты — 1-е число следующего месяца.
+    var monthlyResetDate: Date {
+        NextDNSDate.utcCalendar.date(byAdding: .month, value: 1, to: monthStart) ?? Date()
+    }
+
+    /// Расход за месяц. `/accounts` у NextDNS отдаёт 403, поэтому складываем
+    /// `blocked + default + allowed` из `analytics/status` каждого профиля
+    /// с начала месяца.
+    func loadMonthlyUsage(force: Bool = false) async {
+        guard !apiKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if monthlyInFlight { return }
+        if !force, let at = monthlyFetchedAt, Date().timeIntervalSince(at) < monthlyMinInterval {
+            return
+        }
+
+        var ids = profiles.map { $0.id }
+        if ids.isEmpty, let id = selectedProfileID { ids = [id] }
+        guard !ids.isEmpty else { return }
+
+        monthlyInFlight = true
+        defer { monthlyInFlight = false }
+
+        let from = NextDNSDate.isoUTCString(monthStart)
+        var total = 0
+        var parts: [NextDNSProfileUsage] = []
+        var failed = false
+
+        for id in ids {
+            do {
+                let env = try await fetch("/profiles/\(id)/analytics/status",
+                                          query: ["from": from],
+                                          as: [NextDNSStatusRow].self)
+                let used = (env.data ?? []).reduce(0) { $0 + $1.queries }
+                total += used
+                parts.append(NextDNSProfileUsage(id: id, used: used))
+            } catch {
+                failed = true
+            }
+        }
+
+        // Ответил не каждый профиль — сумма занижена, поэтому оставляем прошлую удачную.
+        guard !failed else { return }
+
+        monthlyUsed = total
+        monthlyByProfile = parts.sorted { $0.used > $1.used }
+        monthlyUpdated = Date()
+        monthlyFetchedAt = Date()
     }
 
     // MARK: - Сеть
@@ -261,6 +337,7 @@ final class NextDNSClient: ObservableObject {
         await loadStatusAndSeries()
         await loadBreakdowns()
         await loadLists()
+        await loadMonthlyUsage()
         lastUpdated = Date()
     }
 

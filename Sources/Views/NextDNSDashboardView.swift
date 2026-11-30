@@ -5,11 +5,14 @@ struct NextDNSDashboardView: View {
     @EnvironmentObject var nextdns: NextDNSClient
     @Environment(\.scenePhase) private var scenePhase
     @State private var isLive = true
+    @State private var showUsageDetails = false
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
+                    header
+
                     if let err = nextdns.lastError {
                         errorBanner(err)
                     }
@@ -35,8 +38,17 @@ struct NextDNSDashboardView: View {
                 }
                 .padding()
             }
-            .navigationTitle("NextDNS")
+            .navigationTitle("")
+            .navigationBarTitleDisplayMode(.inline)
             .refreshable { await nextdns.reloadAll() }
+            .alert("Лимит NextDNS", isPresented: $showUsageDetails) {
+                Button("Обновить") {
+                    Task { await nextdns.loadMonthlyUsage(force: true) }
+                }
+                Button("Закрыть", role: .cancel) {}
+            } message: {
+                Text(limitAlertText)
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     liveButton
@@ -53,6 +65,7 @@ struct NextDNSDashboardView: View {
                 if nextdns.profiles.isEmpty {
                     await nextdns.loadProfiles()
                 }
+                await nextdns.loadMonthlyUsage()
             }
             .task(id: dashboardLiveKey) {
                 guard isLive, scenePhase == .active, nextdns.selectedTab == 0 else { return }
@@ -71,6 +84,154 @@ struct NextDNSDashboardView: View {
                 }
             }
         }
+    }
+
+    // MARK: - Шапка: крупная надпись и виджет месячного лимита
+
+    private var header: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text("NextDNS")
+                .font(.largeTitle.bold())
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 8)
+            monthlyLimitBadge
+        }
+        .padding(.top, 2)
+    }
+
+    private var monthlyLimitBadge: some View {
+        Button {
+            Task { await nextdns.loadMonthlyUsage(force: true) }
+            showUsageDetails = true
+        } label: {
+            VStack(alignment: .trailing, spacing: 4) {
+                Text(limitHeadline)
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .foregroundStyle(limitColor)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                limitBar
+                Text(limitSubheadline)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .frame(width: 122, alignment: .trailing)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(limitAccessibilityLabel)
+    }
+
+    private var limitHeadline: String {
+        guard nextdns.monthlyUsed != nil else { return "Лимит 300k" }
+        return "Осталось \(compactNumber(nextdns.monthlyRemaining))"
+    }
+
+    private var limitSubheadline: String {
+        guard nextdns.monthlyUsed != nil else { return "нажми, чтобы обновить" }
+        return "из 300k · сброс \(resetShort)"
+    }
+
+    /// Спокойный зелёный при хорошем запасе, оранжевый и красный — когда квота кончается.
+    private var limitColor: Color {
+        guard nextdns.monthlyUsed != nil else { return .secondary }
+        let remaining = nextdns.monthlyRemaining
+        if remaining < 10_000 { return .red }
+        if remaining < 50_000 { return .orange }
+        return Color(red: 0.41, green: 0.76, blue: 0.49)
+    }
+
+    /// Полоска показывает, сколько квоты осталось (как заряд батареи).
+    private var limitBar: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.secondary.opacity(0.18))
+                if nextdns.monthlyUsed != nil {
+                    Capsule()
+                        .fill(limitColor)
+                        .frame(width: max(3, geo.size.width * CGFloat(remainingFraction)))
+                }
+            }
+        }
+        .frame(height: 5)
+    }
+
+    private var remainingFraction: Double {
+        guard let used = nextdns.monthlyUsed else { return 0 }
+        let limit = Double(NextDNSClient.freeMonthlyLimit)
+        return max(0, min(1, (limit - Double(used)) / limit))
+    }
+
+    private var limitAccessibilityLabel: String {
+        guard nextdns.monthlyUsed != nil else {
+            return "Месячный лимит NextDNS: данных пока нет. Нажми, чтобы обновить"
+        }
+        return "Месячный лимит NextDNS: осталось \(exactNumber(nextdns.monthlyRemaining)) из \(exactNumber(NextDNSClient.freeMonthlyLimit)), сброс \(resetLong)"
+    }
+
+    private var limitAlertText: String {
+        guard let used = nextdns.monthlyUsed else {
+            return nextdns.lastError
+                ?? "Нет данных о расходе за месяц. Проверь API-ключ NextDNS во вкладке «Настройки» и попробуй ещё раз."
+        }
+        var lines: [String] = [
+            "Использовано: \(exactNumber(used)) из \(exactNumber(NextDNSClient.freeMonthlyLimit))",
+            "Осталось: \(exactNumber(nextdns.monthlyRemaining))",
+            "Сброс: \(resetLong)"
+        ]
+        if nextdns.monthlyByProfile.count > 1 {
+            let parts = nextdns.monthlyByProfile.map { usage in
+                "\(profileName(usage.id)) — \(exactNumber(usage.used))"
+            }
+            lines.append("По профилям: " + parts.joined(separator: ", "))
+        }
+        if let at = nextdns.monthlyUpdated {
+            lines.append("Обновлено: \(at.formatted(date: .omitted, time: .shortened))")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private func profileName(_ id: String) -> String {
+        nextdns.profiles.first { $0.id == id }?.displayName ?? id
+    }
+
+    private var resetShort: String { Self.resetShortFormatter.string(from: nextdns.monthlyResetDate) }
+    private var resetLong: String { Self.resetLongFormatter.string(from: nextdns.monthlyResetDate) }
+
+    private static let resetShortFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ru_RU")
+        f.dateFormat = "d MMM"
+        return f
+    }()
+
+    private static let resetLongFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ru_RU")
+        f.dateFormat = "d MMMM yyyy"
+        return f
+    }()
+
+    /// «257k», «42,9k» — коротко для шапки.
+    private func compactNumber(_ value: Int) -> String {
+        if value >= 100_000 { return "\(Int((Double(value) / 1000).rounded()))k" }
+        if value >= 1_000 {
+            return String(format: "%.1fk", Double(value) / 1000)
+                .replacingOccurrences(of: ".", with: ",")
+        }
+        return "\(value)"
+    }
+
+    /// «257 073» — точные цифры для алерта.
+    private func exactNumber(_ value: Int) -> String {
+        let f = NumberFormatter()
+        f.numberStyle = .decimal
+        f.groupingSeparator = "\u{00A0}"
+        f.maximumFractionDigits = 0
+        return f.string(from: NSNumber(value: value)) ?? "\(value)"
     }
 
     // MARK: - Живое обновление
