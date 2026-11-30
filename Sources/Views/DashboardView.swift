@@ -22,8 +22,7 @@ struct DashboardView: View {
                         glassBanner(text: err, color: .red, icon: "exclamationmark.triangle.fill")
                     }
 
-                    pauseStrip
-                    heroCard
+                    headerCard
                     periodPicker
 
                     if client.isLoadingStats {
@@ -78,37 +77,56 @@ struct DashboardView: View {
         }
     }
 
-    // MARK: - Пауза блокировки (сверху экрана)
+    // MARK: - Компактная шапка: кольцо, пауза, быстрые действия
 
-    private var pauseStrip: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: protectionOn ? "shield.lefthalf.filled" : "pause.circle.fill")
-                    .foregroundStyle(protectionOn ? accent : .orange)
-                if protectionOn {
-                    Text("Блокировка включена")
-                        .font(.subheadline.weight(.semibold))
-                    Spacer()
-                    Text("Пауза:")
-                        .font(.caption)
+    private var headerCard: some View {
+        let stats = client.stats
+        let total = max(1, stats?.num_dns_queries ?? 0)
+        let blocked = stats?.num_blocked_filtering ?? 0
+        let percent = stats == nil ? 0 : Double(blocked) / Double(total) * 100
+
+        return VStack(spacing: 12) {
+            HStack(alignment: .center, spacing: 14) {
+                RingMeter(value: percent,
+                          tint: percent >= 20 ? .green : accent,
+                          lineWidth: 10,
+                          size: 98,
+                          caption: "блок")
+
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Image(systemName: protectionOn ? "checkmark.shield.fill" : "pause.circle.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(protectionOn ? .green : .orange)
+                        Text(protectionOn ? "Защита активна" : "Пауза блокировки")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(protectionOn ? .green : .orange)
+                    }
+                    Text("Заблокировано \(blocked) из \(stats?.num_dns_queries ?? 0)")
+                        .font(.system(size: 11))
                         .foregroundStyle(.secondary)
-                } else {
-                    Text("Блокировка на паузе")
-                        .font(.subheadline.weight(.semibold))
-                    Spacer()
-                    if let end = client.pauseEnd {
+                        .lineLimit(1)
+                    Text("AGH \(client.status?.version ?? "—")")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                    if !protectionOn, let end = client.pauseEnd {
                         TimelineView(.periodic(from: .now, by: 1)) { context in
-                            Text(remainingText(until: end, now: context.date))
-                                .font(.system(size: 13, weight: .bold, design: .rounded).monospacedDigit())
+                            Text("вернётся через \(remainingText(until: end, now: context.date))")
+                                .font(.system(size: 11, weight: .semibold, design: .rounded).monospacedDigit())
                                 .foregroundStyle(.orange)
                         }
                     }
-                    resumeButton
                 }
+                Spacer(minLength: 0)
+                if !protectionOn { resumeButton }
             }
 
             if protectionOn {
                 HStack(spacing: 6) {
+                    Text("Пауза")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
                     pauseChip("5 мин", minutes: 5)
                     pauseChip("15 мин", minutes: 15)
                     pauseChip("30 мин", minutes: 30)
@@ -118,9 +136,9 @@ struct DashboardView: View {
                         showCustomPause = true
                     } label: {
                         Text("Своё")
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
+                            .font(.system(size: 11, weight: .semibold))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
                             .foregroundStyle(.orange)
                             .glassPill(tint: .orange, active: false)
                     }
@@ -128,8 +146,27 @@ struct DashboardView: View {
                     Spacer(minLength: 0)
                 }
             }
+
+            Divider().opacity(0.35)
+
+            HStack(spacing: 8) {
+                quickAction(title: "Сброс DNS-кэша", icon: "trash", tint: .blue) {
+                    Haptics.tap()
+                    confirmCacheReset = true
+                }
+                quickAction(title: "Обновить фильтры", icon: "arrow.triangle.2.circlepath", tint: .purple) {
+                    Haptics.tap()
+                    Task { await client.refreshFilters() }
+                }
+                Spacer(minLength: 0)
+                if let dns = client.dnsInfo, dns.cache_enabled == true {
+                    Text("кэш \((dns.cache_size ?? 0) / 1024 / 1024) МБ")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.tertiary)
+                }
+            }
         }
-        .glassCard(corner: 18, tint: protectionOn ? accent : .orange, padding: 12)
+        .glassCard(tint: accent)
     }
 
     private var resumeButton: some View {
@@ -138,7 +175,7 @@ struct DashboardView: View {
             Task { await client.setProtection(enabled: true, durationMs: nil) }
         } label: {
             Text("Включить")
-                .font(.system(size: 12, weight: .bold))
+                .font(.system(size: 11.5, weight: .bold))
                 .padding(.horizontal, 11)
                 .padding(.vertical, 6)
                 .foregroundStyle(.green)
@@ -153,83 +190,37 @@ struct DashboardView: View {
             Task { await client.setProtection(enabled: false, durationMs: Int64(minutes) * 60_000) }
         } label: {
             Text(title)
-                .font(.system(size: 11.5, weight: .semibold))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
+                .font(.system(size: 11, weight: .semibold))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
                 .foregroundStyle(.orange)
                 .glassPill(tint: .orange, active: false)
         }
         .buttonStyle(.plain)
     }
 
-    private func remainingText(until end: Date, now: Date) -> String {
-        let left = max(0, Int(end.timeIntervalSince(now)))
-        let m = left / 60
-        let s = left % 60
-        if m >= 60 {
-            return String(format: "%d:%02d:%02d", m / 60, m % 60, s)
-        }
-        return String(format: "%d:%02d", m, s)
-    }
-
-    // MARK: - Кольцо и действия
-
-    private var heroCard: some View {
-        let stats = client.stats
-        let total = max(1, stats?.num_dns_queries ?? 0)
-        let blocked = stats?.num_blocked_filtering ?? 0
-        let percent = stats == nil ? 0 : Double(blocked) / Double(total) * 100
-        return VStack(spacing: 12) {
-            HStack(spacing: 14) {
-                RingMeter(value: percent,
-                          tint: percent >= 20 ? .green : accent,
-                          size: 112,
-                          caption: "заблокировано")
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(protectionOn ? "Защита активна" : "Защита на паузе")
-                        .font(.subheadline.weight(.bold))
-                        .foregroundStyle(protectionOn ? .green : .orange)
-                    Text("Запросов: \(stats?.num_dns_queries ?? 0)")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Text("Заблокировано: \(blocked)")
-                        .font(.caption).foregroundStyle(.secondary)
-                    Text("Версия AGH: \(client.status?.version ?? "—")")
-                        .font(.caption2).foregroundStyle(.tertiary)
-                    if let dns = client.dnsInfo, dns.cache_enabled == true {
-                        Text("Кэш: \((dns.cache_size ?? 0) / 1024 / 1024) МБ")
-                            .font(.caption2).foregroundStyle(.tertiary)
-                    }
-                }
-                Spacer(minLength: 0)
-            }
-
-            HStack(spacing: 8) {
-                smallAction(title: "Сбросить DNS-кэш", icon: "trash", tint: .blue) {
-                    Haptics.tap()
-                    confirmCacheReset = true
-                }
-                smallAction(title: "Обновить фильтры", icon: "arrow.triangle.2.circlepath", tint: .purple) {
-                    Haptics.tap()
-                    Task { await client.refreshFilters() }
-                }
-            }
-        }
-        .glassCard(tint: accent)
-    }
-
-    private func smallAction(title: String, icon: String, tint: Color,
+    private func quickAction(title: String, icon: String, tint: Color,
                              action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 5) {
-                Image(systemName: icon).font(.system(size: 11, weight: .semibold))
-                Text(title).font(.system(size: 11.5, weight: .semibold)).lineLimit(1)
+                Image(systemName: icon).font(.system(size: 10.5, weight: .semibold))
+                Text(title).font(.system(size: 11, weight: .semibold)).lineLimit(1)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
             .foregroundStyle(tint)
             .glassPill(tint: tint, active: false)
         }
         .buttonStyle(.plain)
+    }
+
+    private func remainingText(until end: Date, now: Date) -> String {
+        let left = max(0, Int(end.timeIntervalSince(now)))
+        let h = left / 3600
+        let m = (left % 3600) / 60
+        let s = left % 60
+        if h > 0 { return String(format: "%d:%02d:%02d", h, m, s) }
+        return String(format: "%d:%02d", m, s)
     }
 
     private var periodPicker: some View {
@@ -287,6 +278,7 @@ struct DashboardView: View {
             Label(title, systemImage: icon)
                 .font(.caption)
                 .foregroundStyle(color)
+                .lineLimit(1)
             Text(value)
                 .font(.system(size: 17, weight: .bold, design: .rounded))
                 .minimumScaleFactor(0.7)
@@ -336,6 +328,7 @@ struct DashboardView: View {
                 Text("нажми — журнал с фильтром")
                     .font(.system(size: 9.5))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
             if pairs.isEmpty {
                 Text("Нет данных").font(.caption).foregroundStyle(.secondary)

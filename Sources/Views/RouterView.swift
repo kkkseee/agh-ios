@@ -37,7 +37,7 @@ enum RouterSection: String, CaseIterable, Identifiable {
     case status
     case openclash
     case xray
-    case media
+    case torrents
 
     var id: String { rawValue }
 
@@ -46,7 +46,7 @@ enum RouterSection: String, CaseIterable, Identifiable {
         case .status: return "Роутер"
         case .openclash: return "OpenClash"
         case .xray: return "Xray"
-        case .media: return "Медиа"
+        case .torrents: return "Торренты"
         }
     }
 
@@ -55,7 +55,7 @@ enum RouterSection: String, CaseIterable, Identifiable {
         case .status: return "wifi.router.fill"
         case .openclash: return "shield.lefthalf.filled"
         case .xray: return "network"
-        case .media: return "arrow.down.circle"
+        case .torrents: return "arrow.down.circle"
         }
     }
 }
@@ -122,13 +122,14 @@ struct RouterView: View {
                                 .id(RouterSection.status.rawValue)
                             externalIPCard
                             wifiCard
+                            mediaBlock
+                            dangerCard
                             openClashCard
                                 .id(RouterSection.openclash.rawValue)
                             xrayCard
                                 .id(RouterSection.xray.rawValue)
-                            mediaCard
-                                .id(RouterSection.media.rawValue)
-                            dangerCard
+                            torrentsCard
+                                .id(RouterSection.torrents.rawValue)
                         }
                         .padding(.horizontal, 14)
                         .padding(.bottom, 24)
@@ -675,27 +676,25 @@ struct RouterView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 10) {
                 Image(systemName: "wifi.router.fill")
-                    .font(.system(size: 24))
+                    .font(.system(size: 22))
                     .foregroundStyle(accent)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Flint 4").font(.headline)
-                    Text(uptimeText).font(.caption).foregroundStyle(.secondary)
-                }
+                Text("Flint 4").font(.headline)
                 Spacer()
                 if router.isLoadingStatus { ProgressView().controlSize(.small) }
             }
 
             ServiceDotRow(items: serviceItems)
 
-            Divider().opacity(0.4)
+            Divider().opacity(0.35)
 
             HStack(spacing: 8) {
                 tempChip(title: "CPU роутера", value: temp(router.status?.router_temp_c),
                          color: tempColor(router.status?.router_temp_c), icon: "cpu")
-                tempChip(title: "ПК DESKTOP-25QDF5U",
-                         value: pcTempText,
+                tempChip(title: "ПК", value: pcTempText,
                          color: (router.status?.pc_online ?? false) ? tempColor(router.status?.pc_temp_c) : .secondary,
                          icon: (router.status?.pc_online ?? false) ? "desktopcomputer" : "desktopcomputer.and.arrow.down")
+                tempChip(title: "Uptime", value: uptimeShort,
+                         color: .secondary, icon: "clock")
             }
 
             HStack(spacing: 8) {
@@ -739,6 +738,16 @@ struct RouterView: View {
         if s < 60 { return "\(s) с назад" }
         if s < 3600 { return "\(s / 60) мин назад" }
         return "\(s / 3600) ч назад"
+    }
+
+    private var uptimeShort: String {
+        let secs = router.status?.router_uptime_sec ?? router.status?.uptime_s
+        guard let secs else { return "—" }
+        let total = Int(secs)
+        let days = total / 86400
+        let hours = (total % 86400) / 3600
+        if days > 0 { return "\(days) д \(hours) ч" }
+        return "\(hours) ч \((total % 3600) / 60) мин"
     }
 
     private var uptimeText: String {
@@ -961,33 +970,38 @@ struct RouterView: View {
                 timerStrip(end: end)
             }
 
-            HStack(spacing: 8) {
-                actionButton(title: router.isPinging ? "Проверяю…" : "Проверить пинги",
+            // одна аккуратная панель действий
+            HStack(spacing: 6) {
+                actionButton(title: router.isPinging ? "Проверяю…" : "Пинги",
                              icon: "waveform.path.ecg", busy: router.isPinging) {
                     Haptics.tap()
                     Task { await router.loadClashServers(ping: true) }
                 }
-                actionButton(title: router.isLoadingSpeed ? "Замеряю…" : "Скорость",
-                             icon: "speedometer", busy: router.isLoadingSpeed) {
+                actionButton(title: router.isLoadingSpeed ? "Замер…" : "Скорость",
+                             icon: "speedometer", busy: router.isLoadingSpeed, tint: .green) {
                     Haptics.tap()
                     Task { await router.clashSpeed() }
                 }
-                if let mbps = router.clashSpeedMbps {
-                    Text(String(format: "%.1f Мбит/с", mbps))
-                        .font(.system(size: 12, weight: .bold, design: .rounded))
-                        .foregroundStyle(.green)
-                        .monospacedDigit()
-                }
-            }
-
-            HStack(spacing: 8) {
-                actionButton(title: "Обновить подписку", icon: "arrow.triangle.2.circlepath",
-                             busy: router.updatingSubscription == "openclash",
-                             tint: .purple) {
+                actionButton(title: "Подписка", icon: "arrow.triangle.2.circlepath",
+                             busy: router.updatingSubscription == "openclash", tint: .purple) {
                     Haptics.select()
                     Task { await router.updateSubscription("openclash") }
                 }
-                if router.timerEnd != nil || router.clash?.pinned == true {
+                Spacer(minLength: 0)
+                if let mbps = router.clashSpeedMbps {
+                    Text(String(format: "%.1f", mbps) + " Мбит/с")
+                        .font(.system(size: 11, weight: .bold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(.green)
+                        .lineLimit(1)
+                }
+            }
+
+            HStack(spacing: 6) {
+                Text("Живые \(router.clashAlive) из \(router.clashTotal) · по пингу")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                if router.timerEnd == nil, router.clash?.pinned == true {
                     actionButton(title: "Вернуть сейчас", icon: "arrow.uturn.backward",
                                  busy: false, tint: .orange) {
                         Haptics.warning()
@@ -995,10 +1009,6 @@ struct RouterView: View {
                     }
                 }
             }
-
-            Text("Живые: \(router.clashAlive) из \(router.clashTotal) · по возрастанию пинга")
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
 
             let alive = router.clashServers.filter { ($0.delay_ms ?? 0) > 0 }
             if alive.isEmpty {
@@ -1161,30 +1171,67 @@ struct RouterView: View {
         base.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
     }
 
-    private var mediaCard: some View {
+    private var mediaBlock: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 9) {
                 Image(systemName: "externaldrive.connected.to.line.below")
-                    .font(.system(size: 18))
+                    .font(.system(size: 17))
                     .foregroundStyle(accent)
-                Text("Медиа и торренты").font(.headline)
+                Text("Медиа").font(.headline)
                 Spacer()
-                if router.isLoadingMedia || router.isLoadingTorrents {
+                if router.isLoadingMedia {
                     ProgressView().controlSize(.small)
                 }
             }
 
-            torrentsBlock
-
-            Divider().opacity(0.4)
-
             navidromeBlock
 
-            Divider().opacity(0.4)
+            Divider().opacity(0.35)
 
             torrServerBlock
         }
         .glassCard(tint: accent)
+    }
+
+    // MARK: - Торренты (отдельная секция)
+
+    private var torrentsCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 9) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 18))
+                    .foregroundStyle(.blue)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Торренты").font(.headline)
+                    Text(speedSummary).font(.system(size: 10).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if router.isLoadingTorrents { ProgressView().controlSize(.small) }
+                Button {
+                    Haptics.tap()
+                    openURL(hostURL + ":8090")
+                } label: {
+                    Text("Открыть VueTorrent")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .foregroundStyle(.blue)
+                        .glassPill(tint: .blue, active: false)
+                }
+                .buttonStyle(.plain)
+            }
+
+            torrentsBlock
+        }
+        .glassCard(tint: .blue)
+    }
+
+    private var speedSummary: String {
+        guard let list = router.torrents, list.ok == true else {
+            return router.qbitAuthRequired ? "нужен вход в WebUI" : "qBittorrent · :8090"
+        }
+        return "↓ \(speedText(list.dl_speed ?? 0)) · ↑ \(speedText(list.up_speed ?? 0)) · \(list.count ?? 0) шт."
     }
 
     // MARK: qBittorrent
@@ -1194,33 +1241,6 @@ struct RouterView: View {
         let items = list?.torrents ?? []
         let needAuth = router.qbitAuthRequired || (list?.auth_required == true)
         return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Image(systemName: "arrow.down.circle.fill")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.blue)
-                Text("Торренты · qBittorrent").font(.subheadline.weight(.semibold))
-                Spacer()
-                if let dl = list?.dl_speed, let up = list?.up_speed, !needAuth {
-                    Text("↓ \(speedText(dl))  ↑ \(speedText(up))")
-                        .font(.system(size: 10, weight: .semibold, design: .rounded).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                if !needAuth {
-                    Button {
-                        Haptics.tap()
-                        openURL(hostURL + ":8090")
-                    } label: {
-                        Text("VueTorrent")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .foregroundStyle(.blue)
-                            .glassPill(tint: .blue, active: false)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-
             if needAuth {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(router.qbitBanned
