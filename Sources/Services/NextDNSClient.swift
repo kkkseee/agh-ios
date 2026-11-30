@@ -64,6 +64,13 @@ final class NextDNSClient: ObservableObject {
     @Published var logDateFilter: NextDNSLogDateFilter = .all
     /// Фильтр дня подставился из текста поиска, а не выбран чипом.
     private var logDateFilterInferred = false
+    /// Когда мирно подтянулись новые записи живого режима.
+    @Published var logLiveUpdated: Date?
+    /// Подряд неудачных опросов живого режима: после трёх молчим до ручного обновления,
+    /// чтобы не долбить API, когда ключ или сеть лежат.
+    private var logLiveFailures = 0
+    /// Сколько записей держим в живом журнале, чтобы память не росла бесконечно.
+    private let liveLogLimit = 800
 
     // MARK: - Списки
     @Published var denylist: [NextDNSListEntry] = []
@@ -380,7 +387,58 @@ final class NextDNSClient: ObservableObject {
     func resetAndLoadLogs() async {
         logs = []
         logCursor = nil
+        logLiveFailures = 0
         await loadLogs(nextPage: false)
+    }
+
+    /// Живой режим журнала: тихо подтягивает первую страницу и вставляет только новые
+    /// записи, не сбрасывая список и не показывая спиннер — без мерцания и прыжка скролла.
+    func refreshLogsLive() async {
+        guard !profilePath.isEmpty else { return }
+        if logs.isEmpty {
+            // Первая загрузка или прошлый опрос не удался — молчим после трёх провалов.
+            guard logLiveFailures < 3 else { return }
+            await resetAndLoadLogs()
+            return
+        }
+        guard !isLoadingLogs else { return }
+        do {
+            let env = try await fetch("\(profilePath)/logs",
+                                      query: logQuery(limit: 50),
+                                      as: [NextDNSLogItem].self)
+            logLiveFailures = 0
+            mergeLiveLogs(env.data ?? [])
+            logLiveUpdated = Date()
+        } catch {
+            if let text = NetworkErrorFilter.message(for: error) {
+                logLiveFailures += 1
+                lastError = text
+            }
+        }
+    }
+
+    /// Вставка новых записей по времени, чтобы порядок не ломался ни в начале дня,
+    /// ни при выбранном прошлом дне. Старые объекты сохраняют свой `id` — строки не пересоздаются.
+    private func mergeLiveLogs(_ fresh: [NextDNSLogItem]) {
+        guard !fresh.isEmpty else { return }
+        var known = Set(logs.map { $0.liveKey })
+        var newItems: [NextDNSLogItem] = []
+        for item in fresh where !known.contains(item.liveKey) {
+            known.insert(item.liveKey)
+            newItems.append(item)
+        }
+        guard !newItems.isEmpty else { return }
+
+        var merged = logs
+        for item in newItems.reversed() {
+            let itemDate = item.date ?? .distantPast
+            let idx = merged.firstIndex { ($0.date ?? .distantPast) < itemDate } ?? merged.count
+            merged.insert(item, at: idx)
+        }
+        if merged.count > liveLogLimit {
+            merged = Array(merged.prefix(liveLogLimit))
+        }
+        logs = merged
     }
 
     func loadMoreLogs() async {
@@ -388,14 +446,11 @@ final class NextDNSClient: ObservableObject {
         await loadLogs(nextPage: true)
     }
 
-    func loadLogs(nextPage: Bool) async {
-        guard !profilePath.isEmpty else { return }
-        if isLoadingLogs { return }
-        isLoadingLogs = true
-        defer { isLoadingLogs = false }
-
-        var q: [String: String] = ["limit": "100", "sort": "desc"]
-        if nextPage, let cursor = logCursor {
+    /// Параметры запроса журнала: фильтры экрана плюс limit/sort и, для следующей
+    /// страницы, курсор. Живой режим берёт короткую страницу, ручной — сотню записей.
+    private func logQuery(limit: Int, cursor: String? = nil) -> [String: String] {
+        var q: [String: String] = ["limit": "\(limit)", "sort": "desc"]
+        if let cursor = cursor {
             q["cursor"] = cursor
         }
         if let st = logFilter.apiStatus {
@@ -415,18 +470,35 @@ final class NextDNSClient: ObservableObject {
         if logRaw {
             q["raw"] = "1"
         }
+        return q
+    }
+
+    func loadLogs(nextPage: Bool) async {
+        guard !profilePath.isEmpty else { return }
+        if isLoadingLogs { return }
+        isLoadingLogs = true
+        defer { isLoadingLogs = false }
 
         do {
-            let env = try await fetch("\(profilePath)/logs", query: q, as: [NextDNSLogItem].self)
+            let env = try await fetch("\(profilePath)/logs",
+                                      query: logQuery(limit: 100, cursor: nextPage ? logCursor : nil),
+                                      as: [NextDNSLogItem].self)
             let items = env.data ?? []
             if nextPage {
-                logs.append(contentsOf: items)
+                // Живой режим мог уже вставить свежие записи — не дублируем их страницей.
+                let known = Set(logs.map { $0.liveKey })
+                logs.append(contentsOf: items.filter { !known.contains($0.liveKey) })
             } else {
                 logs = items
             }
             logCursor = env.meta?.pagination?.cursor
+            logLiveFailures = 0
+            logLiveUpdated = Date()
         } catch {
-            lastError = NetworkErrorFilter.message(for: error)
+            if let text = NetworkErrorFilter.message(for: error) {
+                logLiveFailures += 1
+                lastError = text
+            }
         }
     }
 

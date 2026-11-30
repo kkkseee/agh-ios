@@ -140,6 +140,15 @@ struct NextDNSLogItem: Decodable, Identifiable {
 
     var isBlocked: Bool { status == "blocked" }
 
+    /// Время записи (NextDNS отдаёт ISO 8601 в UTC).
+    var date: Date? { NextDNSDate.parse(timestamp) }
+
+    /// Ключ записи для живого режима: своего id у NextDNS нет, а пара
+    /// «время с миллисекундами + домен + клиент» отличает строки между опросами.
+    var liveKey: String {
+        "\(timestamp)|\(domain)|\(client ?? clientIp ?? "")|\(status)|\(device?.id ?? "")"
+    }
+
     var statusTitle: String {
         switch status {
         case "blocked": return "Заблокирован"

@@ -54,16 +54,19 @@ struct NextDNSDashboardView: View {
                     await nextdns.loadProfiles()
                 }
             }
-            .task(id: isLive) {
-                guard isLive else { return }
+            .task(id: dashboardLiveKey) {
+                guard isLive, scenePhase == .active, nextdns.selectedTab == 0 else { return }
                 while !Task.isCancelled {
                     await nextdns.refreshLive()
                     try? await Task.sleep(nanoseconds: 15_000_000_000)
+                    if Task.isCancelled { break }
+                    // На другой вкладке или в фоне квоту API не жжём.
+                    guard isLive, scenePhase == .active, nextdns.selectedTab == 0 else { break }
                 }
             }
             .onChange(of: scenePhase) { phase in
-                // В фоне сеть не дёргаем: при возврате экран обновится сам.
-                if phase == .active, isLive {
+                // В фоне сеть не дёргаем: при возврате экран обновится сам (цикл перезапустится).
+                if phase == .active, isLive, nextdns.selectedTab == 0, nextdns.statusRows.isEmpty {
                     Task { await nextdns.refreshLive() }
                 }
             }
@@ -71,6 +74,11 @@ struct NextDNSDashboardView: View {
     }
 
     // MARK: - Живое обновление
+
+    /// Смена вкладки, паузы или ухода в фон перезапускает цикл, а уход — завершает.
+    private var dashboardLiveKey: String {
+        "\(isLive)-\(scenePhase == .active)-\(nextdns.selectedTab)"
+    }
 
     private var liveButton: some View {
         Button {
@@ -91,6 +99,7 @@ struct NextDNSDashboardView: View {
             )
         }
         .tint(isLive ? .green : .secondary)
+        .accessibilityLabel(isLive ? "Живое обновление включено, нажми, чтобы поставить на паузу" : "Живое обновление на паузе, нажми, чтобы включить")
     }
 
     // MARK: - Карточки

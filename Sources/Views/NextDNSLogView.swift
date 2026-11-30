@@ -2,9 +2,18 @@ import SwiftUI
 
 struct NextDNSLogView: View {
     @EnvironmentObject var nextdns: NextDNSClient
+    @Environment(\.scenePhase) private var scenePhase
     @State private var selected: NextDNSLogItem?
     @State private var showDatePicker = false
     @State private var pickedDate = Date()
+    /// Живой режим: включён сразу, кнопка Live/Пауза в тулбаре.
+    @State private var isLive = true
+
+    /// Смена любого из этих значений перезапускает цикл опроса,
+    /// а уход с вкладки или в фон — останавливает его.
+    private var liveKey: String {
+        "\(isLive)-\(scenePhase == .active)-\(nextdns.selectedTab)"
+    }
 
     var body: some View {
         NavigationStack {
@@ -47,6 +56,9 @@ struct NextDNSLogView: View {
             }
             .navigationTitle("Журнал NextDNS")
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    liveButton
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Toggle("Показывать все DNS-запросы", isOn: Binding(
@@ -83,6 +95,26 @@ struct NextDNSLogView: View {
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
+                    .accessibilityLabel("Обновить журнал")
+                }
+            }
+            .refreshable { await nextdns.resetAndLoadLogs() }
+            .task(id: liveKey) {
+                guard isLive, scenePhase == .active, nextdns.selectedTab == 1 else { return }
+                if nextdns.logs.isEmpty {
+                    await nextdns.refreshLogsLive()
+                }
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 4_000_000_000)
+                    if Task.isCancelled { break }
+                    guard isLive, scenePhase == .active, nextdns.selectedTab == 1 else { break }
+                    await nextdns.refreshLogsLive()
+                }
+            }
+            .onChange(of: scenePhase) { phase in
+                // Вернулись из фона — сразу подтянуть свежие записи.
+                if phase == .active, isLive, nextdns.selectedTab == 1 {
+                    Task { await nextdns.refreshLogsLive() }
                 }
             }
             .sheet(item: $selected) { item in
@@ -230,12 +262,45 @@ struct NextDNSLogView: View {
                         .background(Color.orange.opacity(0.18), in: Capsule())
                 }
                 Spacer()
+                if isLive {
+                    HStack(spacing: 3) {
+                        Circle()
+                            .fill(Color.green)
+                            .frame(width: 6, height: 6)
+                        Text("live")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .foregroundStyle(.green)
+                }
                 Text("\(nextdns.displayedLogs.count)")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
         }
         .listRowBackground(Color.clear)
+    }
+
+    /// Кнопка живого режима — такая же, как на экране «Обзор» NextDNS.
+    private var liveButton: some View {
+        Button {
+            isLive.toggle()
+        } label: {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(isLive ? Color.green : Color.secondary)
+                    .frame(width: 8, height: 8)
+                Text(isLive ? "Live" : "Пауза")
+                    .font(.caption.weight(.semibold))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(
+                (isLive ? Color.green : Color.secondary).opacity(0.16),
+                in: Capsule()
+            )
+        }
+        .tint(isLive ? .green : .secondary)
+        .accessibilityLabel(isLive ? "Живой режим включён, нажми, чтобы поставить на паузу" : "Живой режим на паузе, нажми, чтобы включить")
     }
 
     private func logRow(_ item: NextDNSLogItem) -> some View {
@@ -288,12 +353,13 @@ struct NextDNSLogView: View {
         .contentShape(Rectangle())
     }
 
+    /// Как в журнале Flint 4: всё прошедшее — зелёное, блок — красный, ошибка — оранжевая.
     private func color(for status: String) -> Color {
         switch status {
         case "blocked": return .red
         case "allowed": return .green
         case "error": return .orange
-        default: return .gray
+        default: return .green
         }
     }
 }
