@@ -27,7 +27,7 @@ struct FiltersAndSettingsView: View {
     var body: some View {
         NavigationStack {
             List {
-                Section {
+                Section("Оформление") {
                     NavigationLink {
                         ThemeSettingsView()
                     } label: {
@@ -35,8 +35,8 @@ struct FiltersAndSettingsView: View {
                             Image(systemName: "paintbrush.fill")
                                 .foregroundStyle(accent)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Оформление и цвета")
-                                Text("Тема, акцент, кнопки, текст")
+                                Text("Тема, акцент и цвета")
+                                Text("Системная / светлая / тёмная, свои цвета кнопок и текста")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
@@ -200,13 +200,18 @@ struct FiltersAndSettingsView: View {
 
                 NotificationsSettingsSection()
 
-                Section("Оформление") {
+                Section {
                     Button {
                         Haptics.tap()
                         showIconCacheReset = true
                     } label: {
                         Label("Сбросить кэш иконок сайтов", systemImage: "photo.on.rectangle.angled")
                     }
+                } header: {
+                    Text("Кэш")
+                } footer: {
+                    Text("Иконки доменов снова загрузятся при показе журнала. DNS-кэш AdGuard Home сбрасывается на вкладке «Обзор».")
+                        .font(.caption2)
                 }
 
                 Section("Обслуживание") {
@@ -229,9 +234,14 @@ struct FiltersAndSettingsView: View {
                     }
                 }
 
-                Section("О приложении") {
+                Section {
                     row("Версия", appVersion)
                     row("Приложение", "AdGuard Home Manager v3.0")
+                    Text("v3.0: стеклянный дизайн, пауза блокировки и кольцо на обзоре, топ-5 устройств, журнал с правилами и чипами дат, вкладка «Роутер» (OpenClash, Xray, временный сервер, Wi-Fi с диапазонами и сигналом, внешний IP, медиа, торренты) и четыре тумблера уведомлений.")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                } header: {
+                    Text("О приложении")
                 }
             }
             .searchable(text: $ruleSearch, prompt: "Поиск по своим правилам")
