@@ -26,6 +26,11 @@ struct ContentView: View {
         AGHDataSource(rawValue: sourceRaw) ?? .agh
     }
 
+    /// Тинт кнопок и переключателей внутри экранов: свой цвет, иначе акцент, иначе цвет источника.
+    private var buttonTint: Color {
+        theme.button ?? theme.accent ?? sourceColor
+    }
+
     /// Цвет источника по умолчанию: если пользователь не выбрал свой — как раньше.
     private var sourceColor: Color {
         switch source {
@@ -55,11 +60,11 @@ struct ContentView: View {
                     aghContent
                 } else if source == .router {
                     RouterView()
+                        .tint(buttonTint)
                 } else {
                     nextDNSContent
                 }
             }
-            .tint(theme.button ?? theme.accent ?? sourceColor)
         }
         .tint(theme.accent ?? sourceColor)
         .foregroundStyle(theme.text ?? Color.primary)
@@ -72,21 +77,25 @@ struct ContentView: View {
         } else {
             TabView(selection: $client.selectedTab) {
                 DashboardView()
+                    .tint(buttonTint)
                     .tabItem {
                         Label("Обзор", systemImage: "shield.checkered")
                     }
                     .tag(0)
                 QueryLogView()
+                    .tint(buttonTint)
                     .tabItem {
                         Label("Журнал", systemImage: "list.bullet.rectangle")
                     }
                     .tag(1)
                 ClientsView()
+                    .tint(buttonTint)
                     .tabItem {
                         Label("Устройства", systemImage: "desktopcomputer")
                     }
                     .tag(2)
                 FiltersAndSettingsView()
+                    .tint(buttonTint)
                     .tabItem {
                         Label("Управление", systemImage: "slider.horizontal.3")
                     }
@@ -104,21 +113,25 @@ struct ContentView: View {
     private var nextDNSContent: some View {
         TabView(selection: $nextdns.selectedTab) {
             NextDNSDashboardView()
+                .tint(buttonTint)
                 .tabItem {
                     Label("Обзор", systemImage: "chart.bar.fill")
                 }
                 .tag(0)
             NextDNSLogView()
+                .tint(buttonTint)
                 .tabItem {
                     Label("Журнал", systemImage: "list.bullet.rectangle")
                 }
                 .tag(1)
             NextDNSListsView()
+                .tint(buttonTint)
                 .tabItem {
                     Label("Списки", systemImage: "hand.raised")
                 }
                 .tag(2)
             NextDNSSettingsView()
+                .tint(buttonTint)
                 .tabItem {
                     Label("Настройки", systemImage: "gearshape")
                 }
