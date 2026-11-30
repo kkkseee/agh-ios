@@ -41,6 +41,8 @@ final class NextDNSClient: ObservableObject {
     // MARK: - Аналитика
     @Published var statusRows: [NextDNSStatusRow] = []
     @Published var range: NextDNSTimeRange = .day
+    /// Конкретный день из DatePicker; пока задан — перекрывает относительный период.
+    @Published var customDay: Date?
     @Published var seriesLabels: [Date] = []
     @Published var blockedSeries: [Int] = []
     @Published var allowedSeries: [Int] = []
@@ -101,6 +103,68 @@ final class NextDNSClient: ObservableObject {
         let total = totalQueries
         guard total > 0 else { return 0 }
         return Double(blockedQueries) / Double(total) * 100
+    }
+
+    // MARK: - Период запросов
+
+    /// `from` для API: либо ISO-начало выбранного дня, либо относительный период.
+    var periodFrom: String {
+        guard let day = customDay else { return range.fromParam }
+        return NextDNSDate.isoUTCString(Calendar.current.startOfDay(for: day))
+    }
+
+    /// `to` есть только у конкретного дня: конец суток выбранной даты.
+    var periodTo: String? {
+        guard let day = customDay else { return nil }
+        let start = Calendar.current.startOfDay(for: day)
+        guard let end = Calendar.current.date(byAdding: .day, value: 1, to: start) else { return nil }
+        return NextDNSDate.isoUTCString(end)
+    }
+
+    var periodInterval: String {
+        customDay == nil ? range.intervalParam : "1h"
+    }
+
+    /// Подпись периода для заголовков: «сутки» или «29.11».
+    var periodTitle: String {
+        if let day = customDay { return NextDNSDate.dayMonth(day) }
+        return range.title.lowercased()
+    }
+
+    private var periodQuery: [String: String] {
+        var q = ["from": periodFrom]
+        if let to = periodTo { q["to"] = to }
+        return q
+    }
+
+    /// Выбор дня в календаре: перекрывает чипы периода, nil возвращает их.
+    func setCustomDay(_ day: Date?) async {
+        customDay = day.map { Calendar.current.startOfDay(for: $0) }
+        await loadStatusAndSeries()
+        await loadBreakdowns()
+        lastUpdated = Date()
+    }
+
+    func setRange(_ newRange: NextDNSTimeRange) async {
+        range = newRange
+        customDay = nil
+        await loadStatusAndSeries()
+        await loadBreakdowns()
+        lastUpdated = Date()
+    }
+
+    /// Живое обновление с экрана: статус и график каждые 15 секунд,
+    /// разбивки (топы, устройства) — раз в минуту, чтобы не жечь квоту API.
+    private var liveTick = 0
+
+    func refreshLive() async {
+        guard selectedProfileID != nil else { return }
+        await loadStatusAndSeries()
+        liveTick += 1
+        if liveTick % 4 == 0 {
+            await loadBreakdowns()
+        }
+        lastUpdated = Date()
     }
 
     // MARK: - Сеть
@@ -179,7 +243,7 @@ final class NextDNSClient: ObservableObject {
             }
             await reloadAll()
         } catch {
-            lastError = error.localizedDescription
+            lastError = NetworkErrorFilter.message(for: error)
         }
     }
 
@@ -197,16 +261,16 @@ final class NextDNSClient: ObservableObject {
         guard !profilePath.isEmpty else { return }
         do {
             let statusEnv = try await fetch("\(profilePath)/analytics/status",
-                                            query: ["from": range.fromParam],
+                                            query: periodQuery,
                                             as: [NextDNSStatusRow].self)
             statusRows = statusEnv.data ?? []
         } catch {
-            lastError = error.localizedDescription
+            lastError = NetworkErrorFilter.message(for: error)
         }
 
         do {
             let seriesEnv = try await fetch("\(profilePath)/analytics/status;series",
-                                            query: ["from": range.fromParam, "interval": range.intervalParam],
+                                            query: merge(periodQuery, ["interval": periodInterval]),
                                             as: [NextDNSSeriesRow].self)
             let rows = seriesEnv.data ?? []
             blockedSeries = rows.first { $0.status == "blocked" }?.queries ?? []
@@ -215,13 +279,15 @@ final class NextDNSClient: ObservableObject {
             seriesLabels = (seriesEnv.meta?.series?.times ?? []).compactMap { NextDNSDate.parse($0) }
         } catch {
             // серия не критична — оставляем прежние значения
-            if lastError == nil { lastError = error.localizedDescription }
+            if let text = NetworkErrorFilter.message(for: error), lastError == nil {
+                lastError = text
+            }
         }
     }
 
     func loadBreakdowns() async {
         guard !profilePath.isEmpty else { return }
-        let from = ["from": range.fromParam]
+        let from = periodQuery
         let limit = ["limit": "14"]
 
         if let env = try? await fetch("\(profilePath)/analytics/domains",
@@ -360,7 +426,7 @@ final class NextDNSClient: ObservableObject {
             }
             logCursor = env.meta?.pagination?.cursor
         } catch {
-            lastError = error.localizedDescription
+            lastError = NetworkErrorFilter.message(for: error)
         }
     }
 

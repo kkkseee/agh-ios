@@ -61,7 +61,8 @@ struct NextDNSListsView: View {
                             .foregroundStyle(.secondary)
                     } else {
                         ForEach(entries) { entry in
-                            HStack {
+                            HStack(spacing: 8) {
+                                DomainIconView(domain: entry.id, size: 20)
                                 Image(systemName: kind == .denylist ? "hand.raised.fill" : "checkmark.shield.fill")
                                     .font(.caption)
                                     .foregroundStyle(kind == .denylist ? .red : .green)

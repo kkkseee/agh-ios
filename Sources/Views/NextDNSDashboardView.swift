@@ -3,6 +3,8 @@ import Charts
 
 struct NextDNSDashboardView: View {
     @EnvironmentObject var nextdns: NextDNSClient
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var isLive = true
 
     var body: some View {
         NavigationStack {
@@ -14,6 +16,7 @@ struct NextDNSDashboardView: View {
 
                     profileCard
                     rangePicker
+                    dayPicker
 
                     if nextdns.isLoading && nextdns.statusRows.isEmpty {
                         ProgressView("Загружаю статистику NextDNS...")
@@ -35,6 +38,9 @@ struct NextDNSDashboardView: View {
             .navigationTitle("NextDNS")
             .refreshable { await nextdns.reloadAll() }
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    liveButton
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         Task { await nextdns.reloadAll() }
@@ -48,7 +54,43 @@ struct NextDNSDashboardView: View {
                     await nextdns.loadProfiles()
                 }
             }
+            .task(id: isLive) {
+                guard isLive else { return }
+                while !Task.isCancelled {
+                    await nextdns.refreshLive()
+                    try? await Task.sleep(nanoseconds: 15_000_000_000)
+                }
+            }
+            .onChange(of: scenePhase) { phase in
+                // В фоне сеть не дёргаем: при возврате экран обновится сам.
+                if phase == .active, isLive {
+                    Task { await nextdns.refreshLive() }
+                }
+            }
         }
+    }
+
+    // MARK: - Живое обновление
+
+    private var liveButton: some View {
+        Button {
+            isLive.toggle()
+        } label: {
+            HStack(spacing: 5) {
+                Circle()
+                    .fill(isLive ? Color.green : Color.secondary)
+                    .frame(width: 8, height: 8)
+                Text(isLive ? "Live" : "Пауза")
+                    .font(.caption.weight(.semibold))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(
+                (isLive ? Color.green : Color.secondary).opacity(0.16),
+                in: Capsule()
+            )
+        }
+        .tint(isLive ? .green : .secondary)
     }
 
     // MARK: - Карточки
@@ -113,15 +155,14 @@ struct NextDNSDashboardView: View {
     private var profileSubtitle: String {
         guard let p = nextdns.currentProfile else { return "Открой вкладку «Настройки» и загрузи профили" }
         let total = nextdns.totalQueries
-        return "ID \(p.id) · \(total) запросов за \(nextdns.range.title.lowercased())"
+        return "ID \(p.id) · \(total) запросов за \(nextdns.periodTitle)"
     }
 
     private var rangePicker: some View {
         Picker("Период", selection: Binding(
             get: { nextdns.range },
             set: { newValue in
-                nextdns.range = newValue
-                Task { await nextdns.loadStatusAndSeries(); await nextdns.loadBreakdowns() }
+                Task { await nextdns.setRange(newValue) }
             }
         )) {
             ForEach(NextDNSTimeRange.allCases) { r in
@@ -129,6 +170,34 @@ struct NextDNSDashboardView: View {
             }
         }
         .pickerStyle(.segmented)
+    }
+
+    /// Конкретный день — как в AdGuard Home: выбранный день перекрывает чипы периода.
+    private var dayPicker: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Label(nextdns.customDay == nil ? "Конкретный день" : "Показан день \(nextdns.periodTitle)",
+                      systemImage: "calendar")
+                    .font(.caption)
+                    .foregroundStyle(nextdns.customDay == nil ? Color.secondary : Color.accentColor)
+                Spacer()
+                if nextdns.customDay != nil {
+                    Button("На период") {
+                        Task { await nextdns.setCustomDay(nil) }
+                    }
+                    .font(.caption.bold())
+                    .buttonStyle(.bordered)
+                }
+            }
+
+            DatePicker("День", selection: Binding(
+                get: { nextdns.customDay ?? Date() },
+                set: { day in Task { await nextdns.setCustomDay(day) } }
+            ), in: ...Date(), displayedComponents: .date)
+            .datePickerStyle(.compact)
+        }
+        .padding(12)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
     }
 
     private var emptyCard: some View {
@@ -152,16 +221,39 @@ struct NextDNSDashboardView: View {
         LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
             metricTile("Всего запросов", "\(nextdns.totalQueries)", icon: "globe", color: .blue)
             metricTile("Заблокировано", "\(nextdns.blockedQueries) (\(String(format: "%.1f", nextdns.blockedPercent))%)", icon: "hand.raised.fill", color: .red)
-            metricTile("В белом списке", "\(nextdns.allowedQueries)", icon: "checkmark.shield", color: .green)
+            metricTile("В белом списке", "\(nextdns.allowedQueries)", icon: "checkmark.shield", color: .green) {
+                openAllowedLogs()
+            }
             metricTile("Обычных", "\(nextdns.defaultQueries)", icon: "circle.dashed", color: .secondary)
         }
     }
 
-    private func metricTile(_ title: String, _ value: String, icon: String, color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Label(title, systemImage: icon)
-                .font(.caption)
-                .foregroundStyle(color)
+    /// Плитка «В белом списке» ведёт в журнал с фильтром allowed.
+    private func openAllowedLogs() {
+        nextdns.logFilter = .allowed
+        nextdns.selectedTab = 1
+        Task {
+            if let day = nextdns.customDay {
+                await nextdns.setLogDateFilter(.day(day))
+            } else {
+                await nextdns.resetAndLoadLogs()
+            }
+        }
+    }
+
+    private func metricTile(_ title: String, _ value: String, icon: String, color: Color,
+                            action: (() -> Void)? = nil) -> some View {
+        let content = VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 4) {
+                Label(title, systemImage: icon)
+                    .font(.caption)
+                    .foregroundStyle(color)
+                if action != nil {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
             Text(value)
                 .font(.title3.bold())
                 .minimumScaleFactor(0.6)
@@ -170,6 +262,15 @@ struct NextDNSDashboardView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding()
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+
+        return Group {
+            if let action = action {
+                Button(action: action) { content }
+                    .buttonStyle(.plain)
+            } else {
+                content
+            }
+        }
     }
 
     private var hasSeries: Bool {
@@ -178,7 +279,7 @@ struct NextDNSDashboardView: View {
 
     private var activityChart: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Активность: \(nextdns.range.title.lowercased())")
+            Text("Активность: \(nextdns.periodTitle)")
                 .font(.headline)
             if hasSeries {
                 Chart {
@@ -231,7 +332,7 @@ struct NextDNSDashboardView: View {
 
     private func axisLabel(_ date: Date) -> String {
         let f = DateFormatter()
-        f.dateFormat = nextdns.range == .hour || nextdns.range == .day ? "HH:mm" : "dd.MM"
+        f.dateFormat = nextdns.periodInterval == "1d" ? "dd.MM" : "HH:mm"
         return f.string(from: date)
     }
 
@@ -245,7 +346,8 @@ struct NextDNSDashboardView: View {
                     .foregroundStyle(.secondary)
             } else {
                 ForEach(rows.prefix(8)) { row in
-                    HStack {
+                    HStack(spacing: 8) {
+                        DomainIconView(domain: row.root ?? row.domain, size: 20)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(row.domain)
                                 .font(.subheadline)

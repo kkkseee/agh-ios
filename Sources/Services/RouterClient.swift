@@ -18,13 +18,10 @@ final class RouterClient: ObservableObject {
     @Published var status: RouterStatus?
     @Published var subs: XraySubs?
     @Published var activeNode: String = ""
-    @Published var doh: DohRace?
     @Published var speed: [String: Double] = [:]
 
     @Published var isLoadingStatus = false
     @Published var isLoadingNodes = false
-    @Published var isLoadingDoh = false
-    @Published var isRunningDoh = false
     @Published var testingNode: String?
     @Published var restartingService: String?
     @Published var switchingNode: String?
@@ -82,7 +79,7 @@ final class RouterClient: ObservableObject {
             status = try decode(RouterStatus.self, from: data)
             lastError = nil
         } catch {
-            lastError = error.localizedDescription
+            lastError = NetworkErrorFilter.message(for: error)
         }
     }
 
@@ -101,7 +98,9 @@ final class RouterClient: ObservableObject {
             }
             await loadStatus()
         } catch {
-            message = "Ошибка перезапуска: \(error.localizedDescription)"
+            if let text = NetworkErrorFilter.message(for: error) {
+                message = "Ошибка перезапуска: \(text)"
+            }
         }
     }
 
@@ -114,7 +113,7 @@ final class RouterClient: ObservableObject {
             let data = try await send("/xray_subs.json", timeout: 12)
             subs = try decode(XraySubs.self, from: data)
         } catch {
-            lastError = error.localizedDescription
+            lastError = NetworkErrorFilter.message(for: error)
         }
         await loadActiveNode()
     }
@@ -144,7 +143,9 @@ final class RouterClient: ObservableObject {
                 message = "Не переключилось: \(res.error ?? "ошибка")"
             }
         } catch {
-            message = "Ошибка: \(error.localizedDescription)"
+            if let text = NetworkErrorFilter.message(for: error) {
+                message = "Ошибка: \(text)"
+            }
         }
     }
 
@@ -162,35 +163,17 @@ final class RouterClient: ObservableObject {
                 message = "Тест не прошёл: \(res.error ?? "таймаут")"
             }
         } catch {
-            message = "Ошибка теста: \(error.localizedDescription)"
+            if let text = NetworkErrorFilter.message(for: error) {
+                message = "Ошибка теста: \(text)"
+            }
         }
     }
 
-    // MARK: Рейтинг DoH
-
-    func loadDoh(run: Bool = false) async {
-        if run {
-            isRunningDoh = true
-        } else {
-            isLoadingDoh = true
-        }
-        defer {
-            isRunningDoh = false
-            isLoadingDoh = false
-        }
-        do {
-            let data = try await send(run ? "/cgi-bin/doh_race?run=1" : "/cgi-bin/doh_race",
-                                      timeout: run ? 40 : 12)
-            doh = try decode(DohRace.self, from: data)
-        } catch {
-            lastError = error.localizedDescription
-        }
-    }
+    // MARK: Рейтинг DoH убран: гонка серверов не отражает реальный серф.
 
     func refreshAll() async {
         async let a: Void = loadStatus()
         async let b: Void = loadNodes()
-        async let c: Void = loadDoh()
-        _ = await (a, b, c)
+        _ = await (a, b)
     }
 }

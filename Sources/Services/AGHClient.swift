@@ -186,7 +186,7 @@ final class AGHClient: ObservableObject {
             await loadStats(for: statsPeriod, day: selectedStatsDay)
             await refreshOnlineDevices()
         } catch {
-            self.lastError = error.localizedDescription
+            self.lastError = NetworkErrorFilter.message(for: error)
         }
     }
 
@@ -355,7 +355,7 @@ final class AGHClient: ObservableObject {
             _ = try await request("/control/protection", method: "POST", body: body)
             await refreshAll()
         } catch {
-            lastError = error.localizedDescription
+            lastError = NetworkErrorFilter.message(for: error)
         }
     }
 
@@ -364,7 +364,7 @@ final class AGHClient: ObservableObject {
             _ = try await request("/control/cache_clear", method: "POST", body: [:])
             await refreshAll()
         } catch {
-            lastError = error.localizedDescription
+            lastError = NetworkErrorFilter.message(for: error)
         }
     }
 
@@ -373,7 +373,7 @@ final class AGHClient: ObservableObject {
             _ = try await request("/control/filtering/refresh", method: "POST", body: ["whitelist": false])
             await refreshAll()
         } catch {
-            lastError = error.localizedDescription
+            lastError = NetworkErrorFilter.message(for: error)
         }
     }
 
@@ -387,7 +387,7 @@ final class AGHClient: ObservableObject {
             _ = try await request("/control/filtering/set_url", method: "POST", body: body)
             await refreshAll()
         } catch {
-            lastError = error.localizedDescription
+            lastError = NetworkErrorFilter.message(for: error)
         }
     }
 
@@ -400,7 +400,7 @@ final class AGHClient: ObservableObject {
             _ = try await request("/control/filtering/set_rules", method: "POST", body: ["rules": current])
             await refreshAll()
         } catch {
-            lastError = error.localizedDescription
+            lastError = NetworkErrorFilter.message(for: error)
         }
     }
 
@@ -418,7 +418,7 @@ final class AGHClient: ObservableObject {
             _ = try await request("/control/filtering/set_rules", method: "POST", body: ["rules": current])
             await refreshAll()
         } catch {
-            lastError = error.localizedDescription
+            lastError = NetworkErrorFilter.message(for: error)
         }
     }
 
@@ -447,7 +447,7 @@ final class AGHClient: ObservableObject {
             _ = try await request("/control/filtering/set_rules", method: "POST", body: ["rules": current])
             await refreshAll()
         } catch {
-            lastError = error.localizedDescription
+            lastError = NetworkErrorFilter.message(for: error)
         }
     }
 

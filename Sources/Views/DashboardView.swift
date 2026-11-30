@@ -28,8 +28,8 @@ struct DashboardView: View {
                         metricsGrid(stats)
                         hourlyChart(stats)
                         topListCard(title: "Топ устройств", items: stats.top_clients ?? [], color: .blue, resolveClients: true)
-                        topListCard(title: "Топ заблокированных", items: stats.top_blocked_domains ?? [], color: .red)
-                        topListCard(title: "Топ доменов", items: stats.top_queried_domains ?? [], color: .green)
+                        topListCard(title: "Топ заблокированных", items: stats.top_blocked_domains ?? [], color: .red, showIcons: true)
+                        topListCard(title: "Топ доменов", items: stats.top_queried_domains ?? [], color: .green, showIcons: true)
                     }
                 }
                 .padding()
@@ -205,7 +205,7 @@ struct DashboardView: View {
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
     }
 
-    private func topListCard(title: String, items: [[String: Int]], color: Color, resolveClients: Bool = false) -> some View {
+    private func topListCard(title: String, items: [[String: Int]], color: Color, resolveClients: Bool = false, showIcons: Bool = false) -> some View {
         let pairs: [(String, Int)] = items.prefix(6).compactMap { dict in
             guard let k = dict.keys.first, let v = dict[k] else { return nil }
             return (k, v)
@@ -220,7 +220,10 @@ struct DashboardView: View {
             } else {
                 ForEach(pairs, id: \.0) { rawName, count in
                     let resolved = resolveClients ? client.deviceName(for: rawName) : nil
-                    HStack {
+                    HStack(spacing: 8) {
+                        if showIcons {
+                            DomainIconView(domain: rawName, size: 20)
+                        }
                         VStack(alignment: .leading, spacing: 1) {
                             Text(resolved ?? rawName)
                                 .font(.subheadline)

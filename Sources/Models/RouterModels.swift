@@ -75,34 +75,6 @@ struct XraySpeedResult: Codable {
     var error: String?
 }
 
-// MARK: - Рейтинг DoH (/cgi-bin/doh_race)
-
-struct DohRace: Codable {
-    struct Server: Codable, Identifiable {
-        var id: String
-        var name: String
-        var host: String?
-        var url: String?
-        var ok: Bool?
-        var last_ms: Double?
-        var avg_ms: Double?
-        var best_ms: Double?
-        var wins: Double?
-        var runs: Double?
-        var fails: Double?
-        var note: String?
-    }
-
-    var ok: Bool?
-    var updated_at: String?
-    var run_no: Double?
-    var query: String?
-    var last_winner: String?
-    var last_winner_ms: Double?
-    var servers: [Server]?
-    var error: String?
-}
-
 struct RouterActionResult: Codable {
     var ok: Bool?
     var restarted: String?

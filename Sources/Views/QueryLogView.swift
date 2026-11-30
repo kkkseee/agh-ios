@@ -65,6 +65,7 @@ struct QueryLogView: View {
                                 Circle()
                                     .fill(item.isBlocked ? Color.red : Color.green)
                                     .frame(width: 8, height: 8)
+                                DomainIconView(domain: item.question.name, size: 20)
                                 Text(item.question.name)
                                     .font(.subheadline.weight(.medium))
                                     .foregroundStyle(.primary)

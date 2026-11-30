@@ -5,6 +5,7 @@ struct AdGuardHomeManagerApp: App {
     @StateObject private var client = AGHClient()
     @StateObject private var nextdns = NextDNSClient()
     @StateObject private var router = RouterClient()
+    @StateObject private var theme = ThemeSettings()
 
     var body: some Scene {
         WindowGroup {
@@ -12,7 +13,8 @@ struct AdGuardHomeManagerApp: App {
                 .environmentObject(client)
                 .environmentObject(nextdns)
                 .environmentObject(router)
-                .preferredColorScheme(.dark)
+                .environmentObject(theme)
+                .preferredColorScheme(theme.colorScheme)
         }
     }
 }

@@ -244,6 +244,7 @@ struct NextDNSLogView: View {
                 Circle()
                     .fill(color(for: item.status))
                     .frame(width: 8, height: 8)
+                DomainIconView(domain: item.root ?? item.domain, size: 20)
                 Text(item.domain)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.primary)

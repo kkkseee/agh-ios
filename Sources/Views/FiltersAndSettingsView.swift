@@ -7,6 +7,23 @@ struct FiltersAndSettingsView: View {
     var body: some View {
         NavigationStack {
             List {
+                Section {
+                    NavigationLink {
+                        ThemeSettingsView()
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "paintbrush.fill")
+                                .foregroundStyle(Color.accentColor)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Оформление и цвета")
+                                Text("Тема, акцент, кнопки, текст")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+
                 if let dns = client.dnsInfo {
                     Section("Параметры DNS и кэша") {
                         row("Режим upstream", dns.upstream_mode ?? "—")
@@ -128,10 +145,26 @@ struct FiltersAndSettingsView: View {
                         client.logout()
                     }
                 }
+
+                Section("О приложении") {
+                    row("Версия", appVersion)
+                    NavigationLink {
+                        ThemeSettingsView()
+                    } label: {
+                        Label("Оформление и цвета", systemImage: "paintbrush.fill")
+                    }
+                }
             }
             .navigationTitle("Управление")
             .refreshable { await client.refreshAll() }
         }
+    }
+
+    private var appVersion: String {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "—"
+        let build = info?["CFBundleVersion"] as? String ?? "—"
+        return "\(version) (\(build))"
     }
 
     private func row(_ k: String, _ v: String) -> some View {

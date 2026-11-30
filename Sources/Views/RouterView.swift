@@ -32,10 +32,32 @@ enum RouterNodeFilter: String, CaseIterable, Identifiable {
     }
 }
 
+enum RouterSection: String, CaseIterable, Identifiable {
+    case status
+    case xray
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .status: return "Роутер"
+        case .xray: return "Xray"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .status: return "wifi.router.fill"
+        case .xray: return "network"
+        }
+    }
+}
+
 struct RouterView: View {
     @EnvironmentObject var client: AGHClient
     @EnvironmentObject var router: RouterClient
     @AppStorage("router_node_filter") private var filterRaw: String = RouterNodeFilter.all.rawValue
+    @State private var section: RouterSection = .status
 
     private var base: String {
         if let url = client.config?.routerURL, !url.isEmpty { return url }
@@ -48,43 +70,86 @@ struct RouterView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 16) {
-                    if let err = router.lastError {
-                        banner(text: err, color: .red, icon: "exclamationmark.triangle.fill")
+            ScrollViewReader { proxy in
+                VStack(spacing: 0) {
+                    sectionSwitcher(proxy)
+
+                    ScrollView {
+                        VStack(spacing: 16) {
+                            if let err = router.lastError {
+                                banner(text: err, color: .red, icon: "exclamationmark.triangle.fill")
+                            }
+                            if let msg = router.message {
+                                banner(text: msg, color: .blue, icon: "info.circle.fill")
+                            }
+                            statusCard
+                                .id(RouterSection.status.rawValue)
+                            vpnCard
+                                .id(RouterSection.xray.rawValue)
+                        }
+                        .padding()
                     }
-                    if let msg = router.message {
-                        banner(text: msg, color: .blue, icon: "info.circle.fill")
+                    .refreshable {
+                        router.baseURL = base
+                        await router.refreshAll()
                     }
-                    statusCard
-                    vpnCard
-                    dohCard
                 }
-                .padding()
+                .navigationTitle("Роутер")
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            Task {
+                                router.baseURL = base
+                                await router.refreshAll()
+                            }
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
+                    }
+                }
+                .task {
+                    router.baseURL = base
+                    if router.status == nil {
+                        await router.refreshAll()
+                    }
+                }
             }
-            .navigationTitle("Роутер")
-            .refreshable {
-                router.baseURL = base
-                await router.refreshAll()
-            }
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
+        }
+    }
+
+    // MARK: - Быстрый переход по секциям
+
+    private func sectionSwitcher(_ proxy: ScrollViewProxy) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(RouterSection.allCases) { item in
+                    let active = section == item
                     Button {
-                        Task {
-                            router.baseURL = base
-                            await router.refreshAll()
+                        section = item
+                        withAnimation(.easeInOut(duration: 0.25)) {
+                            proxy.scrollTo(item.rawValue, anchor: .top)
                         }
                     } label: {
-                        Image(systemName: "arrow.clockwise")
+                        HStack(spacing: 4) {
+                            Image(systemName: item.icon)
+                                .font(.caption2)
+                            Text(item.title)
+                                .font(.caption.weight(active ? .semibold : .regular))
+                        }
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5)
+                        .background(
+                            active ? Color.accentColor.opacity(0.20) : Color.secondary.opacity(0.12),
+                            in: Capsule()
+                        )
+                        .foregroundStyle(active ? Color.accentColor : Color.primary)
                     }
+                    .buttonStyle(.plain)
                 }
+                Spacer(minLength: 0)
             }
-            .task {
-                router.baseURL = base
-                if router.status == nil {
-                    await router.refreshAll()
-                }
-            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
         }
     }
 
@@ -361,115 +426,6 @@ struct RouterView: View {
         if ms < 180 { return .green }
         if ms < 300 { return .orange }
         return .red
-    }
-
-    // MARK: - Рейтинг DoH
-
-    private var dohCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Image(systemName: "globe.europe.africa.fill")
-                    .font(.system(size: 22))
-                    .foregroundStyle(.cyan)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Рейтинг DoH").font(.headline)
-                    Text(dohSubtitle).font(.caption).foregroundStyle(.secondary)
-                }
-                Spacer()
-                if router.isRunningDoh || router.isLoadingDoh {
-                    ProgressView()
-                } else {
-                    Button {
-                        Task { await router.loadDoh(run: true) }
-                    } label: {
-                        Label("Обновить", systemImage: "arrow.clockwise")
-                            .font(.caption.bold())
-                    }
-                    .buttonStyle(.bordered)
-                }
-            }
-
-            if dohServers.isEmpty {
-                Text(router.isLoadingDoh ? "Загружаю..." : "Нет данных — нажми «Обновить»")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                HStack(spacing: 6) {
-                    Text("#").font(.caption2).foregroundStyle(.secondary).frame(width: 16, alignment: .leading)
-                    Text("Сервер").font(.caption2).foregroundStyle(.secondary)
-                    Spacer()
-                    Text("сейчас").font(.caption2).foregroundStyle(.secondary).frame(width: 56, alignment: .trailing)
-                    Text("средн.").font(.caption2).foregroundStyle(.secondary).frame(width: 50, alignment: .trailing)
-                    Text("побед").font(.caption2).foregroundStyle(.secondary).frame(width: 42, alignment: .trailing)
-                }
-                ForEach(Array(sortedDohServers.enumerated()), id: \.offset) { pair in
-                    dohRow(index: pair.offset + 1, server: pair.element)
-                    if pair.element.id != sortedDohServers.last?.id {
-                        Divider()
-                    }
-                }
-            }
-        }
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
-    }
-
-    private var dohServers: [DohRace.Server] {
-        router.doh?.servers ?? []
-    }
-
-    private var sortedDohServers: [DohRace.Server] {
-        dohServers.sorted { a, b in
-            let la = a.last_ms ?? 99999
-            let lb = b.last_ms ?? 99999
-            if la == lb { return (a.name) < (b.name) }
-            return la < lb
-        }
-    }
-
-    private var dohSubtitle: String {
-        guard let doh = router.doh else { return "8 серверов OpenClash · замер каждые 30 мин" }
-        var parts: [String] = []
-        if let winner = doh.last_winner, !winner.isEmpty {
-            parts.append("быстрее всех: \(winner)")
-        }
-        if let winnerMs = doh.last_winner_ms {
-            parts.append("\(Int(winnerMs)) мс")
-        }
-        if let ts = doh.updated_at, ts.count >= 16 {
-            parts.append("замер \(String(ts.prefix(16).suffix(11)))")
-        }
-        return parts.isEmpty ? "Замер каждые 30 минут" : parts.joined(separator: " · ")
-    }
-
-    private func dohRow(index: Int, server: DohRace.Server) -> some View {
-        HStack(spacing: 6) {
-            Text("\(index)")
-                .font(.caption.bold())
-                .foregroundStyle(.secondary)
-                .frame(width: 16, alignment: .leading)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(server.name)
-                    .font(.subheadline)
-                    .lineLimit(1)
-                if server.ok != true, let note = server.note, !note.isEmpty {
-                    Text(note).font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(1)
-                }
-            }
-            Spacer(minLength: 4)
-            Text(pingText(server.last_ms))
-                .font(.caption.bold())
-                .foregroundStyle(server.ok == true ? pingColor(server.last_ms) : .secondary)
-                .frame(width: 56, alignment: .trailing)
-            Text(pingText(server.avg_ms))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .frame(width: 50, alignment: .trailing)
-            Text("\(Int(server.wins ?? 0))")
-                .font(.caption.bold())
-                .foregroundStyle(.cyan)
-                .frame(width: 42, alignment: .trailing)
-        }
     }
 
     // MARK: - Форматирование

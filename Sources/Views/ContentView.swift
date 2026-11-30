@@ -19,10 +19,20 @@ enum AGHDataSource: String, CaseIterable, Identifiable {
 struct ContentView: View {
     @EnvironmentObject var client: AGHClient
     @EnvironmentObject var nextdns: NextDNSClient
+    @EnvironmentObject var theme: ThemeSettings
     @AppStorage("agh_data_source") private var sourceRaw: String = AGHDataSource.agh.rawValue
 
     private var source: AGHDataSource {
         AGHDataSource(rawValue: sourceRaw) ?? .agh
+    }
+
+    /// Цвет источника по умолчанию: если пользователь не выбрал свой — как раньше.
+    private var sourceColor: Color {
+        switch source {
+        case .agh: return Color(red: 0.41, green: 0.76, blue: 0.49)
+        case .nextdns: return Color(red: 0.20, green: 0.60, blue: 0.98)
+        case .router: return Color(red: 0.62, green: 0.44, blue: 0.98)
+        }
     }
 
     var body: some View {
@@ -40,17 +50,19 @@ struct ContentView: View {
             .padding(.top, 6)
             .padding(.bottom, 8)
 
-            if source == .agh {
-                aghContent
-            } else if source == .router {
-                RouterView()
-            } else {
-                nextDNSContent
+            Group {
+                if source == .agh {
+                    aghContent
+                } else if source == .router {
+                    RouterView()
+                } else {
+                    nextDNSContent
+                }
             }
+            .tint(theme.button ?? theme.accent ?? sourceColor)
         }
-        .tint(source == .agh ? Color(red: 0.41, green: 0.76, blue: 0.49)
-              : (source == .nextdns ? Color(red: 0.20, green: 0.60, blue: 0.98)
-                 : Color(red: 0.62, green: 0.44, blue: 0.98)))
+        .tint(theme.accent ?? sourceColor)
+        .foregroundStyle(theme.text ?? Color.primary)
     }
 
     @ViewBuilder

@@ -103,6 +103,14 @@ struct NextDNSSettingsView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+
+                Section {
+                    NavigationLink {
+                        ThemeSettingsView()
+                    } label: {
+                        Label("Оформление и цвета", systemImage: "paintbrush.fill")
+                    }
+                }
             }
             .navigationTitle("NextDNS")
             .onAppear {
