@@ -89,7 +89,7 @@ final class AGHClient: ObservableObject {
         }
     }
 
-    private func request(_ path: String, method: String = "GET", body: Any? = nil, retryOn401: Bool = true) async throws -> Data {
+    func request(_ path: String, method: String = "GET", body: Any? = nil, retryOn401: Bool = true) async throws -> Data {
         guard let cfg = config else { throw AGHError.notConfigured }
         let base = cfg.baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard let url = URL(string: "\(base)\(path)") else { throw AGHError.invalidURL }

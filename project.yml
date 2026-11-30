@@ -2,7 +2,20 @@ name: AdGuardHomeManager
 options:
   bundleIdPrefix: com.fibeo
   deploymentTarget:
-    iOS: "16.0"
+    iOS: "17.0"
+packages:
+  SwiftTerm:
+    url: https://github.com/migueldeicaza/SwiftTerm
+    from: "1.20.0"
+  Citadel:
+    url: https://github.com/orlandos-nl/Citadel
+    from: "0.12.1"
+  SwiftNIO:
+    url: https://github.com/apple/swift-nio
+    from: "2.81.0"
+  SwiftNIOSSH:
+    url: https://github.com/Wellz26/swift-nio-ssh
+    from: "0.3.4"
 targets:
   AdGuardHomeManager:
     type: application
@@ -11,6 +24,15 @@ targets:
       - path: Sources
       - path: Resources/Assets.xcassets
       - path: Resources/trackers.json
+    dependencies:
+      - package: SwiftTerm
+        product: SwiftTerm
+      - package: Citadel
+        product: Citadel
+      - package: SwiftNIO
+        product: NIOCore
+      - package: SwiftNIOSSH
+        product: NIOSSH
     settings:
       base:
         # Use the hand-written Info.plist as-is. Do NOT use the `info:` block here:
@@ -21,8 +43,8 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         PRODUCT_BUNDLE_IDENTIFIER: com.fibeo.aghmanager
         PRODUCT_NAME: AdGuardHomeManager
-        MARKETING_VERSION: "3.0"
-        CURRENT_PROJECT_VERSION: "16"
+        MARKETING_VERSION: "3.1"
+        CURRENT_PROJECT_VERSION: "17"
         SWIFT_VERSION: "5.9"
         CODE_SIGNING_ALLOWED: "NO"
         CODE_SIGNING_REQUIRED: "NO"

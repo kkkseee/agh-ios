@@ -13,7 +13,17 @@ enum NetworkErrorFilter {
     }
 
     /// Текст для баннера или nil, если ошибку показывать не нужно.
+    /// Реальные ошибки (не отмена) попадают в лёгкий журнал приложения —
+    /// оттуда их можно отправить на SSD роутера в «Диагностике».
     static func message(for error: Error) -> String? {
+        if isCancellation(error) { return nil }
+        let text = error.localizedDescription
+        ErrorLogStore.shared.add(where_: "network", message: text)
+        return text
+    }
+
+    /// Текст без записи в журнал (для мест, где ошибка ожидаема).
+    static func quietMessage(for error: Error) -> String? {
         isCancellation(error) ? nil : error.localizedDescription
     }
 }

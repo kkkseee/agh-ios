@@ -1,0 +1,450 @@
+import SwiftUI
+
+// MARK: - Пульт ноутбука
+
+struct PCControlView: View {
+    @EnvironmentObject var tools: ToolsClient
+    @EnvironmentObject var theme: ThemeSettings
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var confirmAction: String?
+
+    private var accent: Color { theme.accent ?? Color(red: 0.42, green: 0.52, blue: 0.86) }
+
+    private var stats: PCStats? { tools.pc?.stats }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 12) {
+                    statusCard
+                    metricsGrid
+                    processesCard
+                    sshdCard
+                    commandsCard
+                    footer
+                }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 26)
+            }
+            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .navigationTitle("Пульт ПК")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { Button("Закрыть") { dismiss() } }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        Task { await tools.loadPC() }
+                    } label: { Image(systemName: "arrow.clockwise") }
+                }
+            }
+            .task { await tools.loadPC() }
+            .refreshable { await tools.loadPC() }
+            .alert(item: Binding(
+                get: { confirmAction.map { IdentifiedString(value: $0) } },
+                set: { if $0 == nil { confirmAction = nil } }
+            )) { item in
+                Alert(title: Text(title(item.value)),
+                      message: Text(explain(item.value)),
+                      primaryButton: .destructive(Text(buttonTitle(item.value))) {
+                          Task { _ = await tools.pcCommand(item.value) }
+                      },
+                      secondaryButton: .cancel(Text("Отмена")))
+            }
+        }
+    }
+
+    private struct IdentifiedString: Identifiable {
+        let value: String
+        var id: String { value }
+    }
+
+    private func title(_ action: String) -> String {
+        switch action {
+        case "memreduct": return "Очистить RAM на ПК?"
+        case "reboot": return "Перезагрузить ПК?"
+        case "shutdown": return "Выключить ПК?"
+        default: return action
+        }
+    }
+
+    private func explain(_ action: String) -> String {
+        switch action {
+        case "memreduct":
+            return "MemReduct освободит рабочие наборы процессов. Открытые программы останутся, но пару секунд ПК может подтормаживать."
+        case "reboot":
+            return "Windows перезагрузится в течение минуты. Мост к ПК и Z: пропадут на время загрузки — это нормально."
+        case "shutdown":
+            return "ПК выключится. Включить его удалённо нельзя — только кнопкой."
+        default:
+            return ""
+        }
+    }
+
+    private func buttonTitle(_ action: String) -> String {
+        switch action {
+        case "memreduct": return "Очистить"
+        case "reboot": return "Перезагрузить"
+        case "shutdown": return "Выключить"
+        default: return "Выполнить"
+        }
+    }
+
+    private var statusCard: some View {
+        HStack(spacing: 10) {
+            ZStack {
+                Circle().fill((tools.pc?.online == true ? Color.green : Color.secondary).opacity(0.15))
+                    .frame(width: 40, height: 40)
+                Image(systemName: "desktopcomputer")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(tools.pc?.online == true ? Color.green : Color.secondary)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text("DESKTOP-25QDF5U")
+                    .font(.system(size: 13.5, weight: .semibold))
+                Text(tools.pc?.online == true
+                     ? "в сети · статистика \(tools.pc?.ageSec ?? 0) с назад"
+                     : (tools.pc?.hint ?? "ПК не отвечает"))
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if tools.isLoadingPC { ProgressView() }
+        }
+        .padding(12)
+        .glassCard(corner: 18, tint: accent, padding: 0)
+    }
+
+    private var metricsGrid: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                StatTile(title: "CPU", value: String(format: "%.0f%%", stats?.cpuPct ?? 0),
+                         caption: cpuCaption, tint: accent, icon: "cpu")
+                StatTile(title: "RAM", value: String(format: "%.0f%%", stats?.ramPct ?? 0),
+                         caption: String(format: "%.1f из %.1f ГБ",
+                                        stats?.ramUsedGb ?? 0, stats?.ramTotalGb ?? 0),
+                         tint: .orange, icon: "memorychip")
+            }
+            HStack(spacing: 8) {
+                StatTile(title: "Температура",
+                         value: tools.pc?.tempC.map { String(format: "%.0f°C", $0) } ?? "—",
+                         caption: (tools.pc?.tempC ?? 0) >= 80 ? "горячо" : "норма",
+                         tint: (tools.pc?.tempC ?? 0) >= 80 ? .red : .green,
+                         icon: "thermometer.medium")
+                StatTile(title: "Uptime", value: uptimeText,
+                         caption: stats?.user ?? "", tint: .blue, icon: "clock")
+            }
+        }
+    }
+
+    private var cpuCaption: String {
+        guard let stats, let processes = stats.processes, !processes.isEmpty else {
+            return stats?.host ?? ""
+        }
+        return processes.count.description + " процессов в топе"
+    }
+
+    private var uptimeText: String {
+        let seconds = stats?.uptimeS ?? 0
+        let days = seconds / 86400
+        let hours = (seconds % 86400) / 3600
+        return days > 0 ? "\(days) д \(hours) ч" : "\(hours) ч"
+    }
+
+    private var processesCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ToolSectionHeader(title: "Топ процессов", icon: "list.bullet", tint: accent)
+            if let processes = stats?.processes, !processes.isEmpty {
+                ForEach(processes.prefix(6)) { process in
+                    HStack(spacing: 8) {
+                        Text(process.name)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .lineLimit(1)
+                        Spacer()
+                        Text(String(format: "%.0f%%", process.cpu ?? 0))
+                            .font(.system(size: 11, weight: .semibold, design: .rounded))
+                            .foregroundStyle((process.cpu ?? 0) > 25 ? Color.orange : Color.secondary)
+                        Text(String(format: "%.0f МБ", process.ramMb ?? 0))
+                            .font(.system(size: 10.5, design: .rounded))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 66, alignment: .trailing)
+                    }
+                }
+            } else {
+                Text("Статистика появится, когда агент на ПК пришлёт первый отчёт (раз в минуту).")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(12)
+        .glassCard(corner: 18, padding: 0)
+    }
+
+    private var sshdCard: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            ToolSectionHeader(title: "Доступ Muse к ПК (SSH)", icon: "key.horizontal", tint: .indigo)
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(tools.pc?.sshd == "Running" ? Color.green : Color.secondary)
+                    .frame(width: 8, height: 8)
+                Text(tools.pc?.sshd == "Running" ? "sshd запущен — Muse может заходить по ключу"
+                                                : (tools.pc?.sshd ?? "нет данных"))
+                    .font(.system(size: 11.5, weight: .medium))
+                Spacer()
+                Text(tools.pc?.sshd ?? "—")
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.secondary)
+            }
+            Text("Muse ходит на ПК через ssh.kisa.dpdns.org → служба sshd (порт 22). Наш мост PickleBridge работает отдельно и от sshd не зависит.")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+            HStack(spacing: 7) {
+                HintedButton(title: "Включить sshd",
+                             explain: "Служба sshd запустится: Muse снова сможет заходить на ПК по SSH-ключу. Мост PickleBridge и синхронизация температуры работают отдельно и не затрагиваются.",
+                             confirmTitle: "Запустить") {
+                    Task { _ = await tools.pcCommand("sshd_on") }
+                } label: {
+                    Text("Включить").font(.system(size: 12, weight: .semibold))
+                        .frame(maxWidth: .infinity).padding(.vertical, 7)
+                        .foregroundStyle(.indigo).glassPill(tint: .indigo)
+                }
+                .buttonStyle(.plain)
+                HintedButton(title: "Выключить sshd",
+                             explain: "Служба sshd остановится: Muse потеряет SSH-доступ к ПК, пока вы не включите её снова. PickleBridge (мост к ПК) и PickleTempSync продолжат работать — они не используют sshd.",
+                             danger: true, confirmTitle: "Остановить") {
+                    Task { _ = await tools.pcCommand("sshd_off") }
+                } label: {
+                    Text("Выключить").font(.system(size: 12, weight: .semibold))
+                        .frame(maxWidth: .infinity).padding(.vertical, 7)
+                        .foregroundStyle(.red).glassPill(tint: .red)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(12)
+        .glassCard(corner: 18, tint: .indigo, padding: 0)
+    }
+
+    private var commandsCard: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            ToolSectionHeader(title: "Управление", icon: "button.programmable", tint: .red)
+            HintedButton(title: "Очистить RAM",
+                         explain: "На ПК запустится MemReduct и освободит память. Открытые программы не закроются.") {
+                confirmAction = "memreduct"
+            } label: {
+                actionLabel("Очистить RAM", icon: "memorychip", tint: .blue)
+            }
+            .buttonStyle(.plain)
+            HintedButton(title: "Перезагрузить ПК",
+                         explain: "Windows перезагрузится. Это необратимо, пока ПК снова не загрузится.",
+                         danger: true, confirmTitle: "Перезагрузить") {
+                confirmAction = "reboot"
+            } label: {
+                actionLabel("Перезагрузить", icon: "arrow.clockwise.circle", tint: .orange)
+            }
+            .buttonStyle(.plain)
+            HintedButton(title: "Выключить ПК",
+                         explain: "ПК выключится, и включить его удалённо не получится.",
+                         danger: true, confirmTitle: "Выключить") {
+                confirmAction = "shutdown"
+            } label: {
+                actionLabel("Выключить", icon: "power", tint: .red)
+            }
+            .buttonStyle(.plain)
+            if let ack = tools.pc?.ack {
+                Text("Последняя команда: \(ack.cmd ?? "") — \(ack.ok == true ? "выполнена" : "ошибка")")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+            if let pending = tools.pc?.pending, pending.cmd != nil {
+                Text("Ждёт выполнения: \(pending.cmd ?? "")")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.orange)
+            }
+        }
+        .padding(12)
+        .glassCard(corner: 18, tint: .red, padding: 0)
+    }
+
+    private func actionLabel(_ text: String, icon: String, tint: Color) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon).font(.system(size: 13, weight: .semibold))
+            Text(text).font(.system(size: 13, weight: .semibold))
+            Spacer()
+            if tools.pcWorking { ProgressView().scaleEffect(0.7) }
+        }
+        .foregroundStyle(tint)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 9)
+        .frame(maxWidth: .infinity)
+        .glassPill(tint: tint)
+    }
+
+    private var footer: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            ToolSectionHeader(title: "Как это работает", icon: "lock.shield", tint: .secondary)
+            Text("ПК раз в минуту пишет отчёт в шару Music, а команды читает оттуда же. Разрешены только три: очистка RAM, перезагрузка, выключение. Произвольные команды с шары не выполняются.")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+        }
+        .padding(12)
+        .glassCard(corner: 18, padding: 0)
+    }
+}
+
+// MARK: - Радар соединений OpenClash
+
+struct ConnectionsRadarView: View {
+    @EnvironmentObject var tools: ToolsClient
+    @EnvironmentObject var theme: ThemeSettings
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var search = ""
+    @State private var live = true
+    @State private var confirmCloseAll = false
+
+    private var accent: Color { theme.colorScheme == .dark ? .purple : Color(red: 0.55, green: 0.36, blue: 0.92) }
+
+    private var rows: [ConnectionRow] {
+        let q = search.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !q.isEmpty else { return tools.connections }
+        return tools.connections.filter {
+            $0.host.lowercased().contains(q) || $0.destination.contains(q)
+                || $0.source.contains(q) || $0.chain.lowercased().contains(q)
+                || $0.rule.lowercased().contains(q)
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 8) {
+                    totals
+                    ForEach(rows) { row in
+                        connectionCard(row)
+                    }
+                    if rows.isEmpty {
+                        Text(tools.isLoadingConnections ? "Опрашиваю OpenClash…" : "Соединений нет")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .padding(.top, 26)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 24)
+            }
+            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .navigationTitle("Радар соединений")
+            .navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $search, prompt: "Домен, IP или правило")
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Закрыть") { dismiss() }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    HStack(spacing: 12) {
+                        Button {
+                            live.toggle()
+                            Haptics.tap()
+                        } label: {
+                            Image(systemName: live ? "pause.circle" : "play.circle")
+                        }
+                        Button(role: .destructive) {
+                            confirmCloseAll = true
+                        } label: {
+                            Image(systemName: "xmark.circle")
+                        }
+                    }
+                }
+            }
+            .task {
+                // опрос только пока открыт экран: 2,5 секунды
+                await tools.loadConnections()
+                while !Task.isCancelled && live {
+                    try? await Task.sleep(nanoseconds: 2_500_000_000)
+                    if Task.isCancelled || !live { break }
+                    await tools.loadConnections()
+                }
+            }
+            .alert("Разорвать все соединения?", isPresented: $confirmCloseAll) {
+                Button("Разорвать", role: .destructive) {
+                    Task { _ = await tools.closeConnection(nil) }
+                }
+                Button("Отмена", role: .cancel) {}
+            } message: {
+                Text("Все активные соединения через OpenClash закроются. Приложения переподключатся сами.")
+            }
+        }
+    }
+
+    private var totals: some View {
+        HStack(spacing: 8) {
+            StatTile(title: "Соединений", value: "\(tools.connections.count)",
+                     caption: live ? "живой опрос 2,5 с" : "пауза", tint: accent, icon: "antenna.radiowaves.left.and.right")
+            StatTile(title: "Скачано", value: ToolFormat.bytes(tools.connTotals.down),
+                     tint: .green, icon: "arrow.down")
+            StatTile(title: "Отдано", value: ToolFormat.bytes(tools.connTotals.up),
+                     tint: .orange, icon: "arrow.up")
+        }
+    }
+
+    private func connectionCard(_ row: ConnectionRow) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Text(row.host.isEmpty ? row.destination : row.host)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .lineLimit(1)
+                if !row.port.isEmpty {
+                    Text(":" + row.port)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+                Button {
+                    Haptics.warning()
+                    Task {
+                        _ = await tools.closeConnection(row.id)
+                        await tools.loadConnections()
+                    }
+                } label: {
+                    Image(systemName: "scissors")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.red.opacity(0.8))
+                }
+                .buttonStyle(.plain)
+            }
+            HStack(spacing: 6) {
+                chip(row.source.isEmpty ? "—" : row.source, tint: .blue)
+                if !row.chain.isEmpty { chip(row.chain, tint: accent) }
+                if !row.rule.isEmpty { chip(row.rule, tint: .secondary) }
+            }
+            HStack(spacing: 10) {
+                Label(ToolFormat.bytes(row.download), systemImage: "arrow.down")
+                    .font(.system(size: 10, design: .rounded))
+                    .foregroundStyle(.green)
+                Label(ToolFormat.bytes(row.upload), systemImage: "arrow.up")
+                    .font(.system(size: 10, design: .rounded))
+                    .foregroundStyle(.orange)
+                if !row.network.isEmpty {
+                    Text(row.network.uppercased())
+                        .font(.system(size: 9, weight: .bold, design: .rounded))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 8)
+        .glassCard(corner: 14, padding: 0)
+    }
+
+    private func chip(_ text: String, tint: Color) -> some View {
+        Text(text)
+            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+            .lineLimit(1)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .foregroundStyle(tint)
+            .background(tint.opacity(0.13), in: Capsule())
+    }
+}

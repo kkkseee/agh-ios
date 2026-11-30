@@ -64,6 +64,7 @@ struct RouterView: View {
     @EnvironmentObject var client: AGHClient
     @EnvironmentObject var router: RouterClient
     @EnvironmentObject var theme: ThemeSettings
+    @EnvironmentObject var tools: ToolsClient
     @AppStorage("router_node_filter") private var filterRaw: String = RouterNodeFilter.all.rawValue
     @State private var section: RouterSection = .status
 
@@ -85,6 +86,8 @@ struct RouterView: View {
     @State private var showQbitLogin = false
     @State private var qbitUser = ""
     @State private var qbitPass = ""
+    @State private var showQbitPass = false
+    @State private var toolSheet: ToolSheet?
 
     private var base: String {
         if let url = client.config?.routerURL, !url.isEmpty { return url }
@@ -122,6 +125,8 @@ struct RouterView: View {
                                 .id(RouterSection.status.rawValue)
                             externalIPCard
                             wifiCard
+                            ModulesHubCard(sheet: $toolSheet)
+                            PresetsRow()
                             mediaBlock
                             dangerCard
                             openClashCard
@@ -157,8 +162,14 @@ struct RouterView: View {
                 }
                 .task {
                     router.baseURL = base
+                    tools.baseURL = base
                     if router.status == nil {
                         await router.refreshAll()
+                    }
+                    if tools.devices.isEmpty {
+                        await tools.loadDevices()
+                        await tools.loadGuest()
+                        await tools.loadPresets()
                     }
                 }
                 .confirmationDialog(
@@ -246,6 +257,7 @@ struct RouterView: View {
                     tempServerSheet
                         .environmentObject(router)
                 }
+                .toolSheets($toolSheet)
             }
         }
     }
@@ -254,21 +266,64 @@ struct RouterView: View {
 
     private var qbitLoginSheet: some View {
         NavigationStack {
-            Form {
-                Section {
-                    TextField("Логин WebUI", text: $qbitUser)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    SecureField("Пароль WebUI", text: $qbitPass)
-                } header: {
-                    Text("qBittorrent · VueTorrent (:8090)")
-                } footer: {
-                    Text("Логин и пароль проверяются на роутере и хранятся только там (/root/qbit_creds.json) — в приложении они не сохраняются.")
-                }
-                if let err = router.qbitLoginError {
-                    Text(err).font(.caption).foregroundStyle(.red)
-                }
-                Section {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 9) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundStyle(Color(red: 0.36, green: 0.62, blue: 0.98))
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("qBittorrent · VueTorrent")
+                                .font(.system(size: 14, weight: .semibold))
+                            Text("WebUI на роутере, порт 8090")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    qbitField("Логин WebUI", text: $qbitUser, secure: false)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Пароль WebUI")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        HStack(spacing: 6) {
+                            Group {
+                                if showQbitPass {
+                                    TextField("Пароль", text: $qbitPass)
+                                } else {
+                                    SecureField("Пароль", text: $qbitPass)
+                                }
+                            }
+                            .font(.system(size: 13, design: .monospaced))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 9)
+                            .background(Color.primary.opacity(0.07),
+                                        in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.16), lineWidth: 1))
+                            Button {
+                                showQbitPass.toggle()
+                                Haptics.tap()
+                            } label: {
+                                Image(systemName: showQbitPass ? "eye.slash" : "eye")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 34, height: 34)
+                                    .background(Color.primary.opacity(0.07),
+                                                in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    if let err = router.qbitLoginError {
+                        Text(err)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.red)
+                    }
+
                     Button {
                         Haptics.select()
                         Task {
@@ -279,14 +334,23 @@ struct RouterView: View {
                             }
                         }
                     } label: {
-                        HStack {
-                            Spacer()
-                            Text("Войти")
-                            Spacer()
-                        }
+                        Text("Войти")
+                            .font(.system(size: 14, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .foregroundStyle(.white)
+                            .background(Color(red: 0.36, green: 0.62, blue: 0.98)
+                                .opacity(qbitUser.isEmpty || qbitPass.isEmpty ? 0.4 : 1),
+                                in: RoundedRectangle(cornerRadius: 11, style: .continuous))
                     }
+                    .buttonStyle(.plain)
                     .disabled(qbitUser.trimmingCharacters(in: .whitespaces).isEmpty || qbitPass.isEmpty)
+
+                    Text("Логин и пароль проверяются на роутере и хранятся только там (/root/qbit_creds.json) — в приложении они не сохраняются.")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
                 }
+                .padding(16)
             }
             .navigationTitle("Вход в qBittorrent")
             .navigationBarTitleDisplayMode(.inline)
@@ -296,7 +360,31 @@ struct RouterView: View {
                 }
             }
         }
-        .presentationDetents([.medium])
+        .presentationDetents([.medium, .large])
+    }
+
+    private func qbitField(_ title: String, text: Binding<String>, secure: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title)
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+            Group {
+                if secure {
+                    SecureField(title, text: text)
+                } else {
+                    TextField(title, text: text)
+                }
+            }
+            .font(.system(size: 13))
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .background(Color.primary.opacity(0.07),
+                        in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.16), lineWidth: 1))
+        }
     }
 
     private func applyTimer(_ minutes: Int) {

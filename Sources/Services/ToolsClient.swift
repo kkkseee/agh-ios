@@ -1,0 +1,718 @@
+import Foundation
+
+enum ToolsError: LocalizedError {
+    case badURL
+    case http(Int, String)
+    case decoding(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .badURL: return "Неверный адрес роутера"
+        case .http(let code, let msg): return "HTTP \(code): \(msg)"
+        case .decoding(let msg): return "Ответ не разобран: \(msg)"
+        }
+    }
+}
+
+/// Запросы к новым CGI v3.1 на Flint 4 (:8089) — устройства, гостевая сеть, файлы,
+/// ПК, радар соединений, скорость, тесты, температура, бэкапы, пресеты, события.
+@MainActor
+final class ToolsClient: ObservableObject {
+    // Устройства
+    @Published var devices: [RouterDevice] = []
+    @Published var deviceCounts: [String: Int] = [:]
+    @Published var routeTargets: [RouteTarget] = []
+    @Published var isLoadingDevices = false
+    @Published var workingDevice: String?
+    @Published var deviceFilter = ""
+
+    // Гостевая сеть
+    @Published var guest: GuestState?
+    @Published var isLoadingGuest = false
+    @Published var guestWorking = false
+
+    // Файлы
+    @Published var files: FileListing?
+    @Published var isLoadingFiles = false
+    @Published var filesWorking = false
+    @Published var uploadProgress: Double?
+
+    // ПК
+    @Published var pc: PCState?
+    @Published var isLoadingPC = false
+    @Published var pcWorking = false
+
+    // Радар
+    @Published var connections: [ConnectionRow] = []
+    @Published var connTotals: (down: Int, up: Int) = (0, 0)
+    @Published var isLoadingConnections = false
+
+    // Скорость
+    @Published var traffic: TrafficSample?
+    @Published var speedSeries: [SpeedPoint] = []
+    @Published var wifiSpeed: WifiSpeedResult?
+    @Published var isTestingWifi = false
+
+    // Тесты
+    @Published var services: [ServiceCheck] = []
+    @Published var isTestingServices = false
+    @Published var leak: LeakResponse?
+    @Published var isTestingLeak = false
+    @Published var ports: [HostPorts] = []
+    @Published var isScanningPorts = false
+
+    // Температура, бэкапы, пресеты, события
+    @Published var tempPoints: [TempPoint] = []
+    @Published var backups: [BackupItem] = []
+    @Published var isBackingUp = false
+    @Published var presetState: PresetState?
+    @Published var presetRunning: String?
+    @Published var presetSteps: [PresetStep] = []
+    @Published var events: [HomeEvent] = []
+    @Published var isLoadingEvents = false
+
+    @Published var lastError: String?
+    @Published var message: String?
+
+    var baseURL: String = "http://192.168.8.1"
+
+    private let session: URLSession
+    private let decoder: JSONDecoder
+
+    struct SpeedPoint: Identifiable, Hashable {
+        let date: Date
+        let down: Double
+        let up: Double
+        var id: Date { date }
+    }
+
+    struct WifiSpeedResult {
+        var downMbps: Double
+        var upMbps: Double?
+        var at: Date
+        var megabytes: Int
+    }
+
+    init() {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 20
+        cfg.timeoutIntervalForResource = 120
+        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+        cfg.httpMaximumConnectionsPerHost = 4
+        self.session = URLSession(configuration: cfg)
+        let dec = JSONDecoder()
+        dec.keyDecodingStrategy = .convertFromSnakeCase
+        self.decoder = dec
+    }
+
+    // MARK: - Транспорт
+
+    private func url(_ path: String) -> URL? {
+        let clean = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        return URL(string: clean + ":8089" + path)
+    }
+
+    private func send(_ path: String, method: String = "GET", body: [String: Any]? = nil,
+                      timeout: TimeInterval = 20) async throws -> Data {
+        guard let u = url(path) else { throw ToolsError.badURL }
+        var req = URLRequest(url: u)
+        req.httpMethod = method
+        req.timeoutInterval = timeout
+        if let body {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        let (data, resp) = try await session.data(for: req)
+        if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            let text = String(data: data.prefix(200), encoding: .utf8) ?? ""
+            throw ToolsError.http(http.statusCode, text)
+        }
+        return data
+    }
+
+    private func get<T: Decodable>(_ type: T.Type, _ path: String,
+                                   timeout: TimeInterval = 20) async throws -> T {
+        let data = try await send(path, timeout: timeout)
+        do { return try decoder.decode(T.self, from: data) }
+        catch { throw ToolsError.decoding(String(describing: error).prefix(120).description) }
+    }
+
+    private func post<T: Decodable>(_ type: T.Type, _ path: String, _ body: [String: Any],
+                                    timeout: TimeInterval = 30) async throws -> T {
+        let data = try await send(path, method: "POST", body: body, timeout: timeout)
+        do { return try decoder.decode(T.self, from: data) }
+        catch { throw ToolsError.decoding(String(describing: error).prefix(120).description) }
+    }
+
+    private func fail(_ where_: String, _ error: Error) {
+        let text = NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
+        lastError = text
+        ErrorLogStore.shared.add(where: where_, message: text)
+    }
+
+    // MARK: - Устройства
+
+    var filteredDevices: [RouterDevice] {
+        let q = deviceFilter.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !q.isEmpty else { return devices }
+        return devices.filter {
+            $0.shownName.lowercased().contains(q)
+                || $0.ip.contains(q)
+                || $0.mac.lowercased().contains(q)
+                || $0.leaseName.lowercased().contains(q)
+        }
+    }
+
+    func loadDevices() async {
+        isLoadingDevices = true
+        defer { isLoadingDevices = false }
+        do {
+            let res = try await get(DeviceListResponse.self, "/cgi-bin/devices")
+            if res.ok == false { throw ToolsError.decoding(res.error ?? "ошибка") }
+            devices = res.devices ?? []
+            deviceCounts = res.counts ?? [:]
+            lastError = nil
+        } catch { fail("devices", error) }
+    }
+
+    func loadRouteTargets() async {
+        guard routeTargets.isEmpty else { return }
+        do {
+            let res = try await get(RouteTargetsResponse.self, "/cgi-bin/devices?action=targets")
+            routeTargets = res.targets ?? []
+        } catch { fail("targets", error) }
+    }
+
+    @discardableResult
+    func setAlias(_ device: RouterDevice, name: String, icon: String) async -> Bool {
+        workingDevice = device.id
+        defer { workingDevice = nil }
+        do {
+            let res = try await post(DeviceListResponse.self, "/cgi-bin/devices",
+                                     ["action": "alias", "mac": device.mac,
+                                      "name": name, "icon": icon])
+            _ = res
+            await loadDevices()
+            Haptics.success()
+            return true
+        } catch { fail("alias", error); Haptics.error(); return false }
+    }
+
+    @discardableResult
+    func pause(_ device: RouterDevice, minutes: Int) async -> Bool {
+        workingDevice = device.id
+        defer { workingDevice = nil }
+        do {
+            _ = try await post(DeviceListResponse.self, "/cgi-bin/devices",
+                               ["action": "pause", "mac": device.mac,
+                                "ip": device.ip, "minutes": minutes])
+            await loadDevices()
+            Haptics.success()
+            message = minutes > 0 ? "Интернет приостановлен на \(minutes) мин" : "Интернет возвращён"
+            return true
+        } catch { fail("pause", error); Haptics.error(); return false }
+    }
+
+    @discardableResult
+    func setQoS(_ device: RouterDevice, mbit: Int) async -> Bool {
+        workingDevice = device.id
+        defer { workingDevice = nil }
+        do {
+            _ = try await post(DeviceListResponse.self, "/cgi-bin/devices",
+                               ["action": "qos", "mac": device.mac,
+                                "ip": device.ip, "down": mbit])
+            await loadDevices()
+            Haptics.success()
+            message = mbit > 0 ? "Лимит \(mbit) Мбит/с" : "Лимит снят"
+            return true
+        } catch { fail("qos", error); Haptics.error(); return false }
+    }
+
+    @discardableResult
+    func setRoute(_ device: RouterDevice, target: String) async -> Bool {
+        workingDevice = device.id
+        defer { workingDevice = nil }
+        do {
+            _ = try await post(DeviceListResponse.self, "/cgi-bin/devices",
+                               ["action": "route", "mac": device.mac,
+                                "ip": device.ip, "target": target], timeout: 150)
+            await loadDevices()
+            Haptics.success()
+            return true
+        } catch { fail("route", error); Haptics.error(); return false }
+    }
+
+    // MARK: - Гостевая сеть
+
+    func loadGuest() async {
+        isLoadingGuest = true
+        defer { isLoadingGuest = false }
+        do { guest = try await get(GuestState.self, "/cgi-bin/guest") }
+        catch { fail("guest", error) }
+    }
+
+    @discardableResult
+    func guestOn(ssid: String, password: String, minutes: Int) async -> Bool {
+        guestWorking = true
+        defer { guestWorking = false }
+        do {
+            let res = try await post(GuestState.self, "/cgi-bin/guest",
+                                     ["action": "on", "ssid": ssid,
+                                      "password": password, "minutes": minutes],
+                                     timeout: 90)
+            await loadGuest()
+            if res.ok == false {
+                lastError = res.error ?? "не включилось"
+                Haptics.error()
+                return false
+            }
+            Haptics.success()
+            return true
+        } catch { fail("guest_on", error); Haptics.error(); return false }
+    }
+
+    @discardableResult
+    func guestOff() async -> Bool {
+        guestWorking = true
+        defer { guestWorking = false }
+        do {
+            _ = try await post(GuestState.self, "/cgi-bin/guest", ["action": "off"],
+                               timeout: 90)
+            await loadGuest()
+            Haptics.warning()
+            return true
+        } catch { fail("guest_off", error); Haptics.error(); return false }
+    }
+
+    // MARK: - Файлы
+
+    func loadFiles(path: String) async {
+        isLoadingFiles = true
+        defer { isLoadingFiles = false }
+        do {
+            let enc = path.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+            files = try await get(FileListing.self, "/cgi-bin/files?path=\(enc)")
+            if files?.ok == false { lastError = files?.error }
+        } catch { fail("files", error) }
+    }
+
+    @discardableResult
+    func deleteFile(_ entry: FileEntry) async -> Bool {
+        filesWorking = true
+        defer { filesWorking = nil }
+        do {
+            _ = try await post(FileListing.self, "/cgi-bin/files",
+                               ["action": "delete", "path": entry.path,
+                                "recursive": entry.dir], timeout: 60)
+            Haptics.warning()
+            return true
+        } catch { fail("file_delete", error); return false }
+    }
+
+    @discardableResult
+    func renameFile(_ entry: FileEntry, to name: String) async -> Bool {
+        filesWorking = true
+        defer { filesWorking = nil }
+        do {
+            _ = try await post(FileListing.self, "/cgi-bin/files",
+                               ["action": "rename", "path": entry.path, "name": name])
+            Haptics.success()
+            return true
+        } catch { fail("file_rename", error); return false }
+    }
+
+    @discardableResult
+    func makeFolder(in dir: String, name: String) async -> Bool {
+        filesWorking = true
+        defer { filesWorking = nil }
+        do {
+            _ = try await post(FileListing.self, "/cgi-bin/files",
+                               ["action": "mkdir", "path": dir, "name": name])
+            Haptics.success()
+            return true
+        } catch { fail("file_mkdir", error); return false }
+    }
+
+    /// Кусочная загрузка: uhttpd принимает тело не больше 64 КБ, поэтому 48 КБ за раз.
+    @discardableResult
+    func upload(data: Data, directory: String, name: String) async -> Bool {
+        filesWorking = true
+        uploadProgress = 0
+        defer { filesWorking = false; uploadProgress = nil }
+        let chunk = 48 * 1024
+        var offset = 0
+        do {
+            while offset < data.count {
+                let end = min(offset + chunk, data.count)
+                let part = data.subdata(in: offset..<end)
+                let final = end >= data.count ? 1 : 0
+                let dirEnc = directory.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+                let nameEnc = name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+                let path = "/cgi-bin/files?action=put&path=\(dirEnc)&name=\(nameEnc)&offset=\(offset)&final=\(final)"
+                guard let u = url(path) else { throw ToolsError.badURL }
+                var req = URLRequest(url: u)
+                req.httpMethod = "POST"
+                req.timeoutInterval = 40
+                req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+                let (respData, resp) = try await session.upload(for: req, from: part)
+                if let http = resp as? HTTPURLResponse, http.statusCode != 200 {
+                    throw ToolsError.http(http.statusCode, "")
+                }
+                if let decoded = try? decoder.decode(FileListing.self, from: respData),
+                   decoded.ok == false {
+                    throw ToolsError.decoding(decoded.error ?? "кусок не принят")
+                }
+                offset = end
+                uploadProgress = Double(offset) / Double(max(1, data.count))
+            }
+            Haptics.success()
+            message = "Загружено: \(name)"
+            return true
+        } catch {
+            fail("file_upload", error)
+            Haptics.error()
+            return false
+        }
+    }
+
+    func downloadURL(_ entry: FileEntry) -> URL? {
+        let enc = entry.path.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        return url("/cgi-bin/files?action=download&path=\(enc)")
+    }
+
+    // MARK: - ПК
+
+    func loadPC() async {
+        isLoadingPC = true
+        defer { isLoadingPC = false }
+        do { pc = try await get(PCState.self, "/cgi-bin/pc") }
+        catch { fail("pc", error) }
+    }
+
+    @discardableResult
+    func pcCommand(_ action: String) async -> Bool {
+        pcWorking = true
+        defer { pcWorking = nil }
+        do {
+            let res = try await post(PCState.self, "/cgi-bin/pc",
+                                     ["action": action, "confirm": true])
+            if res.ok == false {
+                lastError = res.error ?? "команда не ушла"
+                Haptics.error()
+                return false
+            }
+            message = res.note ?? "Команда отправлена"
+            Haptics.success()
+            await loadPC()
+            return true
+        } catch { fail("pc_cmd", error); Haptics.error(); return false }
+    }
+
+    // MARK: - Радар соединений
+
+    func loadConnections() async {
+        isLoadingConnections = true
+        defer { isLoadingConnections = false }
+        do {
+            let res = try await get(ConnectionsResponse.self, "/cgi-bin/connections")
+            connections = res.connections ?? []
+            connTotals = (res.downloadTotal ?? 0, res.uploadTotal ?? 0)
+        } catch { fail("connections", error) }
+    }
+
+    @discardableResult
+    func closeConnection(_ id: String?) async -> Bool {
+        do {
+            if let id {
+                _ = try await post(ConnectionsResponse.self, "/cgi-bin/connections",
+                                   ["action": "close", "id": id])
+            } else {
+                _ = try await post(ConnectionsResponse.self, "/cgi-bin/connections",
+                                   ["action": "close_all"])
+            }
+            Haptics.warning()
+            return true
+        } catch { fail("conn_close", error); return false }
+    }
+
+    // MARK: - Скорость
+
+    func sampleTraffic(keepHistory: Bool = true) async {
+        do {
+            let sample = try await get(TrafficSample.self, "/cgi-bin/traffic", timeout: 10)
+            traffic = sample
+            guard keepHistory else { return }
+            let point = SpeedPoint(date: Date(), down: sample.downMbps ?? 0,
+                                   up: sample.upMbps ?? 0)
+            speedSeries.append(point)
+            if speedSeries.count > 120 { speedSeries.removeFirst(speedSeries.count - 120) }
+        } catch { fail("traffic", error) }
+    }
+
+    /// Чистая скорость iPhone ↔ Flint 4: 24 МБ скачивания и 8 МБ отдачи кусками по 48 КБ.
+    func testWifiSpeed(megabytes: Int = 24) async {
+        isTestingWifi = true
+        defer { isTestingWifi = false }
+        do {
+            var downMbps = 0.0
+            if let u = url("/cgi-bin/wifispeed?mb=\(megabytes)") {
+                var req = URLRequest(url: u)
+                req.timeoutInterval = 90
+                let start = Date()
+                let (payload, resp) = try await session.data(for: req)
+                let seconds = max(0.05, Date().timeIntervalSince(start))
+                if let http = resp as? HTTPURLResponse, http.statusCode != 200 {
+                    throw ToolsError.http(http.statusCode, "поток не отдался")
+                }
+                downMbps = Double(payload.count) * 8 / 1_000_000 / seconds
+            }
+            // отдача: 4 потока по 48 КБ
+            let upgradeBytes = 8 * 1024 * 1024
+            let chunkSize = 48 * 1024
+            let upStart = Date()
+            var sent = 0
+            while sent < upgradeBytes {
+                let group = min(4, max(1, (upgradeBytes - sent) / chunkSize))
+                let payload = Data(repeating: 0x5a, count: chunkSize)
+                let uploadURL = url("/cgi-bin/wifispeed")
+                let upSession = session
+                let sentNow = try await withThrowingTaskGroup(of: Int.self) { groupTasks in
+                    for _ in 0..<group {
+                        groupTasks.addTask {
+                            guard let uploadURL else { return 0 }
+                            var req = URLRequest(url: uploadURL)
+                            req.httpMethod = "POST"
+                            req.timeoutInterval = 30
+                            let (_, resp) = try await upSession.upload(for: req, from: payload)
+                            if let http = resp as? HTTPURLResponse, http.statusCode != 200 {
+                                return 0
+                            }
+                            return chunkSize
+                        }
+                    }
+                    var sum = 0
+                    for try await n in groupTasks { sum += n }
+                    return sum
+                }
+                sent += sentNow
+                if sentNow == 0 { break }
+            }
+            let upSeconds = max(0.05, Date().timeIntervalSince(upStart))
+            let upMbps = Double(sent) * 8 / 1_000_000 / upSeconds
+            wifiSpeed = WifiSpeedResult(downMbps: downMbps, upMbps: upMbps,
+                                        at: Date(), megabytes: megabytes)
+            Haptics.success()
+        } catch {
+            fail("wifi_speed", error)
+            Haptics.error()
+        }
+    }
+
+    // MARK: - Тесты
+
+    func testServices() async {
+        isTestingServices = true
+        defer { isTestingServices = false }
+        do {
+            let res = try await get(ServicesResponse.self,
+                                    "/cgi-bin/netcheck?action=services", timeout: 40)
+            services = res.services ?? []
+        } catch { fail("services", error) }
+    }
+
+    func testLeak() async {
+        isTestingLeak = true
+        defer { isTestingLeak = false }
+        do {
+            leak = try await get(LeakResponse.self, "/cgi-bin/netcheck?action=leak",
+                                 timeout: 40)
+        } catch { fail("leak", error) }
+    }
+
+    func scanPorts(ips: [String]? = nil) async {
+        isScanningPorts = true
+        defer { isScanningPorts = false }
+        do {
+            var path = "/cgi-bin/ports"
+            if let ips, !ips.isEmpty {
+                let joined = ips.joined(separator: ",")
+                let enc = joined.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+                path += "?ips=\(enc)"
+            }
+            let res = try await get(PortsResponse.self, path, timeout: 60)
+            ports = res.hosts ?? []
+            if res.ok == false { lastError = res.error }
+        } catch { fail("ports", error) }
+    }
+
+    // MARK: - Температура, бэкапы, пресеты, события
+
+    func loadTempHistory(sample: Bool = false) async {
+        do {
+            let path = sample ? "/cgi-bin/temphist?action=sample" : "/cgi-bin/temphist"
+            let res = try await get(TempHistory.self, path)
+            tempPoints = res.points ?? []
+        } catch { fail("temphist", error) }
+    }
+
+    func loadBackups() async {
+        do {
+            let res = try await get(BackupList.self, "/cgi-bin/backup")
+            backups = res.backups ?? []
+        } catch { fail("backups", error) }
+    }
+
+    @discardableResult
+    func createBackup() async -> Bool {
+        isBackingUp = true
+        defer { isBackingUp = false }
+        do {
+            let res = try await post(BackupList.self, "/cgi-bin/backup",
+                                     ["action": "create"], timeout: 120)
+            await loadBackups()
+            if res.ok == false {
+                lastError = res.error ?? "не собрался"
+                return false
+            }
+            message = "Бэкап: \(res.sizeText ?? "")"
+            Haptics.success()
+            return true
+        } catch { fail("backup", error); return false }
+    }
+
+    @discardableResult
+    func deleteBackup(_ item: BackupItem) async -> Bool {
+        do {
+            _ = try await post(BackupList.self, "/cgi-bin/backup",
+                               ["action": "delete", "name": item.name])
+            await loadBackups()
+            Haptics.warning()
+            return true
+        } catch { fail("backup_delete", error); return false }
+    }
+
+    func loadPresets() async {
+        do { presetState = try await get(PresetState.self, "/cgi-bin/presets") }
+        catch { fail("presets", error) }
+    }
+
+    @discardableResult
+    func applyPreset(_ id: String) async -> Bool {
+        presetRunning = id
+        presetSteps = []
+        defer { presetRunning = nil }
+        do {
+            let res = try await post(PresetResult.self, "/cgi-bin/presets",
+                                     ["action": id], timeout: 120)
+            presetSteps = res.steps ?? []
+            await loadPresets()
+            if res.ok == true { Haptics.success() } else { Haptics.warning() }
+            return res.ok == true
+        } catch { fail("preset", error); Haptics.error(); return false }
+    }
+
+    func loadEvents() async {
+        isLoadingEvents = true
+        defer { isLoadingEvents = false }
+        do {
+            let res = try await get(EventsResponse.self, "/cgi-bin/events?limit=80")
+            events = res.events ?? []
+        } catch { fail("events", error) }
+    }
+
+    func clearEvents() async {
+        do {
+            _ = try await post(EventsResponse.self, "/cgi-bin/events", ["action": "clear"])
+            events = []
+        } catch { fail("events_clear", error) }
+    }
+
+    // MARK: - Логи ошибок
+
+    func fetchRemoteErrorLog() async -> [String] {
+        do {
+            let res = try await get(ErrorLogLines.self, "/cgi-bin/log_error")
+            return res.lines ?? []
+        } catch {
+            lastError = NetworkErrorFilter.message(for: error)
+            return []
+        }
+    }
+
+    @discardableResult
+    func pushErrorLog(_ entries: [[String: Any]]) async -> Int {
+        guard !entries.isEmpty else { return 0 }
+        do {
+            let res = try await post(ErrorLogLines.self, "/cgi-bin/log_error",
+                                     ["entries": entries], timeout: 40)
+            return res.written ?? 0
+        } catch {
+            lastError = NetworkErrorFilter.message(for: error)
+            return 0
+        }
+    }
+
+    // MARK: - SSH-ключ на роутере
+
+    struct SimpleResult: Decodable {
+        var ok: Bool?
+        var error: String?
+        var note: String?
+    }
+
+    /// Дописывает публичный ключ в /root/.ssh/authorized_keys на роутере.
+    func installSSHKey(_ key: String) async -> Bool {
+        do {
+            let res = try await post(SimpleResult.self, "/cgi-bin/sshkey", ["key": key])
+            if res.ok == true {
+                message = "Ключ на роутере"
+                Haptics.success()
+                return true
+            }
+            lastError = res.error ?? "ключ не добавился"
+            Haptics.error()
+            return false
+        } catch {
+            fail("sshkey", error)
+            Haptics.error()
+            return false
+        }
+    }
+
+    // MARK: - Проверка обновлений
+
+    struct UpdateCheck {
+        var installed: String
+        var latest: String?
+        var latestBuild: String?
+        var note: String?
+        var isNewer: Bool
+        var error: String?
+    }
+
+    func checkUpdates() async -> UpdateCheck {
+        let installedVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—"
+        _ = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0"
+        do {
+            let data = try await send("/apps.json", timeout: 15)
+            let manifest = try decoder.decode(RepoManifest.self, from: data)
+            let app = manifest.apps?.first { ($0.bundleIdentifier ?? "") == "com.fibeo.aghmanager" }
+                ?? manifest.apps?.first
+            guard let app, let latest = app.version, !latest.isEmpty else {
+                return UpdateCheck(installed: installedVersion, latest: nil,
+                                   note: nil, isNewer: false,
+                                   error: "в источнике нет записи о приложении")
+            }
+            let newer = latest.compare(installedVersion, options: .numeric) == .orderedDescending
+            return UpdateCheck(installed: installedVersion, latest: latest,
+                               latestBuild: nil,
+                               note: app.versionDescription, isNewer: newer,
+                               error: nil)
+        } catch {
+            ErrorLogStore.shared.add(where: "update_check", message: error.localizedDescription)
+            return UpdateCheck(installed: installedVersion, latest: nil, note: nil,
+                               isNewer: false,
+                               error: NetworkErrorFilter.message(for: error) ?? "нет связи")
+        }
+    }
+}

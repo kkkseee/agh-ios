@@ -154,13 +154,26 @@ struct DashboardView: View {
                     Haptics.tap()
                     confirmCacheReset = true
                 }
-                quickAction(title: "Обновить фильтры", icon: "arrow.triangle.2.circlepath", tint: .purple) {
+                HintedButton(title: "Обновить фильтры",
+                             explain: "AdGuard Home перечитает все списки блокировок и скачает свежие версии с серверов. Это нужно, когда новые правила ещё не применились, и занимает несколько секунд.") {
                     Haptics.tap()
                     Task { await client.refreshFilters() }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text("Обновить фильтры")
+                            .font(.system(size: 10, weight: .semibold))
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .foregroundStyle(Color.purple)
+                    .glassPill(tint: .purple, active: false)
                 }
+                .buttonStyle(.plain)
                 Spacer(minLength: 0)
                 if let dns = client.dnsInfo, dns.cache_enabled == true {
-                    Text("кэш \((dns.cache_size ?? 0) / 1024 / 1024) МБ")
+                    Text("лимит кэша \((dns.cache_size ?? 0) / 1024 / 1024) МБ")
                         .font(.system(size: 9.5))
                         .foregroundStyle(.tertiary)
                 }
