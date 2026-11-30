@@ -570,6 +570,37 @@ final class RouterClient: ObservableObject {
         await loadTorrents()
     }
 
+    /// v3.1: добавить торрент по magnet-ссылке (проверка формата на роутере).
+    @discardableResult
+    func addMagnet(_ magnet: String) async -> Bool {
+        let text = magnet.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.hasPrefix("magnet:?") else {
+            message = "Это не magnet-ссылка"
+            Haptics.error()
+            return false
+        }
+        do {
+            let data = try await send("/cgi-bin/qbit", method: "POST",
+                                      body: ["action": "add", "magnet": text], timeout: 40)
+            let res = try decode(QbitActionResult.self, from: data)
+            if res.ok == true {
+                message = "Торрент добавлен в qBittorrent"
+                Haptics.success()
+                await loadTorrents()
+                return true
+            }
+            message = res.error ?? "не добавилось"
+            Haptics.error()
+            return false
+        } catch {
+            if let text = NetworkErrorFilter.message(for: error) {
+                message = "Ошибка: \(text)"
+            }
+            Haptics.error()
+            return false
+        }
+    }
+
     // MARK: Рейтинг DoH убран: гонка серверов не отражает реальный серф.
 
     func refreshAll() async {

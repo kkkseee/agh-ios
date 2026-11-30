@@ -627,6 +627,33 @@ final class ToolsClient: ObservableObject {
         } catch { fail("events_clear", error) }
     }
 
+    // MARK: - SQM (приоритет трафика)
+
+    @Published var sqm: SQMState?
+
+    func loadSQM() async {
+        do { sqm = try await get(SQMState.self, "/cgi-bin/sqm") }
+        catch { fail("sqm", error) }
+    }
+
+    @discardableResult
+    func setSQM(on: Bool, down: Int = 200) async -> Bool {
+        do {
+            let res = try await post(SQMState.self, "/cgi-bin/sqm",
+                                     on ? ["action": "on", "down": down]
+                                        : ["action": "off"], timeout: 40)
+            await loadSQM()
+            if res.ok == false {
+                lastError = res.error ?? "не применилось"
+                Haptics.error()
+                return false
+            }
+            message = on ? "Приоритет трафика включён" : "Приоритет трафика выключен"
+            Haptics.success()
+            return true
+        } catch { fail("sqm_set", error); Haptics.error(); return false }
+    }
+
     // MARK: - Логи ошибок
 
     func fetchRemoteErrorLog() async -> [String] {

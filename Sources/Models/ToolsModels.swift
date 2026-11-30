@@ -429,3 +429,17 @@ struct RepoManifest: Decodable {
     var name: String?
     var apps: [RepoApp]?
 }
+
+// MARK: - SQM / приоритет трафика
+
+struct SQMState: Decodable {
+    var ok: Bool?
+    var supported: Bool?
+    var active: Bool?
+    var qdisc: String?
+    var bandwidthMbit: Int?
+    var savedDown: Int?
+    var deviceLimits: Int?
+    var note: String?
+    var error: String?
+}

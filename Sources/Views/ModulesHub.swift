@@ -227,3 +227,88 @@ extension View {
         modifier(ToolSheetsHost(sheet: sheet))
     }
 }
+
+// MARK: - Приоритет трафика (SQM)
+
+struct SqmCard: View {
+    @EnvironmentObject var tools: ToolsClient
+    @EnvironmentObject var theme: ThemeSettings
+    @State private var bandwidth = 200
+
+    private var accent: Color { theme.accent ?? Color(red: 0.62, green: 0.44, blue: 0.98) }
+    private let options = [100, 200, 300, 500]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 7) {
+                Image(systemName: "waveform.path.ecg")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(accent)
+                Text("Приоритет трафика (SQM)")
+                    .font(.system(size: 13, weight: .semibold))
+                Spacer()
+                if let sqm = tools.sqm {
+                    Text(sqm.active == true ? "включён" : (sqm.supported == false ? "нет в ядре" : "выключен"))
+                        .font(.system(size: 10, weight: .bold, design: .rounded))
+                        .foregroundStyle(sqm.active == true ? Color.green : Color.secondary)
+                }
+            }
+            Text(tools.sqm?.active == true
+                 ? "cake diffserv4 на br-lan: видео и звонки идут вперёд, буфер не раздувается."
+                 : "cake в ядре Flint 4 есть — можно включить честную очередь с приоритетом видео и звонков. Не совмещается с лимитами по устройствам.")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+            if tools.sqm?.active == true {
+                HintedButton(title: "Выключить SQM",
+                             explain: "Очередь cake снимется, вернётся обычный qdisc. Скорость не меняется, приоритет видео пропадёт.",
+                             danger: true, confirmTitle: "Выключить") {
+                    Task { _ = await tools.setSQM(on: false) }
+                } label: {
+                    Text("Выключить").font(.system(size: 12, weight: .semibold))
+                        .frame(maxWidth: .infinity).padding(.vertical, 7)
+                        .foregroundStyle(.red).glassPill(tint: .red)
+                }
+                .buttonStyle(.plain)
+            } else {
+                HStack(spacing: 6) {
+                    ForEach(options, id: \.self) { value in
+                        Button {
+                            Haptics.tap()
+                            bandwidth = value
+                        } label: {
+                            Text("\(value)")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 5)
+                                .foregroundStyle(bandwidth == value ? accent : Color.secondary)
+                                .glassPill(tint: accent, active: bandwidth == value)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                HintedButton(title: "Приоритет трафика (SQM)",
+                             explain: "На br-lan включится очередь cake с bandwidth \(bandwidth) Мбит/с и приоритетом видео/звонков (diffserv4). Это сглаживает буфер при загрузке канала. Включение мгновенное, выключение — там же.") {
+                    Task { _ = await tools.setSQM(on: true, down: bandwidth) }
+                } label: {
+                    Text("Включить \(bandwidth) Мбит")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .frame(maxWidth: .infinity).padding(.vertical, 8)
+                        .foregroundStyle(.white)
+                        .background(accent.opacity(0.85), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(tools.sqm?.supported == false || (tools.sqm?.deviceLimits ?? 0) > 0)
+            }
+            if (tools.sqm?.deviceLimits ?? 0) > 0 {
+                Text("Сначала снимите лимиты скорости у устройств — они занимают тот же шейпер.")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.orange)
+            }
+        }
+        .padding(12)
+        .glassCard(corner: 18, tint: accent, padding: 0)
+        .task {
+            if tools.sqm == nil { await tools.loadSQM() }
+        }
+    }
+}

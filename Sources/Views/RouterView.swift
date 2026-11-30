@@ -88,6 +88,8 @@ struct RouterView: View {
     @State private var qbitPass = ""
     @State private var showQbitPass = false
     @State private var toolSheet: ToolSheet?
+    @State private var showMagnet = false
+    @State private var magnetText = ""
 
     private var base: String {
         if let url = client.config?.routerURL, !url.isEmpty { return url }
@@ -126,6 +128,7 @@ struct RouterView: View {
                             externalIPCard
                             wifiCard
                             ModulesHubCard(sheet: $toolSheet)
+                            SqmCard()
                             PresetsRow()
                             mediaBlock
                             dangerCard
@@ -258,6 +261,9 @@ struct RouterView: View {
                         .environmentObject(router)
                 }
                 .toolSheets($toolSheet)
+                .sheet(isPresented: $showMagnet) {
+                    magnetSheet
+                }
             }
         }
     }
@@ -1298,6 +1304,19 @@ struct RouterView: View {
                 if router.isLoadingTorrents { ProgressView().controlSize(.small) }
                 Button {
                     Haptics.tap()
+                    magnetText = UIPasteboard.general.string ?? ""
+                    showMagnet = true
+                } label: {
+                    Label("Торрент", systemImage: "plus")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .foregroundStyle(.blue)
+                        .glassPill(tint: .blue, active: false)
+                }
+                .buttonStyle(.plain)
+                Button {
+                    Haptics.tap()
                     openURL(hostURL + ":8090")
                 } label: {
                     Text("Открыть VueTorrent")
@@ -1780,4 +1799,78 @@ struct RouterView: View {
         if value > 50 { return .orange }
         return .green
     }
-}
+
+    // MARK: - Magnet-ссылка
+
+    private var magnetSheet: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "magnet")
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundStyle(.blue)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Добавить торрент").font(.system(size: 14, weight: .semibold))
+                            Text("magnet-ссылка уйдёт в qBittorrent на роутере")
+                                .font(.system(size: 10)).foregroundStyle(.secondary)
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Magnet-ссылка")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        TextEditor(text: $magnetText)
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .frame(height: 110)
+                            .scrollContentBackground(.hidden)
+                            .padding(6)
+                            .background(Color.primary.opacity(0.07),
+                                        in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.16), lineWidth: 1))
+                    }
+                    HStack(spacing: 8) {
+                        Button {
+                            magnetText = UIPasteboard.general.string ?? magnetText
+                            Haptics.tap()
+                        } label: {
+                            Text("Вставить из буфера")
+                                .font(.system(size: 12, weight: .semibold))
+                                .padding(.horizontal, 11).padding(.vertical, 7)
+                                .foregroundStyle(.blue).glassPill(tint: .blue)
+                        }
+                        .buttonStyle(.plain)
+                        Spacer()
+                    }
+                    Button {
+                        let text = magnetText
+                        showMagnet = false
+                        Task { _ = await router.addMagnet(text) }
+                    } label: {
+                        Text("Добавить в qBittorrent")
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 10)
+                            .foregroundStyle(.white)
+                            .background(Color.blue.opacity(magnetText.hasPrefix("magnet:?") ? 0.9 : 0.4),
+                                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!magnetText.hasPrefix("magnet:?"))
+                    Text("Проверка формата идёт на роутере: принимается только строка, начинающаяся с magnet:?")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(16)
+            }
+            .navigationTitle("Новый торрент")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Закрыть") { showMagnet = false }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }}
