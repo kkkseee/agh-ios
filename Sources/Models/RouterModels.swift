@@ -73,6 +73,10 @@ struct XraySwitchResult: Codable {
     var now: String?
     var name: String?
     var error: String?
+    // v3.0: таймер автовозврата узла
+    var timer: OpenClashStatus.Timer?
+    var reverted_to: String?
+    var minutes: Int?
 }
 
 struct XraySpeedResult: Codable {

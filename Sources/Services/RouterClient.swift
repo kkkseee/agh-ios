@@ -57,6 +57,10 @@ final class RouterClient: ObservableObject {
     @Published var qbitBanned = false
     @Published var qbitLoginError: String?
 
+    // v3.0 — таймер узла Xray
+    @Published var xrayTimerEnd: Date?
+    @Published var xrayTimerNode: String?
+
     /// Активная нода «с учётом ручного выбора».
     var clashActive: String { clash?.fallback_now ?? "" }
     var clashPrimary: String { clash?.se1_now ?? "" }
@@ -162,27 +166,75 @@ final class RouterClient: ObservableObject {
     func loadActiveNode() async {
         do {
             let data = try await send("/cgi-bin/xray_switch", timeout: 10)
-            if let res = try? decode(XraySwitchResult.self, from: data), let now = res.now {
-                activeNode = now
+            if let res = try? decode(XraySwitchResult.self, from: data) {
+                if let now = res.now { activeNode = now }
+                syncXrayTimer(res)
             }
         } catch {
             // активный узел просто останется прежним
         }
     }
 
-    func switchNode(_ name: String) async {
+    private func syncXrayTimer(_ res: XraySwitchResult) {
+        guard let timer = res.timer, (timer.active ?? false),
+              let target = timer.target, !target.isEmpty else {
+            xrayTimerEnd = nil
+            xrayTimerNode = nil
+            AppNotifications.shared.cancelOpenClashTimerEndForXray()
+            return
+        }
+        xrayTimerNode = target
+        if let exp = timer.expires_at, exp > 0 {
+            xrayTimerEnd = Date(timeIntervalSince1970: exp)
+        } else if let left = timer.remaining_sec, left > 0 {
+            xrayTimerEnd = Date().addingTimeInterval(left)
+        } else {
+            xrayTimerEnd = nil
+        }
+        if let end = xrayTimerEnd {
+            AppNotifications.shared.scheduleXrayTimerEnd(
+                at: end, node: target, revertTo: timer.revert_to ?? "прежний узел")
+        }
+    }
+
+    /// Переключение узла Xray: 0 минут = навсегда, иначе таймер автовозврата на роутере.
+    func switchNode(_ name: String, minutes: Int = 0) async {
         switchingNode = name
         defer { switchingNode = nil }
         do {
             let data = try await send("/cgi-bin/xray_switch", method: "POST",
-                                      body: ["name": name], timeout: 15)
+                                      body: ["name": name, "minutes": minutes], timeout: 20)
             let res = try decode(XraySwitchResult.self, from: data)
             if res.ok == true {
                 activeNode = res.now ?? name
-                message = "Узел: \(activeNode)"
+                message = minutes > 0
+                    ? "Xray: \(name) на \(minutes) мин"
+                    : "Узел: \(activeNode)"
+                syncXrayTimer(res)
             } else {
                 message = "Не переключилось: \(res.error ?? "ошибка")"
             }
+        } catch {
+            if let text = NetworkErrorFilter.message(for: error) {
+                message = "Ошибка: \(text)"
+            }
+        }
+    }
+
+    func revertXray() async {
+        do {
+            let data = try await send("/cgi-bin/xray_switch", method: "POST",
+                                      body: ["action": "revert"], timeout: 20)
+            let res = try decode(XraySwitchResult.self, from: data)
+            if res.ok == true {
+                activeNode = res.now ?? activeNode
+                message = "Xray вернул: \(res.reverted_to ?? activeNode)"
+            } else {
+                message = "Не вернулось: \(res.error ?? "ошибка")"
+            }
+            xrayTimerEnd = nil
+            xrayTimerNode = nil
+            AppNotifications.shared.cancelOpenClashTimerEndForXray()
         } catch {
             if let text = NetworkErrorFilter.message(for: error) {
                 message = "Ошибка: \(text)"

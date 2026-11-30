@@ -69,9 +69,12 @@ struct RouterView: View {
 
     // выбор времени для сервера OpenClash
     @State private var timerNode: String?
+    @State private var timerKind: String = "clash"        // "clash" | "xray"
     @State private var showTimeDialog = false
     @State private var showCustomMinutes = false
     @State private var customMinutes = "45"
+    @State private var showTempSheet = false
+    @State private var tempTab: String = "clash"
 
     // подтверждения
     @State private var confirmReboot = false
@@ -100,6 +103,7 @@ struct RouterView: View {
         NavigationStack {
             ScrollViewReader { proxy in
                 VStack(spacing: 0) {
+                    tempServerBar
                     sectionSwitcher(proxy)
 
                     ScrollView {
@@ -237,6 +241,10 @@ struct RouterView: View {
                 .sheet(isPresented: $showQbitLogin) {
                     qbitLoginSheet
                 }
+                .sheet(isPresented: $showTempSheet) {
+                    tempServerSheet
+                        .environmentObject(router)
+                }
             }
         }
     }
@@ -293,8 +301,285 @@ struct RouterView: View {
     private func applyTimer(_ minutes: Int) {
         guard let node = timerNode else { return }
         Haptics.select()
-        Task { await router.selectClashNode(node, minutes: minutes) }
+        if timerKind == "xray" {
+            Task { await router.switchNode(node, minutes: minutes) }
+        } else {
+            Task { await router.selectClashNode(node, minutes: minutes) }
+        }
         timerNode = nil
+    }
+
+    private func askTime(for node: String, kind: String) {
+        timerNode = node
+        timerKind = kind
+        showTimeDialog = true
+    }
+
+    // MARK: - Плашка «Временный сервер»
+
+    private var clashTimerActive: Bool {
+        router.timerEnd != nil || router.clash?.pinned == true
+    }
+
+    private var xrayTimerActive: Bool {
+        router.xrayTimerEnd != nil || (router.xrayTimerNode?.isEmpty == false)
+    }
+
+    private var tempServerBar: some View {
+        Group {
+            if clashTimerActive || xrayTimerActive {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    HStack(spacing: 8) {
+                        Image(systemName: "timer")
+                            .foregroundStyle(.orange)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(activeTempTitle)
+                                .font(.system(size: 12, weight: .semibold))
+                                .lineLimit(1)
+                            Text(activeTempSubtitle(now: context.date))
+                                .font(.system(size: 10, weight: .medium).monospacedDigit())
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 4)
+                        Button {
+                            Haptics.warning()
+                            if clashTimerActive && xrayTimerActive {
+                                Task {
+                                    await router.revertClash()
+                                    await router.revertXray()
+                                }
+                            } else if xrayTimerActive {
+                                Task { await router.revertXray() }
+                            } else {
+                                Task { await router.revertClash() }
+                            }
+                        } label: {
+                            Text("Вернуть сейчас")
+                                .font(.system(size: 11, weight: .bold))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .foregroundStyle(.orange)
+                                .glassPill(tint: .orange, active: true)
+                        }
+                        .buttonStyle(.plain)
+                        Button {
+                            Haptics.tap()
+                            showTempSheet = true
+                        } label: {
+                            Image(systemName: "chevron.up.chevron.down")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.orange)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .glassCard(corner: 16, tint: .orange, padding: 0)
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 6)
+            } else {
+                Button {
+                    Haptics.tap()
+                    showTempSheet = true
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "timer").foregroundStyle(.orange)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Временный сервер").font(.system(size: 12, weight: .semibold))
+                            Text("Взять узел OpenClash или Xray на 15 мин · 30 мин · 1 ч · 3 ч")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .glassCard(corner: 16, tint: .orange, padding: 0)
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 14)
+                .padding(.top, 6)
+            }
+        }
+    }
+
+    private var activeTempTitle: String {
+        if clashTimerActive, xrayTimerActive {
+            return "OpenClash: \(router.timerNode ?? router.clashActive) · Xray: \(router.xrayTimerNode ?? router.activeNode)"
+        }
+        if xrayTimerActive {
+            return "Xray: \(router.xrayTimerNode ?? router.activeNode)"
+        }
+        return "OpenClash: \(router.timerNode ?? router.clashActive)"
+    }
+
+    private func activeTempSubtitle(now: Date) -> String {
+        var parts: [String] = []
+        if let end = router.timerEnd {
+            let left = max(0, Int(end.timeIntervalSince(now)))
+            parts.append("OpenClash: " + (left > 0 ? "вернётся через " + clock(left) : "возвращается…"))
+        } else if clashTimerActive {
+            parts.append("OpenClash: выбран вручную")
+        }
+        if let end = router.xrayTimerEnd {
+            let left = max(0, Int(end.timeIntervalSince(now)))
+            parts.append("Xray: " + (left > 0 ? "вернётся через " + clock(left) : "возвращается…"))
+        } else if xrayTimerActive {
+            parts.append("Xray: выбран вручную")
+        }
+        return parts.isEmpty ? "временное переключение" : parts.joined(separator: " · ")
+    }
+
+    // MARK: - Лист выбора временного сервера
+
+    private var tempServerSheet: some View {
+        NavigationStack {
+            VStack(spacing: 10) {
+                Picker("Сервис", selection: $tempTab) {
+                    Text("OpenClash").tag("clash")
+                    Text("Xray").tag("xray")
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 14)
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        if tempTab == "clash" {
+                            clashTempList
+                        } else {
+                            xrayTempList
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 20)
+                }
+            }
+            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .navigationTitle("⏱ Временный сервер")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Проверить пинги") {
+                        Haptics.tap()
+                        Task {
+                            await router.loadClashServers(ping: true)
+                            await router.loadActiveNode()
+                        }
+                    }
+                    .font(.caption.weight(.semibold))
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Закрыть") { showTempSheet = false }
+                }
+            }
+            .task {
+                if router.clashServers.isEmpty {
+                    await router.loadClashServers(ping: true)
+                }
+                if router.subs == nil {
+                    await router.loadNodes()
+                }
+            }
+        }
+    }
+
+    private var clashTempList: some View {
+        let alive = router.clashServers.filter { ($0.delay_ms ?? 0) > 0 }
+        return Group {
+            HStack {
+                Text("OpenClash · живые по пингу")
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                if router.isPinging { ProgressView().controlSize(.small) }
+            }
+            if alive.isEmpty {
+                Text("Живых нод нет — нажми «Проверить пинги».")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                ForEach(alive) { server in
+                    Button {
+                        Haptics.tap()
+                        showTempSheet = false
+                        askTime(for: server.name, kind: "clash")
+                    } label: {
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(server.name == router.clashActive ? Color.green : Color.secondary.opacity(0.35))
+                                .frame(width: 7, height: 7)
+                            Text(server.name)
+                                .font(.system(size: 12.5))
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Text("\(server.delay_ms ?? 0) мс")
+                                .font(.system(size: 11, weight: .bold, design: .rounded).monospacedDigit())
+                                .foregroundStyle(pingColor(Double(server.delay_ms ?? 0)))
+                            Image(systemName: "timer")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 7)
+                        .padding(.horizontal, 10)
+                        .contentShape(Rectangle())
+                        .glassCard(corner: 12, tint: nil, padding: 0)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private var xrayTempList: some View {
+        let nodes = (router.subs?.nodes ?? [])
+            .filter { $0.ping_ms != nil }
+            .sorted { ($0.ping_ms ?? 9999) < ($1.ping_ms ?? 9999) }
+        return Group {
+            HStack {
+                Text("Xray · по пингу")
+                    .font(.caption.weight(.semibold))
+                Spacer()
+                Text("\(nodes.count) узлов")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+            if nodes.isEmpty {
+                Text("Узлы Xray ещё загружаются…")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                ForEach(nodes) { node in
+                    Button {
+                        Haptics.tap()
+                        showTempSheet = false
+                        askTime(for: node.name, kind: "xray")
+                    } label: {
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(node.name == router.activeNode ? Color.green : Color.secondary.opacity(0.35))
+                                .frame(width: 7, height: 7)
+                            Text(node.name)
+                                .font(.system(size: 12.5))
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Text(node.ping_ms != nil ? "\(Int(node.ping_ms!)) мс" : "—")
+                                .font(.system(size: 11, weight: .bold, design: .rounded).monospacedDigit())
+                                .foregroundStyle(pingColor(node.ping_ms))
+                            Image(systemName: "timer")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 7)
+                        .padding(.horizontal, 10)
+                        .contentShape(Rectangle())
+                        .glassCard(corner: 12, tint: nil, padding: 0)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
     }
 
     // MARK: - Переключатель секций
@@ -787,8 +1072,7 @@ struct RouterView: View {
         let switching = router.switchingNode == server.name
         return Button {
             Haptics.tap()
-            timerNode = server.name
-            showTimeDialog = true
+            askTime(for: server.name, kind: "clash")
         } label: {
             HStack(spacing: 8) {
                 Circle()
@@ -1304,9 +1588,9 @@ struct RouterView: View {
         }
         .contentShape(Rectangle())
         .onTapGesture {
-            if !isActive && router.switchingNode == nil {
+            if router.switchingNode == nil {
                 Haptics.select()
-                Task { await router.switchNode(node.name) }
+                askTime(for: node.name, kind: "xray")
             }
         }
     }

@@ -22,6 +22,7 @@ final class AppNotifications {
     enum Identifier {
         static let aghPause = "agh.pause.end"
         static let openClashTimer = "openclash.timer.end"
+        static let xrayTimer = "xray.timer.end"
         static let nextdns = "nextdns.limit"
         static let reserve = "openclash.reserve"
         static let temp = "device.temperature"
@@ -81,6 +82,7 @@ final class AppNotifications {
         case Toggle.timers:
             cancel(Identifier.aghPause)
             cancel(Identifier.openClashTimer)
+            cancel(Identifier.xrayTimer)
         case Toggle.nextdnsLimit:
             cancel(Identifier.nextdns)
             defaults.removeObject(forKey: State.nextdnsThreshold)
@@ -97,7 +99,7 @@ final class AppNotifications {
     }
 
     func cancelAll() {
-        for id in [Identifier.aghPause, Identifier.openClashTimer,
+        for id in [Identifier.aghPause, Identifier.openClashTimer, Identifier.xrayTimer,
                    Identifier.nextdns, Identifier.reserve, Identifier.temp] {
             cancel(id)
         }
@@ -155,6 +157,23 @@ final class AppNotifications {
 
     func cancelOpenClashTimerEnd() {
         cancel(Identifier.openClashTimer)
+    }
+
+    /// Конец таймера узла Xray (отдельное уведомление, чтобы не путать с OpenClash).
+    func scheduleXrayTimerEnd(at date: Date, node: String, revertTo: String) {
+        guard timersEnabled, date.timeIntervalSinceNow > 1 else {
+            cancel(Identifier.xrayTimer)
+            return
+        }
+        let content = UNMutableNotificationContent()
+        content.title = "Сервер Xray возвращён"
+        content.body = "\(node) закончился по таймеру — снова \(revertTo)."
+        content.sound = .default
+        deliver(Identifier.xrayTimer, content, in: date.timeIntervalSinceNow)
+    }
+
+    func cancelOpenClashTimerEndForXray() {
+        cancel(Identifier.xrayTimer)
     }
 
     // MARK: - 2. Лимит NextDNS
