@@ -201,3 +201,79 @@ struct ExternalIPInfo: Codable {
     var ping_google_ms: Double?
     var error: String?
 }
+
+// MARK: - Медиа: Navidrome и TorrServer (/cgi-bin/media)
+
+struct MediaState: Codable {
+    struct Navidrome: Codable {
+        var ok: Bool?
+        var db: Bool?
+        var tracks: Int?
+        var albums: Int?
+        var artists: Int?
+        var running: Bool?
+        var error: String?
+    }
+
+    struct TorrServer: Codable {
+        struct Item: Codable, Identifiable {
+            var title: String?
+            var hash: String?
+            var size: Double?
+            var stat: Int?
+            var loaded: Bool?
+            var id: String { hash ?? (title ?? UUID().uuidString) }
+        }
+
+        var ok: Bool?
+        var running: Bool?
+        var count: Int?
+        var torrents: [Item]?
+        var url: String?
+        var error: String?
+    }
+
+    var ok: Bool?
+    var navidrome: Navidrome?
+    var torrserver: TorrServer?
+    var error: String?
+}
+
+// MARK: - qBittorrent (/cgi-bin/qbit)
+
+struct QbitList: Codable {
+    struct Torrent: Codable, Identifiable {
+        var hash: String
+        var name: String
+        var progress: Double?
+        var dlspeed: Double?
+        var upspeed: Double?
+        var size: Double?
+        var state: String?
+        var eta: Double?
+        var ratio: Double?
+        var added_on: Double?
+        var save_path: String?
+        var id: String { hash }
+    }
+
+    var ok: Bool?
+    var auth_required: Bool?
+    var banned: Bool?
+    var error: String?
+    var count: Int?
+    var dl_speed: Double?
+    var up_speed: Double?
+    var torrents: [Torrent]?
+    var states_ru: [String: String]?
+    var webui: String?
+}
+
+struct QbitActionResult: Codable {
+    var ok: Bool?
+    var action: String?
+    var deleted: String?
+    var files: Bool?
+    var auth_required: Bool?
+    var error: String?
+}

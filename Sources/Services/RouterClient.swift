@@ -46,6 +46,17 @@ final class RouterClient: ObservableObject {
     @Published var timerEnd: Date?
     @Published var timerNode: String?
 
+    // v3.0 — медиа: Navidrome, TorrServer, qBittorrent
+    @Published var media: MediaState?
+    @Published var isLoadingMedia = false
+    @Published var restartingMedia: String?
+    @Published var torrents: QbitList?
+    @Published var isLoadingTorrents = false
+    @Published var workingTorrent: String?
+    @Published var qbitAuthRequired = false
+    @Published var qbitBanned = false
+    @Published var qbitLoginError: String?
+
     /// Активная нода «с учётом ручного выбора».
     var clashActive: String { clash?.fallback_now ?? "" }
     var clashPrimary: String { clash?.se1_now ?? "" }
@@ -390,6 +401,123 @@ final class RouterClient: ObservableObject {
         }
     }
 
+    // MARK: - Медиа: Navidrome, TorrServer, qBittorrent (v3.0)
+
+    func loadMedia() async {
+        isLoadingMedia = true
+        defer { isLoadingMedia = false }
+        do {
+            let data = try await send("/cgi-bin/media", timeout: 25)
+            media = try decode(MediaState.self, from: data)
+        } catch {
+            lastError = NetworkErrorFilter.message(for: error)
+        }
+    }
+
+    func rescanNavidrome() async {
+        restartingMedia = "navidrome"
+        defer { restartingMedia = nil }
+        do {
+            let data = try await send("/cgi-bin/media", method: "POST",
+                                      body: ["action": "navidrome_rescan"], timeout: 90)
+            let res = try decode(MediaState.self, from: data)
+            if res.ok == true {
+                message = "Navidrome перезапущен — библиотека сканируется"
+                media = res
+            } else {
+                message = "Navidrome: \(res.error ?? "ошибка")"
+            }
+            await loadMedia()
+        } catch {
+            if let text = NetworkErrorFilter.message(for: error) {
+                message = "Ошибка: \(text)"
+            }
+        }
+    }
+
+    func restartTorrServer() async {
+        restartingMedia = "torrserver"
+        defer { restartingMedia = nil }
+        do {
+            let data = try await send("/cgi-bin/media", method: "POST",
+                                      body: ["action": "torrserver_restart"], timeout: 90)
+            let res = try decode(MediaState.self, from: data)
+            if res.ok == true {
+                message = "TorrServer перезапущен"
+                media = res
+            } else {
+                message = "TorrServer: \(res.error ?? "ошибка")"
+            }
+            await loadMedia()
+        } catch {
+            if let text = NetworkErrorFilter.message(for: error) {
+                message = "Ошибка: \(text)"
+            }
+        }
+    }
+
+    func loadTorrents() async {
+        isLoadingTorrents = true
+        defer { isLoadingTorrents = false }
+        do {
+            let data = try await send("/cgi-bin/qbit?action=list", timeout: 30)
+            let decoded = try decode(QbitList.self, from: data)
+            torrents = decoded
+            qbitAuthRequired = decoded.auth_required ?? false
+            qbitBanned = decoded.banned ?? false
+            if decoded.ok == true { qbitLoginError = nil }
+        } catch {
+            lastError = NetworkErrorFilter.message(for: error)
+        }
+    }
+
+    func qbitLogin(username: String, password: String) async -> Bool {
+        do {
+            let data = try await send("/cgi-bin/qbit", method: "POST",
+                                      body: ["action": "login", "username": username,
+                                             "password": password], timeout: 30)
+            let res = try decode(QbitActionResult.self, from: data)
+            if res.ok == true {
+                qbitAuthRequired = false
+                qbitLoginError = nil
+                Haptics.success()
+                await loadTorrents()
+                return true
+            }
+            qbitLoginError = res.error ?? "неверный логин или пароль"
+            Haptics.error()
+            return false
+        } catch {
+            qbitLoginError = NetworkErrorFilter.message(for: error) ?? "ошибка входа"
+            return false
+        }
+    }
+
+    func torrentAction(_ action: String, hash: String, deleteFiles: Bool = false) async {
+        workingTorrent = hash
+        defer { workingTorrent = nil }
+        do {
+            var body: [String: Any] = ["action": action, "hash": hash]
+            if action == "delete" { body["deleteFiles"] = deleteFiles }
+            let data = try await send("/cgi-bin/qbit", method: "POST", body: body, timeout: 30)
+            let res = try decode(QbitActionResult.self, from: data)
+            if res.ok == true {
+                switch action {
+                case "pause": message = "Пауза"
+                case "resume": message = "Запущен"
+                default: message = deleteFiles ? "Удалён вместе с файлами" : "Удалён из списка"
+                }
+            } else {
+                message = res.error ?? "не получилось"
+            }
+        } catch {
+            if let text = NetworkErrorFilter.message(for: error) {
+                message = "Ошибка: \(text)"
+            }
+        }
+        await loadTorrents()
+    }
+
     // MARK: Рейтинг DoH убран: гонка серверов не отражает реальный серф.
 
     func refreshAll() async {
@@ -398,7 +526,9 @@ final class RouterClient: ObservableObject {
         async let c: Void = loadClash()
         async let d: Void = loadClashServers(ping: false)
         async let e: Void = loadWifi()
-        _ = await (a, b, c, d, e)
+        async let f: Void = loadMedia()
+        async let g: Void = loadTorrents()
+        _ = await (a, b, c, d, e, f, g)
     }
 
     /// «Проверить всё»: статус, службы, ноды с живым пингом, Wi-Fi, внешний IP.
@@ -408,6 +538,8 @@ final class RouterClient: ObservableObject {
         await loadClashServers(ping: true)
         await loadWifi()
         await loadExternalIP()
+        await loadMedia()
+        await loadTorrents()
         Haptics.success()
     }
 }

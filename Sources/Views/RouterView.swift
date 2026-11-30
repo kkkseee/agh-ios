@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum RouterNodeFilter: String, CaseIterable, Identifiable {
     case all
@@ -36,6 +37,7 @@ enum RouterSection: String, CaseIterable, Identifiable {
     case status
     case openclash
     case xray
+    case media
 
     var id: String { rawValue }
 
@@ -44,6 +46,7 @@ enum RouterSection: String, CaseIterable, Identifiable {
         case .status: return "Роутер"
         case .openclash: return "OpenClash"
         case .xray: return "Xray"
+        case .media: return "Медиа"
         }
     }
 
@@ -52,6 +55,7 @@ enum RouterSection: String, CaseIterable, Identifiable {
         case .status: return "wifi.router.fill"
         case .openclash: return "shield.lefthalf.filled"
         case .xray: return "network"
+        case .media: return "arrow.down.circle"
         }
     }
 }
@@ -71,6 +75,13 @@ struct RouterView: View {
 
     // подтверждения
     @State private var confirmReboot = false
+    @State private var confirmNavidromeRescan = false
+    @State private var confirmTorrRestart = false
+    @State private var deleteCandidate: QbitList.Torrent?
+    // вход в qBittorrent WebUI
+    @State private var showQbitLogin = false
+    @State private var qbitUser = ""
+    @State private var qbitPass = ""
 
     private var base: String {
         if let url = client.config?.routerURL, !url.isEmpty { return url }
@@ -111,6 +122,8 @@ struct RouterView: View {
                                 .id(RouterSection.openclash.rawValue)
                             xrayCard
                                 .id(RouterSection.xray.rawValue)
+                            mediaCard
+                                .id(RouterSection.media.rawValue)
                             dangerCard
                         }
                         .padding(.horizontal, 14)
@@ -179,8 +192,102 @@ struct RouterView: View {
                 } message: {
                     Text("Интернет и все службы Flint 4 (AdGuard Home, OpenClash, Tailscale) пропадут на 1–2 минуты.")
                 }
+                .confirmationDialog("Удалить торрент?",
+                                    isPresented: Binding(
+                                        get: { deleteCandidate != nil },
+                                        set: { if !$0 { deleteCandidate = nil } }
+                                    ),
+                                    titleVisibility: .visible) {
+                    Button("Только из списка", role: nil) {
+                        if let t = deleteCandidate {
+                            Haptics.warning()
+                            Task { await router.torrentAction("delete", hash: t.hash, deleteFiles: false) }
+                        }
+                        deleteCandidate = nil
+                    }
+                    Button("Вместе с файлами", role: .destructive) {
+                        if let t = deleteCandidate {
+                            Haptics.warning()
+                            Task { await router.torrentAction("delete", hash: t.hash, deleteFiles: true) }
+                        }
+                        deleteCandidate = nil
+                    }
+                    Button("Отмена", role: .cancel) { deleteCandidate = nil }
+                } message: {
+                    Text(deleteCandidate?.name ?? "")
+                }
+                .alert("Navidrome: пересканировать библиотеку?", isPresented: $confirmNavidromeRescan) {
+                    Button("Пересканировать", role: nil) {
+                        Haptics.select()
+                        Task { await router.rescanNavidrome() }
+                    }
+                    Button("Отмена", role: .cancel) {}
+                } message: {
+                    Text("Navidrome перезапустится и просканирует папки на SSD — музыка на пару секунд прервётся.")
+                }
+                .alert("Перезапустить TorrServer?", isPresented: $confirmTorrRestart) {
+                    Button("Перезапустить", role: nil) {
+                        Haptics.select()
+                        Task { await router.restartTorrServer() }
+                    }
+                    Button("Отмена", role: .cancel) {}
+                } message: {
+                    Text("Текущие загрузки в TorrServer остановятся.")
+                }
+                .sheet(isPresented: $showQbitLogin) {
+                    qbitLoginSheet
+                }
             }
         }
+    }
+
+    // MARK: - Вход в qBittorrent
+
+    private var qbitLoginSheet: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Логин WebUI", text: $qbitUser)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    SecureField("Пароль WebUI", text: $qbitPass)
+                } header: {
+                    Text("qBittorrent · VueTorrent (:8090)")
+                } footer: {
+                    Text("Логин и пароль проверяются на роутере и хранятся только там (/root/qbit_creds.json) — в приложении они не сохраняются.")
+                }
+                if let err = router.qbitLoginError {
+                    Text(err).font(.caption).foregroundStyle(.red)
+                }
+                Section {
+                    Button {
+                        Haptics.select()
+                        Task {
+                            let ok = await router.qbitLogin(username: qbitUser, password: qbitPass)
+                            if ok {
+                                qbitPass = ""
+                                showQbitLogin = false
+                            }
+                        }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            Text("Войти")
+                            Spacer()
+                        }
+                    }
+                    .disabled(qbitUser.trimmingCharacters(in: .whitespaces).isEmpty || qbitPass.isEmpty)
+                }
+            }
+            .navigationTitle("Вход в qBittorrent")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Закрыть") { showQbitLogin = false }
+                }
+            }
+        }
+        .presentationDetents([.medium])
     }
 
     private func applyTimer(_ minutes: Int) {
@@ -762,6 +869,322 @@ struct RouterView: View {
             }
         }
         .glassCard(tint: .purple)
+    }
+
+    // MARK: - Медиа: торренты, Navidrome, TorrServer
+
+    private var hostURL: String {
+        base.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+    }
+
+    private var mediaCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 9) {
+                Image(systemName: "externaldrive.connected.to.line.below")
+                    .font(.system(size: 18))
+                    .foregroundStyle(accent)
+                Text("Медиа и торренты").font(.headline)
+                Spacer()
+                if router.isLoadingMedia || router.isLoadingTorrents {
+                    ProgressView().controlSize(.small)
+                }
+            }
+
+            torrentsBlock
+
+            Divider().opacity(0.4)
+
+            navidromeBlock
+
+            Divider().opacity(0.4)
+
+            torrServerBlock
+        }
+        .glassCard(tint: accent)
+    }
+
+    // MARK: qBittorrent
+
+    private var torrentsBlock: some View {
+        let list = router.torrents
+        let items = list?.torrents ?? []
+        let needAuth = router.qbitAuthRequired || (list?.auth_required == true)
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.down.circle.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.blue)
+                Text("Торренты · qBittorrent").font(.subheadline.weight(.semibold))
+                Spacer()
+                if let dl = list?.dl_speed, let up = list?.up_speed, !needAuth {
+                    Text("↓ \(speedText(dl))  ↑ \(speedText(up))")
+                        .font(.system(size: 10, weight: .semibold, design: .rounded).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                if !needAuth {
+                    Button {
+                        Haptics.tap()
+                        openURL(hostURL + ":8090")
+                    } label: {
+                        Text("VueTorrent")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .foregroundStyle(.blue)
+                            .glassPill(tint: .blue, active: false)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            if needAuth {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(router.qbitBanned
+                         ? "qBittorrent временно заблокировал вход после неудачных попыток — попробуй позже."
+                         : "qBittorrent просит вход в WebUI (:8090). Войди один раз — логин и пароль останутся на роутере.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button {
+                        Haptics.tap()
+                        router.qbitLoginError = nil
+                        showQbitLogin = true
+                    } label: {
+                        Label("Войти в qBittorrent", systemImage: "person.crop.circle.badge.key")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .foregroundStyle(.blue)
+                            .glassPill(tint: .blue, active: true)
+                    }
+                    .buttonStyle(.plain)
+                }
+            } else if items.isEmpty {
+                Text(router.isLoadingTorrents ? "Загружаю список…" : "Торрентов нет.")
+                    .font(.caption).foregroundStyle(.secondary)
+            } else {
+                ForEach(items) { torrent in
+                    torrentRow(torrent)
+                    if torrent.id != items.last?.id { Divider().opacity(0.3) }
+                }
+            }
+        }
+    }
+
+    private func torrentRow(_ t: QbitList.Torrent) -> some View {
+        let progress = (t.progress ?? 0) / 100
+        let stateText = router.torrents?.states_ru?[t.hash] ?? (t.state ?? "")
+        let isPaused = (t.state ?? "").lowercased().contains("paused")
+            || (t.state ?? "").lowercased().contains("stopped")
+        return VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                Text(t.name)
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(2)
+                Spacer(minLength: 4)
+                if router.workingTorrent == t.hash {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button {
+                        Haptics.tap()
+                        Task {
+                            await router.torrentAction(isPaused ? "resume" : "pause", hash: t.hash)
+                        }
+                    } label: {
+                        Image(systemName: isPaused ? "play.circle" : "pause.circle")
+                            .font(.system(size: 16))
+                            .foregroundStyle(isPaused ? .green : .orange)
+                    }
+                    .buttonStyle(.plain)
+                    Button {
+                        Haptics.warning()
+                        deleteCandidate = t
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 14))
+                            .foregroundStyle(.red)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.primary.opacity(0.12))
+                    Capsule()
+                        .fill(progress >= 0.999 ? Color.green : Color.blue)
+                        .frame(width: max(2, geo.size.width * CGFloat(min(max(progress, 0), 1))))
+                }
+            }
+            .frame(height: 4)
+            HStack(spacing: 6) {
+                Text(String(format: "%.1f%%", t.progress ?? 0))
+                    .font(.system(size: 10, weight: .semibold, design: .rounded).monospacedDigit())
+                Text("·").font(.system(size: 9)).foregroundStyle(.tertiary)
+                Text(stateText)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 2)
+                Text("↓ \(speedText(t.dlspeed ?? 0)) ↑ \(speedText(t.upspeed ?? 0))")
+                    .font(.system(size: 9.5).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Text(sizeText(t.size ?? 0))
+                    .font(.system(size: 9.5).monospacedDigit())
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .padding(.vertical, 1)
+    }
+
+    // MARK: Navidrome
+
+    private var navidromeBlock: some View {
+        let navi = router.media?.navidrome
+        let running = navi?.running ?? false
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Image(systemName: "music.note.list")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.pink)
+                Text("Navidrome").font(.subheadline.weight(.semibold))
+                Circle()
+                    .fill(running ? Color.green : Color.red)
+                    .frame(width: 6, height: 6)
+                Spacer()
+                Button {
+                    Haptics.tap()
+                    openURL(hostURL + ":4533")
+                } label: {
+                    Text("Открыть")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .foregroundStyle(.pink)
+                        .glassPill(tint: .pink, active: false)
+                }
+                .buttonStyle(.plain)
+            }
+            HStack(spacing: 10) {
+                statChip("Треки", "\(navi?.tracks ?? 0)")
+                statChip("Альбомы", "\(navi?.albums ?? 0)")
+                statChip("Исполнители", "\(navi?.artists ?? 0)")
+            }
+            Button {
+                Haptics.tap()
+                confirmNavidromeRescan = true
+            } label: {
+                HStack(spacing: 5) {
+                    if router.restartingMedia == "navidrome" {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    Text("Пересканировать библиотеку")
+                        .font(.system(size: 11.5, weight: .semibold))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .foregroundStyle(.pink)
+                .glassPill(tint: .pink, active: false)
+            }
+            .buttonStyle(.plain)
+            .disabled(router.restartingMedia != nil)
+        }
+    }
+
+    // MARK: TorrServer
+
+    private var torrServerBlock: some View {
+        let torr = router.media?.torrserver
+        let running = torr?.running ?? false
+        return VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Image(systemName: "play.tv")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.teal)
+                Text("TorrServer").font(.subheadline.weight(.semibold))
+                Circle()
+                    .fill(running ? Color.green : Color.red)
+                    .frame(width: 6, height: 6)
+                Text("\(torr?.count ?? 0) в памяти")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button {
+                    Haptics.tap()
+                    openURL(hostURL + ":8091")
+                } label: {
+                    Text("Открыть")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .foregroundStyle(.teal)
+                        .glassPill(tint: .teal, active: false)
+                }
+                .buttonStyle(.plain)
+                Button {
+                    Haptics.tap()
+                    confirmTorrRestart = true
+                } label: {
+                    if router.restartingMedia == "torrserver" {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.teal)
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(router.restartingMedia != nil)
+            }
+            if let items = torr?.torrents, !items.isEmpty {
+                ForEach(items.prefix(5)) { item in
+                    HStack(spacing: 6) {
+                        Text(item.title ?? "—")
+                            .font(.system(size: 11))
+                            .lineLimit(1)
+                        Spacer(minLength: 4)
+                        Text(sizeText(item.size ?? 0))
+                            .font(.system(size: 9.5).monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+            } else if running {
+                Text("В памяти пусто — открой TorrServer, чтобы добавить фильм.")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func statChip(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(title).font(.system(size: 9)).foregroundStyle(.secondary)
+            Text(value)
+                .font(.system(size: 13, weight: .bold, design: .rounded).monospacedDigit())
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .glassCard(corner: 10, tint: nil, padding: 0)
+    }
+
+    private func speedText(_ bps: Double) -> String {
+        if bps <= 0 { return "0 КБ/с" }
+        let kb = bps / 1024
+        if kb < 1024 { return String(format: "%.0f КБ/с", kb) }
+        return String(format: "%.1f МБ/с", kb / 1024)
+    }
+
+    private func sizeText(_ bytes: Double) -> String {
+        let gb = bytes / 1024 / 1024 / 1024
+        if gb >= 1 { return String(format: "%.1f ГБ", gb) }
+        return String(format: "%.0f МБ", bytes / 1024 / 1024)
+    }
+
+    private func openURL(_ string: String) {
+        guard let url = URL(string: string) else { return }
+        UIApplication.shared.open(url)
     }
 
     private var dangerCard: some View {

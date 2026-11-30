@@ -6,7 +6,7 @@ import UserNotifications
 struct NotificationsSettingsSection: View {
     @State private var timers = AppNotifications.shared.timersEnabled
     @State private var nextdns = AppNotifications.shared.nextdnsLimitEnabled
-    @State private var reserve = AppNotifications.shared.vpnReserveEnabled
+    @State private var reserve = AppNotifications.shared.reserveEnabled
     @State private var temperature = AppNotifications.shared.temperatureEnabled
     @State private var denied = false
 
