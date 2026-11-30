@@ -147,7 +147,7 @@ final class ToolsClient: ObservableObject {
     private func fail(_ where_: String, _ error: Error) {
         let text = NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
         lastError = text
-        ErrorLogStore.shared.add(where: where_, message: text)
+        ErrorLogStore.shared.add(where_: where_, message: text)
     }
 
     // MARK: - Устройства
@@ -299,7 +299,7 @@ final class ToolsClient: ObservableObject {
     @discardableResult
     func deleteFile(_ entry: FileEntry) async -> Bool {
         filesWorking = true
-        defer { filesWorking = nil }
+        defer { filesWorking = false }
         do {
             _ = try await post(FileListing.self, "/cgi-bin/files",
                                ["action": "delete", "path": entry.path,
@@ -312,7 +312,7 @@ final class ToolsClient: ObservableObject {
     @discardableResult
     func renameFile(_ entry: FileEntry, to name: String) async -> Bool {
         filesWorking = true
-        defer { filesWorking = nil }
+        defer { filesWorking = false }
         do {
             _ = try await post(FileListing.self, "/cgi-bin/files",
                                ["action": "rename", "path": entry.path, "name": name])
@@ -324,7 +324,7 @@ final class ToolsClient: ObservableObject {
     @discardableResult
     func makeFolder(in dir: String, name: String) async -> Bool {
         filesWorking = true
-        defer { filesWorking = nil }
+        defer { filesWorking = false }
         do {
             _ = try await post(FileListing.self, "/cgi-bin/files",
                                ["action": "mkdir", "path": dir, "name": name])
@@ -392,7 +392,7 @@ final class ToolsClient: ObservableObject {
     @discardableResult
     func pcCommand(_ action: String) async -> Bool {
         pcWorking = true
-        defer { pcWorking = nil }
+        defer { pcWorking = false }
         do {
             let res = try await post(PCState.self, "/cgi-bin/pc",
                                      ["action": action, "confirm": true])
@@ -709,7 +709,7 @@ final class ToolsClient: ObservableObject {
                                note: app.versionDescription, isNewer: newer,
                                error: nil)
         } catch {
-            ErrorLogStore.shared.add(where: "update_check", message: error.localizedDescription)
+            ErrorLogStore.shared.add(where_: "update_check", message: error.localizedDescription)
             return UpdateCheck(installed: installedVersion, latest: nil, note: nil,
                                isNewer: false,
                                error: NetworkErrorFilter.message(for: error) ?? "нет связи")

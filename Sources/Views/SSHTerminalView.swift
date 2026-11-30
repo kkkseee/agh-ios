@@ -69,10 +69,11 @@ final class SSHSession: ObservableObject {
             status = .failed("в Keychain нет ключа — создайте его")
             return
         }
+        let userName = user
         let settings = SSHClientSettings(
             host: host,
             port: 22,
-            authenticationMethod: { .ed25519(username: user, privateKey: key) },
+            authenticationMethod: { .ed25519(username: userName, privateKey: key) },
             hostKeyValidator: .acceptAnything()
         )
         do {
@@ -210,7 +211,7 @@ struct SSHTerminalView: View {
     @State private var installing = false
     @State private var showKeySheet = false
 
-    private var accent: Color { theme.accent ?? Color(red: 0.30, green: 0.68, blue: 0.55) }
+    private var accent: SwiftUI.Color { theme.accent ?? Color(red: 0.30, green: 0.68, blue: 0.55) }
 
     struct Preset: Identifiable {
         let id = UUID()
@@ -313,13 +314,13 @@ struct SSHTerminalView: View {
         .padding(.vertical, 8)
     }
 
-    private func color(for status: SSHSession.Status) -> Color {
+    private func color(for status: SSHSession.Status) -> SwiftUI.Color {
         switch status {
-        case .ready: return .green
-        case .connecting: return .orange
-        case .failed: return .red
-        case .closed: return .gray
-        case .idle: return .gray
+        case .ready: return SwiftUI.Color.green
+        case .connecting: return SwiftUI.Color.orange
+        case .failed: return SwiftUI.Color.red
+        case .closed: return SwiftUI.Color.gray
+        case .idle: return SwiftUI.Color.gray
         }
     }
 
@@ -440,7 +441,7 @@ struct SSHTerminalView: View {
                     }
                     .buttonStyle(.plain)
 
-                    Text("Если ключ не добавлен, войти не получится: у dropbear на роутере пароль по SSH тоже работает, но приложение его не хранит.")
+                    Text("На Flint 4 вход по паролю отключён (dropbear: PasswordAuth off) — без вашего ключа в authorized_keys терминал не пустит. Ключ ПК остаётся на месте, новый просто добавляется рядом.")
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
                 }
