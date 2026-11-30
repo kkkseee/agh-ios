@@ -28,6 +28,30 @@ final class RouterClient: ObservableObject {
     @Published var message: String?
     @Published var lastError: String?
 
+    // v3.0 — OpenClash, Wi-Fi, внешний IP
+    @Published var clash: OpenClashStatus?
+    @Published var clashServers: [OpenClashServers.Server] = []
+    @Published var clashTotal = 0
+    @Published var clashAlive = 0
+    @Published var clashSource = ""
+    @Published var isLoadingClash = false
+    @Published var isPinging = false
+    @Published var wifi: WifiClientsResponse?
+    @Published var isLoadingWifi = false
+    @Published var extIP: ExternalIPInfo?
+    @Published var isLoadingExtIP = false
+    @Published var clashSpeedMbps: Double?
+    @Published var isLoadingSpeed = false
+    @Published var updatingSubscription: String?
+    @Published var timerEnd: Date?
+    @Published var timerNode: String?
+
+    /// Активная нода «с учётом ручного выбора».
+    var clashActive: String { clash?.fallback_now ?? "" }
+    var clashPrimary: String { clash?.se1_now ?? "" }
+    var clashAuto: String { clash?.auto_now ?? "" }
+    var onReserve: Bool { clash?.on_reserve ?? false }
+
     var baseURL: String = "http://192.168.8.1"
 
     private let session: URLSession
@@ -76,7 +100,13 @@ final class RouterClient: ObservableObject {
         defer { isLoadingStatus = false }
         do {
             let data = try await send("/cgi-bin/router_status", timeout: 20)
-            status = try decode(RouterStatus.self, from: data)
+            let decoded = try decode(RouterStatus.self, from: data)
+            status = decoded
+            // температура ПК/роутера ≥ 80 °C (с гистерезисом и паузой 30 минут)
+            AppNotifications.shared.checkTemperatures(
+                router: decoded.router_temp_c,
+                pc: decoded.pc_temp_c,
+                pcOnline: decoded.pc_online ?? false)
             lastError = nil
         } catch {
             lastError = NetworkErrorFilter.message(for: error)
@@ -169,11 +199,215 @@ final class RouterClient: ObservableObject {
         }
     }
 
+    // MARK: - OpenClash (v3.0)
+
+    func loadClash() async {
+        isLoadingClash = true
+        defer { isLoadingClash = false }
+        do {
+            let data = try await send("/cgi-bin/openclash", timeout: 20)
+            let decoded = try decode(OpenClashStatus.self, from: data)
+            clash = decoded
+            syncTimer(decoded)
+            // уведомление о переходе на резерв (с дедупликацией по состоянию)
+            AppNotifications.shared.checkOpenClashReserve(
+                onReserve: decoded.on_reserve ?? false,
+                reserveNode: decoded.reserve_node?.isEmpty == false
+                    ? (decoded.reserve_node ?? "") : (decoded.auto_now ?? ""),
+                primary: decoded.se1_now ?? "SE #1")
+            lastError = decoded.ok == true ? nil : (decoded.error ?? "OpenClash не ответил")
+        } catch {
+            lastError = NetworkErrorFilter.message(for: error)
+        }
+    }
+
+    private func syncTimer(_ status: OpenClashStatus) {
+        guard let timer = status.timer, (timer.active ?? false),
+              let target = timer.target, !target.isEmpty else {
+            timerEnd = nil
+            timerNode = nil
+            Task { await AppNotifications.shared.cancelOpenClashTimerEnd() }
+            return
+        }
+        timerNode = target
+        if let exp = timer.expires_at, exp > 0 {
+            timerEnd = Date(timeIntervalSince1970: exp)
+        } else if let left = timer.remaining_sec, left > 0 {
+            timerEnd = Date().addingTimeInterval(left)
+        } else {
+            timerEnd = nil
+        }
+        if let end = timerEnd {
+            Task {
+                await AppNotifications.shared.scheduleOpenClashTimerEnd(
+                    at: end, node: target, revertTo: timer.revert_to ?? "Auto-Fallback")
+            }
+        }
+    }
+
+    func loadClashServers(ping: Bool = false) async {
+        if ping { isPinging = true }
+        defer { if ping { isPinging = false } }
+        do {
+            let path = ping ? "/cgi-bin/openclash?action=servers&ping=1"
+                            : "/cgi-bin/openclash?action=servers"
+            let data = try await send(path, timeout: ping ? 45 : 20)
+            let decoded = try decode(OpenClashServers.self, from: data)
+            clashServers = decoded.servers ?? []
+            clashTotal = decoded.total ?? clashServers.count
+            clashAlive = decoded.alive ?? clashServers.filter { ($0.delay_ms ?? 0) > 0 }.count
+            clashSource = decoded.source ?? ""
+        } catch {
+            lastError = NetworkErrorFilter.message(for: error)
+        }
+    }
+
+    func selectClashNode(_ name: String, minutes: Int) async {
+        switchingNode = name
+        defer { switchingNode = nil }
+        do {
+            let data = try await send("/cgi-bin/openclash", method: "POST",
+                                      body: ["action": "select", "node": name,
+                                             "minutes": minutes], timeout: 25)
+            let res = try decode(OpenClashSelectResult.self, from: data)
+            if res.ok == true {
+                message = minutes > 0
+                    ? "\(name) — на \(minutes) мин"
+                    : "\(name) — выбрано"
+                await loadClash()
+                await loadClashServers(ping: false)
+            } else {
+                message = "Не переключилось: \(res.error ?? "ошибка")"
+            }
+        } catch {
+            if let text = NetworkErrorFilter.message(for: error) {
+                message = "Ошибка: \(text)"
+            }
+        }
+    }
+
+    func revertClash() async {
+        do {
+            let data = try await send("/cgi-bin/openclash", method: "POST",
+                                      body: ["action": "revert"], timeout: 20)
+            let res = try decode(OpenClashRevertResult.self, from: data)
+            if res.ok == true {
+                message = "Вернул: \(res.reverted_to ?? "Auto-Fallback")"
+                timerEnd = nil
+                timerNode = nil
+                await AppNotifications.shared.cancelOpenClashTimerEnd()
+                await loadClash()
+                await loadClashServers(ping: false)
+            } else {
+                message = "Не вернулось: \(res.error ?? "ошибка")"
+            }
+        } catch {
+            if let text = NetworkErrorFilter.message(for: error) {
+                message = "Ошибка: \(text)"
+            }
+        }
+    }
+
+    func clashSpeed() async {
+        isLoadingSpeed = true
+        defer { isLoadingSpeed = false }
+        do {
+            let data = try await send("/cgi-bin/openclash?action=speed", timeout: 30)
+            let res = try decode(OpenClashSimpleResult.self, from: data)
+            if res.ok == true, let mbps = res.mbps {
+                clashSpeedMbps = mbps
+                message = String(format: "Скорость: %.1f Мбит/с", mbps)
+            } else {
+                message = "Тест не прошёл: \(res.error ?? "таймаут")"
+            }
+        } catch {
+            if let text = NetworkErrorFilter.message(for: error) {
+                message = "Ошибка теста: \(text)"
+            }
+        }
+    }
+
+    func updateSubscription(_ target: String) async {
+        updatingSubscription = target
+        defer { updatingSubscription = nil }
+        do {
+            let data = try await send("/cgi-bin/openclash", method: "POST",
+                                      body: ["action": "update_sub", "target": target],
+                                      timeout: 90)
+            let res = try decode(OpenClashSimpleResult.self, from: data)
+            if res.ok == true {
+                message = target == "xray" ? "Подписка Xray обновлена" : "Подписка OpenClash обновлена"
+                if target != "xray" {
+                    await loadClash()
+                    await loadClashServers(ping: false)
+                } else {
+                    await loadNodes()
+                }
+            } else {
+                message = "Подписка: \(res.error ?? "ошибка")"
+            }
+        } catch {
+            if let text = NetworkErrorFilter.message(for: error) {
+                message = "Ошибка подписки: \(text)"
+            }
+        }
+    }
+
+    // MARK: - Wi-Fi и внешний IP (v3.0)
+
+    func loadWifi() async {
+        isLoadingWifi = true
+        defer { isLoadingWifi = false }
+        do {
+            let data = try await send("/cgi-bin/openclash?action=wifi", timeout: 20)
+            wifi = try decode(WifiClientsResponse.self, from: data)
+        } catch {
+            lastError = NetworkErrorFilter.message(for: error)
+        }
+    }
+
+    func loadExternalIP() async {
+        isLoadingExtIP = true
+        defer { isLoadingExtIP = false }
+        do {
+            let data = try await send("/cgi-bin/openclash?action=extip", timeout: 30)
+            extIP = try decode(ExternalIPInfo.self, from: data)
+        } catch {
+            lastError = NetworkErrorFilter.message(for: error)
+        }
+    }
+
+    func rebootRouter() async {
+        do {
+            let data = try await send("/cgi-bin/router_status", method: "POST",
+                                      body: ["action": "reboot"], timeout: 20)
+            let res = try decode(RouterActionResult.self, from: data)
+            message = res.ok == true ? "Роутер перезагружается…" : "Не удалось: \(res.error ?? "ошибка")"
+        } catch {
+            if let text = NetworkErrorFilter.message(for: error) {
+                message = "Ошибка: \(text)"
+            }
+        }
+    }
+
     // MARK: Рейтинг DoH убран: гонка серверов не отражает реальный серф.
 
     func refreshAll() async {
         async let a: Void = loadStatus()
         async let b: Void = loadNodes()
-        _ = await (a, b)
+        async let c: Void = loadClash()
+        async let d: Void = loadClashServers(ping: false)
+        async let e: Void = loadWifi()
+        _ = await (a, b, c, d, e)
+    }
+
+    /// «Проверить всё»: статус, службы, ноды с живым пингом, Wi-Fi, внешний IP.
+    func checkEverything() async {
+        await loadStatus()
+        await loadClash()
+        await loadClashServers(ping: true)
+        await loadWifi()
+        await loadExternalIP()
+        Haptics.success()
     }
 }

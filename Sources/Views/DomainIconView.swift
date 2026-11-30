@@ -80,6 +80,14 @@ final class DomainIconStore {
         return cache.object(forKey: root as NSString)
     }
 
+    /// Сброс кэша иконок: память + диск (URLCache). Кнопка есть в «Управлении».
+    func clear() {
+        cache.removeAllObjects()
+        inFlight.removeAll()
+        session.configuration.urlCache?.removeAllCachedResponses()
+        URLCache.shared.removeAllCachedResponses()
+    }
+
     func image(for root: String) async -> UIImage? {
         guard !root.isEmpty else { return nil }
         if let hit = cachedImage(for: root) { return hit }

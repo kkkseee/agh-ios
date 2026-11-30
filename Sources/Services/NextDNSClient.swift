@@ -248,6 +248,10 @@ final class NextDNSClient: ObservableObject {
         monthlyByProfile = parts.sorted { $0.used > $1.used }
         monthlyUpdated = Date()
         monthlyFetchedAt = Date()
+        // уведомление при падении остатка ниже 50 000 и 10 000 (один раз на порог в месяц)
+        AppNotifications.shared.checkNextDNSLimit(
+            remaining: max(0, Self.freeMonthlyLimit - total),
+            limit: Self.freeMonthlyLimit)
     }
 
     // MARK: - Сеть

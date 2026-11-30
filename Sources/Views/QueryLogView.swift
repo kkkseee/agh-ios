@@ -1,11 +1,47 @@
 import SwiftUI
 
+enum LogDateFilter: String, CaseIterable, Identifiable {
+    case all
+    case today
+    case yesterday
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .all: return "Все"
+        case .today: return "Сегодня"
+        case .yesterday: return "Вчера"
+        }
+    }
+
+    func matches(_ date: Date?) -> Bool {
+        guard let date else { return self == .all }
+        let cal = Calendar.current
+        switch self {
+        case .all:
+            return true
+        case .today:
+            return cal.isDateInToday(date)
+        case .yesterday:
+            return cal.isDateInYesterday(date)
+        }
+    }
+}
+
 struct QueryLogView: View {
     @EnvironmentObject var client: AGHClient
+    @EnvironmentObject var theme: ThemeSettings
     @State private var searchText = ""
     @State private var onlyBlocked = false
     @State private var isLive = true
     @State private var selectedItem: QueryLogItem?
+    @State private var dateFilter: LogDateFilter = .all
+    @State private var toast: String?
+
+    private var accent: Color {
+        theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49)
+    }
 
     private var filtered: [QueryLogItem] {
         client.queryLog.filter { item in
@@ -15,6 +51,7 @@ struct QueryLogView: View {
                     return false
                 }
             }
+            if !dateFilter.matches(item.queryDate) { return false }
             if onlyBlocked && !item.isBlocked { return false }
             if !searchText.isEmpty {
                 let q = searchText.lowercased()
@@ -31,7 +68,7 @@ struct QueryLogView: View {
                 if let ipFilter = client.logClientFilterIP {
                     HStack(spacing: 8) {
                         Image(systemName: "desktopcomputer")
-                            .foregroundStyle(.green)
+                            .foregroundStyle(accent)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(client.logClientFilterName ?? ipFilter)
                                 .font(.subheadline.weight(.semibold))
@@ -41,13 +78,20 @@ struct QueryLogView: View {
                         }
                         Spacer()
                         Button("Все") {
+                            Haptics.tap()
                             client.clearLogClientFilter()
                         }
                         .font(.caption.bold())
                         .buttonStyle(.bordered)
+                        .tint(accent)
                     }
-                    .listRowBackground(Color.green.opacity(0.12))
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
                 }
+
+                chipsRow
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 6, trailing: 12))
 
                 Picker("Фильтр", selection: $onlyBlocked) {
                     Text("Все (\(filtered.count))").tag(false)
@@ -60,45 +104,9 @@ struct QueryLogView: View {
                     Button {
                         selectedItem = item
                     } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Circle()
-                                    .fill(item.isBlocked ? Color.red : Color.green)
-                                    .frame(width: 8, height: 8)
-                                DomainIconView(domain: item.question.name, size: 20)
-                                Text(item.question.name)
-                                    .font(.subheadline.weight(.medium))
-                                    .foregroundStyle(.primary)
-                                    .lineLimit(1)
-                                Spacer()
-                                if let ms = item.elapsedMs, let val = Double(ms) {
-                                    Text("\(String(format: "%.1f", val)) мс")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                            HStack(spacing: 6) {
-                                if !item.formattedStamp.isEmpty {
-                                    Text(item.formattedStamp)
-                                        .font(.caption.monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                    Text("·")
-                                        .font(.caption)
-                                        .foregroundStyle(.tertiary)
-                                }
-                                Text(item.displayClient)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                Text(item.question.type ?? "A")
-                                    .font(.caption2)
-                                    .foregroundStyle(.primary)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Color.secondary.opacity(0.2), in: Capsule())
-                            }
-                        }
-                        .contentShape(Rectangle())
+                        QueryLogRow(item: item,
+                                    filterName: ruleLabel(for: item),
+                                    accent: accent)
                     }
                     .buttonStyle(.plain)
                     .onAppear {
@@ -106,20 +114,46 @@ struct QueryLogView: View {
                             Task { await client.loadMoreQueryLog() }
                         }
                     }
+                    .contextMenu {
+                        Button {
+                            UIPasteboard.general.string = item.question.name
+                            Haptics.success()
+                            flash("Домен скопирован")
+                        } label: {
+                            Label("Скопировать домен", systemImage: "doc.on.doc")
+                        }
+                        Button {
+                            Haptics.select()
+                            Task { await client.toggleBlockDomain(item.question.name, block: false) }
+                            flash("Добавлено в белый список")
+                        } label: {
+                            Label("В белый список", systemImage: "checkmark.shield")
+                        }
+                        Button {
+                            Haptics.warning()
+                            Task { await client.toggleBlockDomain(item.question.name, block: true) }
+                            flash("Добавлено в чёрный список")
+                        } label: {
+                            Label("В чёрный список", systemImage: "hand.raised")
+                        }
+                    }
                     .swipeActions(edge: .trailing) {
                         if item.isBlocked {
                             Button("Разрешить") {
+                                Haptics.select()
                                 Task { await client.toggleBlockDomain(item.question.name, block: false) }
                             }
                             .tint(.green)
                         } else {
                             Button("Блок") {
+                                Haptics.warning()
                                 Task { await client.toggleBlockDomain(item.question.name, block: true) }
                             }
                             .tint(.red)
                         }
                     }
                 }
+
                 if client.isLoadingMoreLog {
                     HStack {
                         Spacer()
@@ -129,11 +163,26 @@ struct QueryLogView: View {
                     .listRowBackground(Color.clear)
                 }
             }
+            .glassListBackground()
+            .background(AuroraBackground(accent: accent).opacity(0.9))
             .searchable(text: $searchText, prompt: "Домен или устройство")
             .navigationTitle("Журнал запросов")
+            .navigationBarTitleDisplayMode(.inline)
+            .overlay(alignment: .bottom) {
+                if let toast {
+                    Text(toast)
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .glassPill(tint: accent, active: true)
+                        .padding(.bottom, 18)
+                        .transition(.opacity)
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
+                        Haptics.tap()
                         isLive.toggle()
                     } label: {
                         HStack(spacing: 5) {
@@ -145,10 +194,7 @@ struct QueryLogView: View {
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
-                        .background(
-                            (isLive ? Color.green : Color.secondary).opacity(0.16),
-                            in: Capsule()
-                        )
+                        .glassPill(tint: isLive ? .green : .gray, active: isLive)
                     }
                     .tint(isLive ? .green : .secondary)
                 }
@@ -167,6 +213,112 @@ struct QueryLogView: View {
             }
         }
     }
+
+    private var chipsRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 7) {
+                ForEach(LogDateFilter.allCases) { filter in
+                    let active = dateFilter == filter
+                    Button {
+                        Haptics.tap()
+                        dateFilter = filter
+                    } label: {
+                        Text(filter.title)
+                            .font(.system(size: 12, weight: active ? .semibold : .regular))
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .foregroundStyle(active ? accent : Color.primary.opacity(0.75))
+                            .glassPill(tint: accent, active: active)
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, 2)
+        }
+    }
+
+    /// «Имя фильтра / правило» под заблокированным доменом.
+    private func ruleLabel(for item: QueryLogItem) -> String? {
+        guard item.isBlocked else { return nil }
+        guard let rule = item.rules?.first else {
+            return item.reason == "FilteredBlackList" ? "Чёрный список" : nil
+        }
+        var parts: [String] = []
+        if let listName = client.filterName(for: rule.filter_list_id) {
+            parts.append(listName)
+        }
+        if let text = rule.text, !text.isEmpty {
+            parts.append(text)
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    private func flash(_ text: String) {
+        withAnimation(.easeInOut(duration: 0.2)) { toast = text }
+        Task {
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            withAnimation(.easeInOut(duration: 0.3)) { toast = nil }
+        }
+    }
+}
+
+private struct QueryLogRow: View {
+    let item: QueryLogItem
+    let filterName: String?
+    let accent: Color
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack {
+                Circle()
+                    .fill(item.isBlocked ? Color.red : Color.green)
+                    .frame(width: 7, height: 7)
+                DomainIconView(domain: item.question.name, size: 19)
+                Text(item.question.name)
+                    .font(.system(size: 13.5, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                Spacer()
+                if let ms = item.elapsedMs, let val = Double(ms) {
+                    Text("\(String(format: "%.1f", val)) мс")
+                        .font(.system(size: 10).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            HStack(spacing: 5) {
+                if !item.formattedStamp.isEmpty {
+                    Text(item.formattedStamp)
+                        .font(.system(size: 10.5).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Text("·").font(.system(size: 10)).foregroundStyle(.tertiary)
+                }
+                Text(item.displayClient)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer()
+                Text(item.question.type ?? "A")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(Color.secondary.opacity(0.16), in: Capsule())
+            }
+            if let filterName, !filterName.isEmpty {
+                HStack(spacing: 4) {
+                    Image(systemName: "line.3.horizontal.decrease.circle")
+                        .font(.system(size: 9))
+                    Text(filterName)
+                        .font(.system(size: 10))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(.red.opacity(0.85))
+                .padding(.leading, 16)
+            }
+        }
+        .contentShape(Rectangle())
+        .padding(.vertical, 2)
+    }
 }
 
 private struct QueryDetailSheet: View {
@@ -174,6 +326,7 @@ private struct QueryDetailSheet: View {
     @Environment(\.dismiss) private var dismiss
     let item: QueryLogItem
     @State private var isUpdating = false
+    @State private var copied = false
 
     var body: some View {
         NavigationStack {
@@ -191,8 +344,7 @@ private struct QueryDetailSheet: View {
                             .foregroundStyle(item.isBlocked ? .red : .green)
                     }
                     HStack {
-                        Text("Домен")
-                            .foregroundStyle(.secondary)
+                        Text("Домен").foregroundStyle(.secondary)
                         Spacer()
                         Text(item.question.name)
                             .font(.subheadline.weight(.semibold))
@@ -200,10 +352,21 @@ private struct QueryDetailSheet: View {
                             .textSelection(.enabled)
                         Button {
                             UIPasteboard.general.string = item.question.name
+                            Haptics.success()
+                            copied = true
                         } label: {
-                            Image(systemName: "doc.on.doc")
+                            Image(systemName: copied ? "checkmark.circle.fill" : "doc.on.doc")
+                                .foregroundStyle(copied ? .green : .accentColor)
                         }
                         .buttonStyle(.borderless)
+                    }
+                    if let filter = item.rules?.first, let name = client.filterName(for: filter.filter_list_id) {
+                        LabeledContent("Сработал фильтр", value: name)
+                    }
+                    if let rule = item.rules?.first?.text, !rule.isEmpty {
+                        LabeledContent("Правило") {
+                            Text(rule).font(.caption.monospaced()).textSelection(.enabled)
+                        }
                     }
                     LabeledContent("Тип", value: item.question.type ?? "A")
                     LabeledContent("Протокол", value: item.protocolLabel)
@@ -221,36 +384,14 @@ private struct QueryDetailSheet: View {
                     if let ms = item.elapsedMs, let val = Double(ms) {
                         LabeledContent("Затрачено", value: "\(String(format: "%.2f", val)) мс")
                     }
-                    if let rules = item.rules, !rules.isEmpty {
-                        ForEach(Array(rules.enumerated()), id: \.offset) { _, r in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Правило")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Text(r.text ?? "—")
-                                    .font(.caption.monospaced())
-                                    .textSelection(.enabled)
-                                if let listName = client.filterName(for: r.filter_list_id) {
-                                    Text(listName)
-                                        .font(.caption.italic())
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                    }
                     if let answers = item.answer, !answers.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Ответ")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            ForEach(Array(answers.enumerated()), id: \.offset) { _, a in
-                                let t = a.type ?? "A"
-                                let v = a.value ?? ""
-                                let ttlStr = a.ttl != nil ? " (ttl=\(a.ttl!))" : ""
-                                Text("\(t): \(v)\(ttlStr)")
-                                    .font(.caption.monospaced())
-                                    .textSelection(.enabled)
-                            }
+                        ForEach(Array(answers.enumerated()), id: \.offset) { _, a in
+                            let t = a.type ?? "A"
+                            let v = a.value ?? ""
+                            let ttlStr = a.ttl != nil ? " (ttl=\(a.ttl!))" : ""
+                            Text("\(t): \(v)\(ttlStr)")
+                                .font(.caption.monospaced())
+                                .textSelection(.enabled)
                         }
                     }
                     if let status = item.status, !status.isEmpty {
@@ -273,7 +414,8 @@ private struct QueryDetailSheet: View {
                 }
 
                 Section {
-                    Button(role: item.isBlocked ? nil : .destructive) {
+                    Button {
+                        Haptics.select()
                         isUpdating = true
                         Task {
                             await client.toggleBlockDomain(item.question.name, block: !item.isBlocked)
@@ -286,10 +428,8 @@ private struct QueryDetailSheet: View {
                             if isUpdating {
                                 ProgressView()
                             } else {
-                                Label(
-                                    item.isBlocked ? "Разблокировать" : "Заблокировать",
-                                    systemImage: item.isBlocked ? "checkmark.circle.fill" : "hand.raised.fill"
-                                )
+                                Label(item.isBlocked ? "Разблокировать" : "Заблокировать",
+                                      systemImage: item.isBlocked ? "checkmark.circle.fill" : "hand.raised.fill")
                                 .font(.headline)
                             }
                             Spacer()
@@ -301,22 +441,18 @@ private struct QueryDetailSheet: View {
                     Button {
                         isUpdating = true
                         Task {
-                            await client.toggleBlockDomain(
-                                item.question.name,
-                                block: !item.isBlocked,
-                                clientIP: item.client
-                            )
+                            await client.toggleBlockDomain(item.question.name,
+                                                           block: !item.isBlocked,
+                                                           clientIP: item.client)
                             isUpdating = false
                             dismiss()
                         }
                     } label: {
                         HStack {
                             Spacer()
-                            Text(
-                                item.isBlocked
-                                    ? "Разблокировать только для этого клиента"
-                                    : "Заблокировать только для этого клиента"
-                            )
+                            Text(item.isBlocked
+                                 ? "Разблокировать только для этого клиента"
+                                 : "Заблокировать только для этого клиента")
                             .font(.subheadline.weight(.medium))
                             Spacer()
                         }

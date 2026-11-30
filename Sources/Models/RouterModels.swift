@@ -32,6 +32,13 @@ struct RouterStatus: Codable {
     var mem: Mem?
     var cpu: CPU?
     var services: [Service]?
+    // v3.0: температуры и «в сети ли ПК»
+    var router_uptime_sec: Double?
+    var router_temp_c: Double?
+    var pc_temp_c: Double?
+    var pc_temp_age_sec: Double?
+    var pc_online: Bool?
+    var pc_temp_at: String?
 }
 
 // MARK: - Узлы xfizz.cc (/xray_subs.json)
@@ -80,5 +87,117 @@ struct RouterActionResult: Codable {
     var restarted: String?
     var took_s: Double?
     var service: RouterStatus.Service?
+    var error: String?
+}
+
+// MARK: - OpenClash (/cgi-bin/openclash)
+
+struct OpenClashStatus: Codable {
+    struct Timer: Codable {
+        var target: String?
+        var revert_to: String?
+        var minutes: Int?
+        var expires_at: Double?
+        var remaining_sec: Double?
+        var active: Bool?
+    }
+
+    struct Service: Codable, Identifiable {
+        var id: String
+        var name: String
+        var running: Bool?
+    }
+
+    var ok: Bool?
+    var ts: String?
+    var fallback_now: String?
+    var auto_now: String?
+    var se1_now: String?
+    var auto_chain: [String]?
+    var on_reserve: Bool?
+    var reserve_node: String?
+    var pinned: Bool?
+    var timer: Timer?
+    var services: [Service]?
+    var error: String?
+}
+
+struct OpenClashServers: Codable {
+    struct Server: Codable, Identifiable {
+        var name: String
+        var delay_ms: Int?
+        var id: String { name }
+    }
+
+    var ok: Bool?
+    var source: String?
+    var total: Int?
+    var alive: Int?
+    var active: String?
+    var primary: String?
+    var auto: String?
+    var servers: [Server]?
+    var error: String?
+}
+
+struct OpenClashSelectResult: Codable {
+    var ok: Bool?
+    var switched: Bool?
+    var node: String?
+    var current_before: String?
+    var revert_to: String?
+    var fallback_now: String?
+    var minutes: Int?
+    var timer: OpenClashStatus.Timer?
+    var error: String?
+}
+
+struct OpenClashRevertResult: Codable {
+    var ok: Bool?
+    var reverted_to: String?
+    var fallback_now: String?
+    var error: String?
+}
+
+struct OpenClashSimpleResult: Codable {
+    var ok: Bool?
+    var target: String?
+    var mbps: Double?
+    var servers: Int?
+    var error: String?
+}
+
+// MARK: - Кто в Wi-Fi (/cgi-bin/openclash?action=wifi)
+
+struct WifiClientsResponse: Codable {
+    struct Client: Codable, Identifiable {
+        var ip: String
+        var mac: String?
+        var host: String?
+        var band: String?
+        var iface: String?
+        var signal_dbm: Double?
+        var wired: Bool?
+        var id: String { ip }
+    }
+
+    var ok: Bool?
+    var clients: [Client]?
+    var count: Int?
+    var counts: [String: Int]?
+    var pc_temp_c: Double?
+    var error: String?
+}
+
+// MARK: - Внешний IP (/cgi-bin/openclash?action=extip)
+
+struct ExternalIPInfo: Codable {
+    var ok: Bool?
+    var ip: String?
+    var country: String?
+    var colo: String?
+    var warp: String?
+    var ping_cloudflare_ms: Double?
+    var ping_google_ms: Double?
     var error: String?
 }

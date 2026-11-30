@@ -38,6 +38,7 @@ struct NextDNSDashboardView: View {
                 }
                 .padding()
             }
+            .background(AuroraBackground(accent: Color(red: 0.20, green: 0.60, blue: 0.98)).opacity(0.9))
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .refreshable { await nextdns.reloadAll() }
@@ -274,20 +275,36 @@ struct NextDNSDashboardView: View {
             .background(Color.red.opacity(0.15), in: RoundedRectangle(cornerRadius: 14))
     }
 
+    /// Процент блокировки за выбранный период — кольцо в стеклянной карточке.
+    private var blockedPercent: Double {
+        let total = max(1, nextdns.totalQueries)
+        return Double(nextdns.blockedQueries) / Double(total) * 100
+    }
+
     private var profileCard: some View {
         VStack(spacing: 12) {
             HStack(spacing: 12) {
-                Image(systemName: "shield.lefthalf.filled.badge.checkmark")
-                    .font(.system(size: 30))
-                    .foregroundStyle(Color(red: 0.41, green: 0.76, blue: 0.49))
-                VStack(alignment: .leading, spacing: 2) {
+                RingMeter(value: blockedPercent,
+                          tint: Color(red: 0.41, green: 0.76, blue: 0.49),
+                          size: 92,
+                          caption: "блок")
+                VStack(alignment: .leading, spacing: 3) {
                     Text(nextdns.currentProfile?.displayName ?? "Профиль не выбран")
                         .font(.headline)
+                        .lineLimit(1)
                     Text(profileSubtitle)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    HStack(spacing: 5) {
+                        Image(systemName: "pause.circle")
+                            .font(.system(size: 9))
+                        Text("пауза блокировки — только на Flint 4")
+                            .font(.system(size: 9.5))
+                    }
+                    .foregroundStyle(.tertiary)
                 }
-                Spacer()
+                Spacer(minLength: 0)
             }
 
             if nextdns.profiles.count > 1 {
@@ -318,8 +335,7 @@ struct NextDNSDashboardView: View {
                     .foregroundStyle(.tertiary)
             }
         }
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+        .glassCard(tint: Color(red: 0.20, green: 0.60, blue: 0.98))
     }
 
     private var profileSubtitle: String {

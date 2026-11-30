@@ -104,6 +104,8 @@ struct NextDNSSettingsView: View {
                         .foregroundStyle(.secondary)
                 }
 
+                NotificationsSettingsSection()
+
                 Section {
                     NavigationLink {
                         ThemeSettingsView()

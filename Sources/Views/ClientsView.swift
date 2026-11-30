@@ -15,6 +15,7 @@ struct ClientsView: View {
                         ForEach(client.onlineDevices) { dev in
                             let displayName = client.deviceName(for: dev.ip) ?? (dev.host.isEmpty ? dev.ip : dev.host)
                             Button {
+                                Haptics.select()
                                 client.openLiveLog(forIP: dev.ip, name: displayName)
                             } label: {
                                 HStack(spacing: 12) {
@@ -41,7 +42,10 @@ struct ClientsView: View {
                     }
                 }
             }
+            .glassListBackground()
+            .background(AuroraBackground(accent: Color(red: 0.41, green: 0.76, blue: 0.49)).opacity(0.9))
             .navigationTitle("Устройства")
+            .navigationBarTitleDisplayMode(.inline)
             .refreshable {
                 await client.refreshOnlineDevices()
             }

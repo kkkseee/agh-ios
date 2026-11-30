@@ -36,6 +36,8 @@ final class AGHClient: ObservableObject {
     @Published var deletedRulesHistory: [String] = UserDefaults.standard.stringArray(forKey: "agh_deleted_rules") ?? []
     @Published var isLoading = false
     @Published var lastError: String?
+    /// Конец текущей паузы блокировки (для обратного отсчёта и уведомления).
+    @Published var pauseEnd: Date?
 
     private var glSid: String?
     private var standardCookie: String?
@@ -177,6 +179,7 @@ final class AGHClient: ObservableObject {
 
             let decoder = JSONDecoder()
             self.status = try decoder.decode(AGHStatus.self, from: try await stData)
+            syncPauseState()
             let logResp = try decoder.decode(QueryLogResponse.self, from: try await logData)
             self.queryLog = logResp.data
             self.queryLogOldest = logResp.oldest
@@ -353,6 +356,52 @@ final class AGHClient: ObservableObject {
             var body: [String: Any] = ["enabled": enabled]
             if let d = durationMs { body["duration"] = d }
             _ = try await request("/control/protection", method: "POST", body: body)
+            // сразу считаем конец паузы, чтобы отсчёт и уведомление были точными
+            if !enabled, let d = durationMs, d > 0 {
+                pauseEnd = Date().addingTimeInterval(Double(d) / 1000)
+                if let end = pauseEnd {
+                    AppNotifications.shared.schedulePauseEnd(at: end)
+                }
+            } else if enabled {
+                pauseEnd = nil
+                AppNotifications.shared.cancelPauseEnd()
+            }
+            if let data = try? await request("/control/status"),
+               let decoded = try? JSONDecoder().decode(AGHStatus.self, from: data) {
+                self.status = decoded
+                syncPauseState()
+            }
+            await loadStats(for: statsPeriod, day: selectedStatsDay)
+        } catch {
+            lastError = NetworkErrorFilter.message(for: error)
+        }
+    }
+
+    /// Сверяет паузу со статусом AGH: точный конец + одно уведомление, без дублей.
+    private func syncPauseState() {
+        guard let status else { return }
+        if status.protection_enabled {
+            if pauseEnd != nil { AppNotifications.shared.cancelPauseEnd() }
+            pauseEnd = nil
+            return
+        }
+        guard let duration = status.protection_disabled_duration, duration > 0 else {
+            pauseEnd = nil
+            AppNotifications.shared.cancelPauseEnd()
+            return
+        }
+        let end = Date().addingTimeInterval(Double(duration) / 1000)
+        // пересчитываем только при заметном расхождении (не дёргаем уведомление каждые 2 с)
+        if pauseEnd == nil || abs(end.timeIntervalSince(pauseEnd!)) > 20 {
+            pauseEnd = end
+            AppNotifications.shared.schedulePauseEnd(at: end)
+        }
+    }
+
+    /// Сброс статистики AdGuard Home (с подтверждением в интерфейсе).
+    func resetStatistics() async {
+        do {
+            _ = try await request("/control/stats_reset", method: "POST", body: [String: Any]())
             await refreshAll()
         } catch {
             lastError = NetworkErrorFilter.message(for: error)

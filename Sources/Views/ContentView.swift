@@ -21,6 +21,9 @@ struct ContentView: View {
     @EnvironmentObject var nextdns: NextDNSClient
     @EnvironmentObject var theme: ThemeSettings
     @AppStorage("agh_data_source") private var sourceRaw: String = AGHDataSource.agh.rawValue
+    /// Последняя открытая вкладка внутри источника — переживает перезапуск.
+    @AppStorage("agh_last_tab") private var aghTab: Int = 0
+    @AppStorage("nextdns_last_tab") private var nextdnsTab: Int = 0
 
     private var source: AGHDataSource {
         AGHDataSource(rawValue: sourceRaw) ?? .agh
@@ -66,6 +69,7 @@ struct ContentView: View {
                 }
             }
         }
+        .background(AuroraBackground(accent: theme.accent ?? sourceColor))
         .tint(theme.accent ?? sourceColor)
         .foregroundStyle(theme.text ?? Color.primary)
     }
@@ -75,7 +79,13 @@ struct ContentView: View {
         if client.config == nil {
             LoginView()
         } else {
-            TabView(selection: $client.selectedTab) {
+            TabView(selection: Binding(
+                get: { client.selectedTab },
+                set: { value in
+                    client.selectedTab = value
+                    aghTab = value
+                }
+            )) {
                 DashboardView()
                     .tint(buttonTint)
                     .tabItem {
@@ -102,6 +112,10 @@ struct ContentView: View {
                     .tag(3)
             }
             .task {
+                // вернуть последнюю открытую вкладку (если пользователь ещё не переключил её)
+                if client.selectedTab == 0, aghTab != 0 {
+                    client.selectedTab = aghTab
+                }
                 if client.status == nil {
                     await client.refreshAll()
                 }
@@ -111,7 +125,13 @@ struct ContentView: View {
 
     @ViewBuilder
     private var nextDNSContent: some View {
-        TabView(selection: $nextdns.selectedTab) {
+        TabView(selection: Binding(
+            get: { nextdns.selectedTab },
+            set: { value in
+                nextdns.selectedTab = value
+                nextdnsTab = value
+            }
+        )) {
             NextDNSDashboardView()
                 .tint(buttonTint)
                 .tabItem {
@@ -138,6 +158,9 @@ struct ContentView: View {
                 .tag(3)
         }
         .task {
+            if nextdns.selectedTab == 0, nextdnsTab != 0 {
+                nextdns.selectedTab = nextdnsTab
+            }
             if nextdns.profiles.isEmpty {
                 await nextdns.loadProfiles()
             }
