@@ -70,12 +70,16 @@ final class SSHSession: ObservableObject {
             return
         }
         let userName = user
-        let settings = SSHClientSettings(
+        var settings = SSHClientSettings(
             host: host,
             port: 22,
             authenticationMethod: { .ed25519(username: userName, privateKey: key) },
             hostKeyValidator: .acceptAnything()
         )
+        // dropbear на OpenWrt не умеет aes-gcm (только chacha20-poly1305/aes-ctr),
+        // а SwiftNIOSSH по умолчанию предлагает aes-gcm — отсюда keyExchangeNegotiationFailure.
+        // .all добавляет AES128CTR и group14-sha256 из Citadel.
+        settings.algorithms = .all
         do {
             let connected = try await SSHClient.connect(to: settings)
             client = connected
@@ -241,6 +245,11 @@ struct SSHTerminalView: View {
             .background(Color(red: 0.04, green: 0.05, blue: 0.07).ignoresSafeArea())
             .navigationTitle("SSH · Flint 4")
             .navigationBarTitleDisplayMode(.inline)
+            // тёмный фон терминала — заголовок и кнопки делаем белыми и читаемыми
+            .toolbarColorScheme(.dark, for: .navigationBar)
+            .toolbarBackground(Color(red: 0.05, green: 0.06, blue: 0.09), for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+            .preferredColorScheme(.dark)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Закрыть") {
@@ -448,6 +457,7 @@ struct SSHTerminalView: View {
                 .padding(16)
             }
             .navigationTitle("Ключ SSH")
+            .toolbarColorScheme(.dark, for: .navigationBar)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
