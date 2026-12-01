@@ -90,6 +90,11 @@ struct ContentView: View {
             default:
                 await client.refreshLive()
             }
+            // тихая предзагрузка: к моменту перехода на «Устройства» список уже свежий
+            if client.selectedTab != 2,
+               Date().timeIntervalSince(tools.devicesLoadedAt) > 8 {
+                await tools.loadDevices()
+            }
         case .nextdns:
             if nextdns.selectedTab == 1 {
                 await nextdns.refreshLogsLive()

@@ -23,6 +23,8 @@ final class ToolsClient: ObservableObject {
     @Published var deviceCounts: [String: Int] = [:]
     @Published var routeTargets: [RouteTarget] = []
     @Published var isLoadingDevices = false
+    /// Когда список устройств обновлялся последний раз (для тихой предзагрузки).
+    var devicesLoadedAt = Date.distantPast
     @Published var workingDevice: String?
     @Published var deviceFilter = ""
 
@@ -209,6 +211,7 @@ final class ToolsClient: ObservableObject {
             }
             devices = rows
             deviceCounts = res.counts ?? [:]
+            devicesLoadedAt = Date()
             if let list = res.cables { cables = list }
             if let def = res.vpnDefault, !def.isEmpty { vpnDefaultGroup = def }
             lastError = nil
