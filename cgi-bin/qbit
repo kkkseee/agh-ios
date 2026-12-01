@@ -1,0 +1,462 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""CGI /www_apps/cgi-bin/qbit — qBittorrent (VueTorrent) на Flint 4.
+
+GET  ?action=list            → торренты (hash, name, progress, dlspeed, upspeed, size, state, eta)
+                               + суммарные скорости; если нужен вход — {"ok":false,"auth_required":true}
+GET  ?action=status          → только общее (скорости, число торрентов)
+POST {"action":"login","username":"...","password":"..."} → вход в WebUI (:8090), пароль хранится
+                                только на роутере в /root/qbit_creds.json (chmod 600)
+POST {"action":"pause"|"resume","hash":"..."}   → пауза/старт одного торрента
+POST {"action":"delete","hash":"...","deleteFiles":true|false}
+"""
+import http.cookiejar
+import json
+import re
+import os
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    import _ghm  # noqa: E402  журнал ошибок на SSD
+except Exception:  # noqa: BLE001
+    _ghm = None
+
+
+def log_line(message):
+    """Строка в /tmp/mountd/disk1_part1/.agh_logs/cgi_errors.log (без пароля)."""
+    try:
+        if _ghm is not None:
+            _ghm.log_error("qbit", message)
+            return
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        path = "/tmp/mountd/disk1_part1/.agh_logs/cgi_errors.log"
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        import time
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("%s  qbit  %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                                        str(message)[:500].replace("\n", " ")))
+    except OSError:
+        pass
+
+BASE = "http://127.0.0.1:8090"
+API = BASE + "/api/v2"
+CREDS = "/root/qbit_creds.json"
+LOGIN = "/tmp/qbit_creds_cache.json"
+
+
+def _int(qs, name, default, low, high):
+    try:
+        value = int((qs.get(name, [str(default)])[0] or default))
+    except (TypeError, ValueError):
+        return default
+    return max(low, min(high, value))
+
+
+HASH_RE = re.compile(r"^[0-9a-fA-F]{8,64}$")
+
+
+def valid_hash(value):
+    """Только hex-хэш торрента (или несколько через |) — без произвольных строк."""
+    if not value or len(value) > 400:
+        return False
+    return all(HASH_RE.match(part) for part in value.split("|") if part)
+
+
+def read_creds():
+    for path in (CREDS, LOGIN):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                d = json.load(f)
+            if d.get("username") and d.get("password"):
+                return d
+        except Exception:  # noqa: BLE001
+            continue
+    return None
+
+
+def save_creds(username, password):
+    try:
+        with open(CREDS, "w", encoding="utf-8") as f:
+            json.dump({"username": username, "password": password}, f)
+        os.chmod(CREDS, 0o600)
+    except OSError:
+        pass
+
+
+class QB:
+    """Мини-клиент qBittorrent WebUI API с cookie-сессией."""
+
+    def __init__(self):
+        self.jar = http.cookiejar.CookieJar()
+        self.opener = urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor(self.jar))
+        self.logged_in = False
+        self.banned = False
+        self.http_code = 0
+        self.http_text = ""
+        self.transport_error = ""
+
+    def _req(self, path, data=None, method="GET", timeout=12):
+        url = API + path
+        body = urllib.parse.urlencode(data).encode() if data else None
+        req = urllib.request.Request(url, data=body, method=method)
+        req.add_header("Referer", BASE)
+        req.add_header("Origin", BASE)
+        if body:
+            req.add_header("Content-Type", "application/x-www-form-urlencoded")
+        return self.opener.open(req, timeout=timeout)
+
+    def login(self, username, password):
+        """Возвращает True/False. Код и текст ответа — в self.http_code/http_text,
+        причина отказа (без пароля) — в /tmp/mountd/disk1_part1/.agh_logs/cgi_errors.log."""
+        self.http_code = 0
+        self.http_text = ""
+        self.transport_error = ""
+        try:
+            r = self._req("/auth/login", {"username": username, "password": password},
+                          "POST")
+            self.http_code = getattr(r, "status", 200) or 200
+            text = r.read().decode("utf-8", "replace").strip()
+            self.http_text = text[:200]
+            self.logged_in = (self.http_code == 204 or text == "Ok.")
+            if not self.logged_in:
+                log_line("login HTTP %s: ответ %r" % (self.http_code, self.http_text[:120]))
+            return self.logged_in
+        except urllib.error.HTTPError as e:
+            self.http_code = e.code
+            try:
+                self.http_text = e.read().decode("utf-8", "replace")[:200]
+            except Exception:  # noqa: BLE001
+                self.http_text = ""
+            self.banned = "banned" in self.http_text.lower()
+            log_line("login отказ HTTP %s: %s" % (self.http_code, self.http_text[:160]))
+            return False
+        except Exception as e:  # noqa: BLE001
+            self.transport_error = "%s: %s" % (type(e).__name__, str(e)[:120])
+            log_line("login не дошёл до WebUI: %s" % self.transport_error)
+            return False
+
+    def failure_reason(self):
+        """Понятная причина отказа для интерфейса — без пароля."""
+        if self.banned:
+            return "IP забанен после неудачных попыток — подождите 15 мин или перезапустите qBittorrent"
+        if self.http_code in (401, 403):
+            return "HTTP %d — неверный логин или пароль" % self.http_code
+        if self.http_code:
+            return "HTTP %d — qBittorrent ответил: %s" % (self.http_code,
+                                                           self.http_text[:100])
+        if self.transport_error:
+            if "нет сохранённых" in self.transport_error:
+                return "нужен вход в WebUI (:8090) — нажмите «Войти»"
+            return "WebUI :8090 не отвечает (%s)" % self.transport_error
+        return "вход не выполнился"
+
+    def try_stored(self):
+        creds = read_creds()
+        if not creds:
+            self.transport_error = "нет сохранённых логина/пароля — войдите в WebUI"
+            log_line("нет сохранённых данных входа (:8090)")
+            return False
+        try:
+            return self.login(creds["username"], creds["password"])
+        except Exception:  # noqa: BLE001
+            return False
+
+    def get(self, path, timeout=12):
+        r = self._req(path, timeout=timeout)
+        return json.loads(r.read().decode("utf-8", "replace") or "null")
+
+    def post(self, path, data, timeout=15):
+        r = self._req(path, data, "POST", timeout=timeout)
+        r.read()
+        return True
+
+
+# ---------------------------------------------------- поиск и добавление ---
+APIBay = "https://apibay.org/q.php"
+CATS = {"all": "0", "movie": "200", "music": "100", "tv": "205", "apps": "300"}
+SAVE_DIRS = ["/tmp/mountd/disk1_part1/Movies", "/tmp/mountd/disk1_part1/Music",
+             "/tmp/mountd/disk1_part1/Cloud"]
+
+
+def size_text(n):
+    try:
+        n = float(n)
+    except (TypeError, ValueError):
+        return "0 B"
+    for unit in ("Б", "КБ", "МБ", "ГБ", "ТБ"):
+        if n < 1024 or unit == "ТБ":
+            return ("%.1f %s" % (n, unit)) if unit != "Б" else ("%d Б" % n)
+        n /= 1024.0
+    return "0 B"
+
+
+def search_torrents(query, cat, limit):
+    """Лёгкий поиск без паролей и плагинов: публичный JSON APIBay."""
+    q = (query or "").strip()[:80]
+    if len(q) < 2:
+        return {"ok": False, "error": "нужно хотя бы 2 символа"}
+    cat_code = CATS.get((cat or "all").lower(), "0")
+    link = APIBay + "?" + urllib.parse.urlencode({"q": q, "cat": cat_code})
+    try:
+        req = urllib.request.Request(link, headers={"User-Agent": "curl/8.6"})
+        with urllib.request.urlopen(req, timeout=12) as r:
+            raw = r.read().decode("utf-8", "replace")
+        items = json.loads(raw or "[]")
+    except Exception as e:  # noqa: BLE001
+        log_line("поиск не удался: %s" % str(e)[:120])
+        return {"ok": False, "error": "поиск недоступен: %s" % type(e).__name__}
+    out = []
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if str(item.get("id")) == "0":
+            continue
+        name = str(item.get("name") or "").strip()
+        info_hash = str(item.get("info_hash") or "").strip()
+        if not name or len(info_hash) != 40:
+            continue
+        try:
+            size = int(item.get("size") or 0)
+        except (TypeError, ValueError):
+            size = 0
+        magnet = ("magnet:?xt=urn:btih:%s&dn=%s"
+                  "&tr=udp%%3A%%2F%%2Ftracker.opentrackr.org%%3A1337%%2Fannounce"
+                  "&tr=udp%%3A%%2F%%2Fopen.demonii.com%%3A1337%%2Fannounce"
+                  "&tr=udp%%3A%%2F%%2Ftracker.torrent.eu.org%%3A451%%2Fannounce"
+                  % (info_hash, urllib.parse.quote(name)))
+        out.append({
+            "name": name,
+            "info_hash": info_hash.lower(),
+            "magnet": magnet,
+            "size": size,
+            "size_text": size_text(size),
+            "seeders": int(item.get("seeders") or 0),
+            "leechers": int(item.get("leechers") or 0),
+            "category": str(item.get("category") or ""),
+            "uploader": str(item.get("username") or ""),
+        })
+    out.sort(key=lambda x: -x["seeders"])
+    return {"ok": True, "q": q, "cat": cat, "results": out[:limit],
+            "total": len(out), "source": "apibay"}
+
+
+def add_torrent(qb, body):
+    """Отправляет magnet в qBittorrent. Папка — только внутри SSD."""
+    magnet = str(body.get("magnet") or "").strip()
+    if not magnet.startswith("magnet:?") or len(magnet) > 6000:
+        return {"ok": False, "error": "это не magnet-ссылка"}
+    savepath = str(body.get("savepath") or "").strip()
+    if savepath and savepath not in SAVE_DIRS:
+        return {"ok": False, "error": "папка не разрешена"}
+    data = {"urls": magnet}
+    if savepath:
+        data["savepath"] = savepath
+    category = str(body.get("category") or "").strip()[:40]
+    if category:
+        data["category"] = category
+    try:
+        r = qb._req("/torrents/add", data, "POST", timeout=30)
+        text = r.read().decode("utf-8", "replace").strip()[:120]
+    except urllib.error.HTTPError as e:
+        detail = ""
+        try:
+            detail = e.read().decode("utf-8", "replace")[:160]
+        except Exception:  # noqa: BLE001
+            pass
+        log_line("add отказ HTTP %s: %s" % (e.code, detail))
+        return {"ok": False, "error": "qBittorrent отказал (%s)" % e.code}
+    except Exception as e:  # noqa: BLE001
+        log_line("add не дошёл: %s" % str(e)[:120])
+        return {"ok": False, "error": "qBittorrent не ответил"}
+    ok = "fail" not in text.lower()
+    if ok:
+        log_line("добавлен торрент в %s" % (savepath or "папку по умолчанию"))
+    return {"ok": ok, "reply": text,
+            "savepath": savepath or "по умолчанию",
+            "error": None if ok else "qBittorrent не принял ссылку"}
+
+def torrent_list(qb):
+    items = qb.get("/torrents/info?sort=added_on&reverse=true", timeout=18) or []
+    out = []
+    for t in items[:40]:
+        out.append({
+            "hash": t.get("hash", ""),
+            "name": t.get("name", ""),
+            "progress": round(float(t.get("progress") or 0) * 100, 1),
+            "dlspeed": int(t.get("dlspeed") or 0),
+            "upspeed": int(t.get("upspeed") or 0),
+            "size": int(t.get("size") or 0),
+            "state": t.get("state", ""),
+            "eta": int(t.get("eta") or 0) if isinstance(t.get("eta"), (int, float)) else 0,
+            "ratio": round(float(t.get("ratio") or 0), 2),
+            "added_on": int(t.get("added_on") or 0),
+            "save_path": t.get("save_path", ""),
+        })
+    dl = sum(x["dlspeed"] for x in out)
+    up = sum(x["upspeed"] for x in out)
+    return {"torrents": out, "count": len(items),
+            "dl_speed": dl, "up_speed": up}
+
+
+def state_ru(state):
+    table = {
+        "downloading": "качается", "stalledDL": "ожидает", "uploading": "раздаётся",
+        "stalledUP": "раздаётся", "pausedDL": "пауза", "pausedUP": "пауза",
+        "queuedDL": "в очереди", "queuedUP": "в очереди", "checkingDL": "проверка",
+        "checkingUP": "проверка", "error": "ошибка", "missingFiles": "нет файлов",
+        "allocating": "выделение", "metaDL": "метаданные", "forcedDL": "качается",
+        "forcedUP": "раздаётся",
+    }
+    return table.get(state, state)
+
+
+def main():
+    method = os.environ.get("REQUEST_METHOD", "GET").upper()
+    qs = urllib.parse.parse_qs(os.environ.get("QUERY_STRING", ""))
+    action = (qs.get("action", [""])[0] or "list").lower()
+    print("Content-Type: application/json; charset=utf-8")
+    print("Cache-Control: no-store")
+    print("")
+
+    body = {}
+    if method == "POST":
+        length = int(os.environ.get("CONTENT_LENGTH", "0") or "0")
+        raw = sys.stdin.read(length) if length > 0 else "{}"
+        try:
+            body = json.loads(raw or "{}")
+        except Exception:  # noqa: BLE001
+            body = {}
+        action = str(body.get("action") or action).lower()
+
+    qb = QB()
+
+    # поиск торрентов не требует входа в qBittorrent: публичный JSON APIBay
+    if action == "search":
+        limit = _int(qs, "limit", 30, 1, 60)
+        cat = (qs.get("cat", ["all"])[0] or "all")
+        print(json.dumps(search_torrents(qs.get("q", [""])[0], cat, limit),
+                         ensure_ascii=False))
+        return
+
+    # вход: явный (из приложения) или сохранённый
+    if action == "login":
+        user = str(body.get("username") or "").strip()
+        pwd = str(body.get("password") or "")
+        if not user or not pwd or len(user) > 120 or len(pwd) > 200:
+            print(json.dumps({"ok": False, "error": "нужны логин и пароль"}, ensure_ascii=False))
+            return
+        try:
+            ok = qb.login(user, pwd)
+            if not ok:
+                log_line("login по запросу приложения: " + qb.failure_reason())
+        except Exception as e:  # noqa: BLE001
+            print(json.dumps({"ok": False, "error": "qBittorrent не ответил: %s" % str(e)[:120]},
+                             ensure_ascii=False))
+            return
+        if ok:
+            save_creds(user, pwd)
+        print(json.dumps({"ok": ok, "auth_required": not ok,
+                          "error": None if ok else "неверный логин или пароль"},
+                         ensure_ascii=False))
+        return
+
+    # остальные действия требуют входа
+    logged = False
+    try:
+        logged = qb.try_stored()
+    except Exception:  # noqa: BLE001
+        logged = False
+
+    if not logged:
+        print(json.dumps({
+            "ok": False,
+            "auth_required": True,
+            "banned": qb.banned,
+            "http_code": qb.http_code,
+            "detail": qb.http_text[:160],
+            "error": "qBittorrent: " + qb.failure_reason(),
+            "webui": BASE,
+        }, ensure_ascii=False))
+        return
+
+    try:
+        if method == "POST" and action in ("pause", "resume"):
+            hashes = str(body.get("hash") or "")
+            if not valid_hash(hashes):
+                print(json.dumps({"ok": False, "error": "плохой hash"}, ensure_ascii=False))
+                return
+            qb.post("/torrents/%s" % ("pause" if action == "pause" else "resume"),
+                    {"hashes": hashes})
+            print(json.dumps({"ok": True, "action": action}, ensure_ascii=False))
+            return
+
+        if method == "POST" and action in ("pause_all", "resume_all"):
+            # v3.1: пауза/старт всех торрентов одним действием (сценарии «1 тап»)
+            qb.post("/torrents/%s" % ("pause" if action == "pause_all" else "resume"),
+                    {"hashes": "all"})
+            print(json.dumps({"ok": True, "action": action}, ensure_ascii=False))
+            return
+
+        if method == "POST" and action == "cleanup":
+            # v3.2: убрать завершённые раздачи (файлы по умолчанию остаются)
+            delete_files = bool(body.get("deleteFiles"))
+            items = qb.get("/torrents/info?filter=completed", timeout=20) or []
+            hashes = [t.get("hash") for t in items if t.get("hash")]
+            if not hashes:
+                print(json.dumps({"ok": True, "removed": 0, "files": delete_files},
+                                 ensure_ascii=False))
+                return
+            qb.post("/torrents/delete",
+                    {"hashes": "|".join(hashes),
+                     "deleteFiles": "true" if delete_files else "false"})
+            log_line("очистка завершённых: %d торрентов, файлы %s"
+                     % (len(hashes), "удалены" if delete_files else "оставлены"))
+            print(json.dumps({"ok": True, "removed": len(hashes),
+                              "files": delete_files}, ensure_ascii=False))
+            return
+
+        if method == "POST" and action == "add":
+            print(json.dumps(add_torrent(qb, body), ensure_ascii=False))
+            return
+
+        if method == "POST" and action == "delete":
+            hashes = str(body.get("hash") or "")
+            if not valid_hash(hashes):
+                print(json.dumps({"ok": False, "error": "плохой hash"}, ensure_ascii=False))
+                return
+            delete_files = bool(body.get("deleteFiles"))
+            qb.post("/torrents/delete",
+                    {"hashes": hashes, "deleteFiles": "true" if delete_files else "false"})
+            print(json.dumps({"ok": True, "deleted": hashes, "files": delete_files},
+                             ensure_ascii=False))
+            return
+
+        data = torrent_list(qb)
+        data.update({"ok": True, "auth_required": False, "webui": BASE,
+                     "states_ru": {t["hash"]: state_ru(t["state"]) for t in data["torrents"]}})
+        print(json.dumps(data, ensure_ascii=False))
+    except urllib.error.HTTPError as e:
+        code = e.code
+        text = ""
+        try:
+            text = e.read().decode("utf-8", "replace")
+        except Exception:  # noqa: BLE001
+            pass
+        banned = "banned" in text.lower()
+        print(json.dumps({"ok": False,
+                          "auth_required": code in (401, 403),
+                          "banned": banned,
+                          "error": "HTTP %s %s" % (code, text[:120])}, ensure_ascii=False))
+    except Exception as e:  # noqa: BLE001
+        print(json.dumps({"ok": False, "error": str(e)[:200]}, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()
