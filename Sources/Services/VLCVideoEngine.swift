@@ -25,7 +25,7 @@ final class VLCVideoEngine: NSObject, ObservableObject, VLCMediaPlayerDelegate {
     /// Колбэк «файл доиграл до конца» — экран предлагает следующую серию.
     var onFinished: (() -> Void)?
 
-    let player = VLCMediaPlayer()
+    let player = VLCMediaPlayer(options: [])
     private var ticker: Timer?
     private var pendingStart: Double = 0
     private var loadedPath: String = ""

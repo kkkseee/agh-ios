@@ -659,7 +659,8 @@ final class MediaPlayer: ObservableObject {
     }
 
     private func routerURL(kind: String, item: MediaItem) -> URL? {
-        var link = "\(baseURL):8095/\(kind)/\(MediaPlayer.encodePath(item.path))"
+        let base = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        var link = "\(base):8095/\(kind)/\(MediaPlayer.encodePath(item.path))"
         let token = mediaToken.trimmingCharacters(in: .whitespacesAndNewlines)
         if !token.isEmpty {
             let t = token.addingPercentEncoding(withAllowedCharacters: MediaPlayer.querySet) ?? ""
