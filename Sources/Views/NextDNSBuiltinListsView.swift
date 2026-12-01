@@ -16,22 +16,36 @@ struct NextDNSBuiltinListsView: View {
 
     private let smartURL = "https://raw.githubusercontent.com/kkkseee/agh-ios/main/blocklist/extra_nextdns_native.txt"
 
+    private struct BuiltinRow: Identifiable {
+        let id: String
+        let title: String
+        let note: String
+        let entries: Int?
+        let updated: String?
+    }
+
     /// Строка каталога: наши подобранные id плюс всё, что уже включено в профиле.
-    private var rows: [(id: String, title: String, note: String, entries: Int?, updated: String?)] {
-        var out: [(id: String, title: String, note: String, entries: Int?, updated: String?)] = []
+    private var rows: [BuiltinRow] {
+        var out: [BuiltinRow] = []
         var seen = Set<String>()
         let enabled = nextdns.privacy?.blocklists ?? []
         for item in NextDNSCatalog.presets {
             guard !seen.contains(item.id) else { continue }
             seen.insert(item.id)
             let live = enabled.first { $0.id == item.id }
-            out.append((item.id, live?.title ?? prettyName(item.id), item.note,
-                        live?.entries, live?.updatedOn))
+            out.append(BuiltinRow(id: item.id,
+                                  title: live?.title ?? prettyName(item.id),
+                                  note: item.note,
+                                  entries: live?.entries,
+                                  updated: live?.updatedOn))
         }
         for live in enabled where !seen.contains(live.id) {
             seen.insert(live.id)
-            out.append((live.id, live.title, live.description ?? "Встроенный список NextDNS",
-                        live.entries, live.updatedOn))
+            out.append(BuiltinRow(id: live.id,
+                                  title: live.title,
+                                  note: live.description ?? "Встроенный список NextDNS",
+                                  entries: live.entries,
+                                  updated: live.updatedOn))
         }
         return out.sorted { lhs, rhs in
             let l = nextdns.enabledBlocklists.contains(lhs.id)
@@ -124,7 +138,7 @@ struct NextDNSBuiltinListsView: View {
         }
     }
 
-    private func blockRow(_ row: (id: String, title: String, note: String, entries: Int?, updated: String?)) -> some View {
+    private func blockRow(_ row: BuiltinRow) -> some View {
         let on = nextdns.enabledBlocklists.contains(row.id)
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
