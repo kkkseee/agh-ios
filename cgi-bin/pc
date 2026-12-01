@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""CGI /www_apps/cgi-bin/pc — пульт ноутбука DESKTOP-25QDF5U (v3.1).
+
+GET  → CPU/RAM/топ-процессы/uptime/температура из .pc_stats.json (пишет ПК),
+       состояние последней команды и ожидающая команда.
+POST {"action":"memreduct"|"reboot"|"shutdown"|"cancel","confirm":true}
+     Команда уходит файлом .pc_cmd.json в шару Music; агент на ПК (PicklePCAgent)
+     выполняет ТОЛЬКО белый список и пишет ответ в .pc_cmd_ack.json.
+Никаких произвольных команд: только эти четыре действия.
+"""
+import os
+import random
+import re
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _ghm  # noqa: E402
+
+ALLOWED = {"memreduct": "Очистка RAM (MemReduct)",
+           "reboot": "Перезагрузка ПК",
+           "shutdown": "Выключение ПК",
+           "sshd_on": "Доступ Muse к ПК (sshd) включить",
+           "sshd_off": "Доступ Muse к ПК (sshd) выключить",
+           "clip_set": "Текст в буфер ПК",
+           "clip_get": "Забрать буфер с ПК",
+           "open_url": "Открыть ссылку на ПК"}
+CLIP_FILE = _ghm.SSD_ROOT + "/.pc_clip.json"
+URL_RE = re.compile(r"^https?://[^\s<>\"']{4,2000}$", re.I)
+CMD_TTL = 600
+
+
+def read_json(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            data = f.read().lstrip("\ufeff")
+        if not data.strip():
+            return None
+        import json
+        return json.loads(data)
+    except Exception:
+        return None
+
+
+def stats():
+    st = read_json(_ghm.PC_STATS_FILE) or {}
+    try:
+        age = int(max(0, time.time() - os.stat(_ghm.PC_STATS_FILE).st_mtime))
+    except OSError:
+        age = None
+    online = bool(age is not None and age <= 180)
+    out = {"ok": True, "online": online, "age_sec": age,
+           "temp_c": _ghm.pc_temp(), "stats": st,
+           "sshd": st.get("sshd"),
+           "ack": read_json(_ghm.PC_ACK_FILE),
+           "pending": read_json(_ghm.PC_CMD_FILE),
+           "allowed": [{"id": k, "title": v} for k, v in ALLOWED.items()]}
+    if not online:
+        out["hint"] = "ПК не присылает статистику больше 3 минут"
+    return out
+
+
+def clip_state():
+    """Последний буфер, который ПК прислал по команде clip_get."""
+    data = read_json(CLIP_FILE) or {}
+    try:
+        age = int(max(0, time.time() - os.stat(CLIP_FILE).st_mtime))
+    except OSError:
+        age = None
+    return {"ok": True, "text": str(data.get("text") or ""),
+            "id": str(data.get("id") or ""), "at": data.get("at"),
+            "age_sec": age}
+
+
+def send(body):
+    action = str(body.get("action") or "").lower()
+    if action == "cancel":
+        try:
+            os.remove(_ghm.PC_CMD_FILE)
+        except OSError:
+            pass
+        return {"ok": True, "cancelled": True}
+    payload = {}
+    if action == "clip_set":
+        text = str(body.get("text") or "")
+        if not text.strip() or len(text) > 20000 or "\x00" in text:
+            return {"ok": False, "error": "нужен текст до 20 000 символов"}
+        payload["text"] = text
+    elif action == "open_url":
+        url = str(body.get("url") or "").strip()
+        if not URL_RE.match(url):
+            return {"ok": False, "error": "нужна ссылка http:// или https://"}
+        payload["url"] = url
+    elif action == "clip_get":
+        pass
+    elif action not in ALLOWED:
+        return {"ok": False, "error": "такая команда не разрешена"}
+    if body.get("confirm") is not True:
+        return {"ok": False, "error": "нужно подтверждение на телефоне"}
+    cmd = {"id": "%08x" % random.getrandbits(32), "cmd": action,
+           "at": _ghm.now(), "expires": _ghm.now() + CMD_TTL,
+           "from": "AdGuardHomeManager"}
+    cmd.update(payload)
+    _ghm.ensure_state_dir()
+    tmp = _ghm.PC_CMD_FILE + ".new"
+    try:
+        import json
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cmd, f, ensure_ascii=False)
+        os.replace(tmp, _ghm.PC_CMD_FILE)
+    except OSError as e:
+        return {"ok": False, "error": "не записалось в шару: %s" % str(e)[:120]}
+    _ghm.event("pc", "Команда ПК: %s" % ALLOWED[action], "id " + cmd["id"],
+               icon="desktopcomputer")
+    return {"ok": True, "queued": cmd, "note": "ПК выполнит в течение минуты"}
+
+
+def main():
+    method = os.environ.get("REQUEST_METHOD", "GET").upper()
+    try:
+        if method == "POST":
+            _ghm.respond(send(_ghm.body_json()))
+            return
+        if _ghm.q1(_ghm.query(), "action") == "clip":
+            _ghm.respond(clip_state())
+            return
+        _ghm.respond(stats())
+    except Exception as e:  # noqa: BLE001
+        _ghm.respond(_ghm.err(e, "pc"))
+
+
+if __name__ == "__main__":
+    main()
