@@ -460,3 +460,13 @@ struct MediaSearchResponse: Decodable {
     var tookMs: Int?
     var error: String?
 }
+
+// MARK: - Буфер обмена ПК (v3.3)
+
+struct PCClipState: Decodable {
+    var ok: Bool?
+    var text: String?
+    var id: String?
+    var at: String?
+    var ageSec: Int?
+}

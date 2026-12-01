@@ -38,6 +38,8 @@ struct MediaItem: Identifiable, Hashable, Codable {
     var folderPath: String { (path as NSString).deletingLastPathComponent }
     var isAudio: Bool { MediaKind.isAudio(ext) }
     var isVideo: Bool { MediaKind.isVideo(ext) }
+    var isNativeVideo: Bool { MediaKind.isNativeVideo(ext) }
+    var isForeignVideo: Bool { MediaKind.isForeignVideo(ext) }
     var isPlayable: Bool { MediaKind.isPlayable(ext) }
     var isLossless: Bool { ["flac", "alac", "wav", "aif", "aiff"].contains(ext.lowercased()) }
 
@@ -676,7 +678,7 @@ final class MediaPlayer: ObservableObject {
         ) { [weak self] note in
             Task { @MainActor in
                 guard let self, let item = self.current else { return }
-                if self.player.currentItem !== note.object { return }
+                if self.player.currentItem !== (note.object as? AVPlayerItem) { return }
                 if item.isVideo { self.clearPosition(for: item.path) }
                 if item.isAudio, self.duration > 600 { self.clearPosition(for: item.path) }
                 if self.sleepAtEnd {

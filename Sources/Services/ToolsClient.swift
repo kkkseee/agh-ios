@@ -41,6 +41,7 @@ final class ToolsClient: ObservableObject {
 
     // ПК
     @Published var pc: PCState?
+    @Published var pcClip: PCClipState?
     @Published var isLoadingPC = false
     @Published var pcWorking = false
 
@@ -469,6 +470,72 @@ final class ToolsClient: ObservableObject {
             await loadPC()
             return true
         } catch { fail("pc_cmd", error); Haptics.error(); return false }
+    }
+
+    // MARK: - Буфер и ссылки на ПК (v3.3)
+
+    /// Отправить текст в буфер Windows (ПК применит в течение минуты).
+    func pcClipboardSet(_ text: String) async -> String? {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return "Пустой текст" }
+        guard value.count <= 20000 else { return "Слишком длинный текст (до 20 000 символов)" }
+        do {
+            let res = try await post(PCState.self, "/cgi-bin/pc",
+                                     ["action": "clip_set", "text": text, "confirm": true])
+            if res.ok == false { return res.error ?? "не ушло" }
+            message = "Текст ушёл на ПК"
+            Haptics.success()
+            return nil
+        } catch {
+            return NetworkErrorFilter.message(for: error) ?? "нет связи"
+        }
+    }
+
+    /// Открыть ссылку в браузере на ПК (только http/https).
+    func pcOpenURL(_ url: String) async -> String? {
+        let value = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard value.lowercased().hasPrefix("http://") || value.lowercased().hasPrefix("https://") else {
+            return "Это не http/https-ссылка"
+        }
+        do {
+            let res = try await post(PCState.self, "/cgi-bin/pc",
+                                     ["action": "open_url", "url": value, "confirm": true])
+            if res.ok == false { return res.error ?? "не открылось" }
+            message = "Ссылка открыта на ПК"
+            Haptics.success()
+            return nil
+        } catch {
+            return NetworkErrorFilter.message(for: error) ?? "нет связи"
+        }
+    }
+
+    /// Забрать текст из буфера Windows: команда уходит агенту, ответ ждём до минуты.
+    func pcClipboardFetch(previousId: String? = nil,
+                          progress: ((Int) -> Void)? = nil) async -> String? {
+        do {
+            _ = try await post(PCState.self, "/cgi-bin/pc",
+                               ["action": "clip_get", "confirm": true])
+        } catch {
+            return nil
+        }
+        for tick in 0..<40 {
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            progress?(tick)
+            if let state = try? await get(PCClipState.self, "/cgi-bin/pc?action=clip", timeout: 12),
+               let text = state.text, !text.isEmpty {
+                if previousId == nil || state.id != previousId {
+                    pcClip = state
+                    return text
+                }
+            }
+        }
+        return nil
+    }
+
+    func loadPCClipboard() async {
+        if let state = try? await get(PCClipState.self, "/cgi-bin/pc?action=clip", timeout: 12) {
+            pcClip = state
+        }
     }
 
     // MARK: - Радар соединений

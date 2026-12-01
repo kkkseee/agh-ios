@@ -121,8 +121,8 @@ final class MediaLibrary: ObservableObject {
     private let queue = DispatchQueue(label: "media.offline", qos: .utility)
 
     private init() {
-        favorites = Self.decode(defaults.data(forKey: favKey))
-        recent = Self.decode(defaults.data(forKey: recentKey))
+        favorites = Self.decode(defaults.data(forKey: favKey)) ?? []
+        recent = Self.decode(defaults.data(forKey: recentKey)) ?? []
         offlinePaths = Set(defaults.stringArray(forKey: offlineKey) ?? [])
         pruneOffline()
     }
@@ -335,7 +335,7 @@ final class MediaLibrary: ObservableObject {
 }
 
 /// Скачивает файл с роутера в офлайн-кэш, отдавая прогресс 0…1.
-final class OfflineDownloader: NSObject, @unchecked Sendable {
+final class OfflineDownloader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private var handle: FileHandle?
     private var destination: URL?
     private var expected: Int64 = 0

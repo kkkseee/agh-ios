@@ -12,6 +12,12 @@ struct PCControlView: View {
 
     private var accent: Color { theme.accent ?? Color(red: 0.42, green: 0.52, blue: 0.86) }
 
+    // v3.3: буфер iPhone ↔ ПК
+    @State private var clipText = ""
+    @State private var clipFetched = ""
+    @State private var clipBusy = false
+    @State private var clipNote: String?
+
     private var stats: PCStats? { tools.pc?.stats }
 
     var body: some View {
@@ -20,6 +26,7 @@ struct PCControlView: View {
                 VStack(spacing: 12) {
                     statusCard
                     metricsGrid
+                    clipboardCard
                     processesCard
                     sshdCard
                     commandsCard
@@ -39,7 +46,12 @@ struct PCControlView: View {
                     } label: { Image(systemName: "arrow.clockwise") }
                 }
             }
-            .task { await tools.loadPC() }
+            .task {
+                if clipText.isEmpty { clipText = UIPasteboard.general.string ?? "" }
+                async let pcLoad: Void = tools.loadPC()
+                async let clipLoad: Void = tools.loadPCClipboard()
+                _ = await (pcLoad, clipLoad)
+            }
             .refreshable { await tools.loadPC() }
             .alert(item: Binding(
                 get: { confirmAction.map { IdentifiedString(value: $0) } },
@@ -224,6 +236,144 @@ struct PCControlView: View {
         }
         .padding(12)
         .glassCard(corner: 18, tint: .indigo, padding: 0)
+    }
+
+    // MARK: - Буфер iPhone ↔ ПК
+
+    private var clipboardCard: some View {
+        let looksLikeURL = clipText.lowercased().hasPrefix("http://")
+            || clipText.lowercased().hasPrefix("https://")
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "doc.on.clipboard")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(accent)
+                Text("Буфер и ссылки на ПК")
+                    .font(.system(size: 11, weight: .bold))
+                Spacer()
+                Button {
+                    Haptics.tap()
+                    clipText = UIPasteboard.general.string ?? ""
+                    clipNote = clipText.isEmpty ? "Буфер iPhone пуст" : "Взято из буфера iPhone"
+                } label: {
+                    Label("Из буфера", systemImage: "arrow.down.doc")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .foregroundStyle(.secondary)
+                        .glassPill(tint: accent)
+                }
+                .buttonStyle(.plain)
+            }
+            ZStack(alignment: .topLeading) {
+                TextEditor(text: $clipText)
+                    .font(.system(size: 11.5, design: .monospaced))
+                    .scrollContentBackground(.hidden)
+                    .frame(minHeight: 62, maxHeight: 110)
+                    .padding(4)
+                if clipText.isEmpty {
+                    Text("Текст или ссылка для ПК…")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                        .padding(.top, 10)
+                        .padding(.leading, 9)
+                        .allowsHitTesting(false)
+                }
+            }
+            .background(Color.primary.opacity(0.05),
+                        in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+
+            HStack(spacing: 6) {
+                clipButton(title: "В буфер ПК", icon: "doc.on.clipboard.fill", tint: .blue) {
+                    await sendClip()
+                }
+                clipButton(title: "В Brave", icon: "safari.fill", tint: .green,
+                           enabled: looksLikeURL) {
+                    await openOnPC()
+                }
+                clipButton(title: "С ПК", icon: "arrow.down.to.line", tint: .orange) {
+                    await fetchClip()
+                }
+                if clipBusy { ProgressView().scaleEffect(0.6) }
+                Spacer(minLength: 0)
+            }
+
+            if !clipFetched.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Буфер с ПК")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.secondary)
+                    Text(clipFetched)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .lineLimit(4)
+                        .textSelection(.enabled)
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.10),
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+            if let clipNote {
+                Text(clipNote)
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text("ПК забирает команды раз в минуту — буфер применится и ответ придёт в течение этого времени.")
+                .font(.system(size: 9))
+                .foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(12)
+        .glassCard(corner: 18, tint: accent, padding: 0)
+    }
+
+    private func clipButton(title: String, icon: String, tint: Color,
+                            enabled: Bool = true,
+                            action: @escaping () async -> Void) -> some View {
+        Button {
+            Haptics.tap()
+            Task { await action() }
+        } label: {
+            Label(title, systemImage: icon)
+                .font(.system(size: 10, weight: .semibold))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .foregroundStyle(enabled ? tint : Color.secondary.opacity(0.6))
+                .glassPill(tint: tint, active: false)
+        }
+        .buttonStyle(.plain)
+        .disabled(!enabled || clipBusy)
+    }
+
+    private func sendClip() async {
+        clipBusy = true
+        let error = await tools.pcClipboardSet(clipText)
+        clipBusy = false
+        clipNote = error ?? "Отправлено: на ПК нажмите Ctrl+V"
+    }
+
+    private func openOnPC() async {
+        clipBusy = true
+        let error = await tools.pcOpenURL(clipText)
+        clipBusy = false
+        clipNote = error ?? "Ссылка откроется в браузере ПК"
+    }
+
+    private func fetchClip() async {
+        clipBusy = true
+        clipNote = "Жду ответ ПК (до минуты)…"
+        let text = await tools.pcClipboardFetch(previousId: tools.pcClip?.id)
+        clipBusy = false
+        if let text, !text.isEmpty {
+            clipFetched = text
+            UIPasteboard.general.string = text
+            Haptics.success()
+            clipNote = "Буфер ПК скопирован в iPhone"
+        } else {
+            Haptics.error()
+            clipNote = "ПК не ответил — проверьте, что он включён"
+        }
     }
 
     private var commandsCard: some View {
