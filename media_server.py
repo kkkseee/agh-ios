@@ -25,7 +25,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 ROOT = "/tmp/mountd/disk1_part1"
-PORT = int(os.environ.get("MEDIA_PORT", "8090"))
+PORT = int(os.environ.get("MEDIA_PORT", "8095"))
 VERSION = "3.3"
 TOKEN_FILE = "/root/ghm/media_token"
 CHUNK = 256 * 1024
