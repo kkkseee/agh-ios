@@ -1,0 +1,439 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""CGI /www_apps/cgi-bin/files — файловый менеджер SSD Flint 4 (v3.3).
+
+GET  ?path=Music                → список папки (размер, дата, свободное место)
+GET  ?action=download&path=...  → скачать файл целиком
+GET  ?action=stream&path=...    → поток для плеера: Range/206, Accept-Ranges, чанки 256 КБ
+POST {"action":"delete","path":"Music/x.mp3","recursive":false}
+POST {"action":"rename","path":"Music/x.mp3","name":"y.mp3"}
+POST {"action":"mkdir","path":"Music","name":"Новая папка"}
+POST {"action":"upload","path":"Music","name":"a.flac","b64":"..."}   (до 12 МБ)
+Все пути — строго внутри /tmp/mountd/disk1_part1 (никаких .. и симлинков наружу).
+
+Необязательный токен для потоков: если существует файл /root/ghm/media_token
+(права 600, создаётся только вручную), то action=stream требует этот токен
+в query (?t=...) или в заголовке X-Media-Token. По умолчанию файла нет —
+поведение как у остальных CGI (доступ только из локальной сети).
+"""
+import base64
+import hmac
+import os
+import shutil
+import sys
+import time
+import urllib.parse
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _ghm  # noqa: E402
+
+MAX_UPLOAD = 12 * 1024 * 1024
+MAX_B64 = 32 * 1024          # uhttpd принимает тело не больше 64 КБ
+HIDDEN_ROOTS = {"/tmp/mountd/disk1_part1/lost+found"}
+MEDIA_TOKEN_FILE = "/root/ghm/media_token"
+STREAM_CHUNK = 256 * 1024
+
+# Content-Type по расширению: музыка — оригинальное качество без транскодинга.
+MEDIA_TYPES = {
+    ".flac": "audio/flac",
+    ".alac": "audio/x-alac",
+    ".m4a": "audio/mp4",
+    ".aac": "audio/aac",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".aif": "audio/aiff",
+    ".aiff": "audio/aiff",
+    ".ogg": "audio/ogg",
+    ".opus": "audio/opus",
+    ".mp4": "video/mp4",
+    ".m4v": "video/x-m4v",
+    ".mov": "video/quicktime",
+    ".mkv": "video/x-matroska",
+    ".avi": "video/x-msvideo",
+    ".ts": "video/mp2t",
+    ".wmv": "video/x-ms-wmv",
+    ".webm": "video/webm",
+}
+
+
+def rel_of(full):
+    return os.path.relpath(full, _ghm.SSD_ROOT)
+
+
+def listing(rel):
+    path = _ghm.safe_path(rel or ".", must_exist=True)
+    if not path:
+        return {"ok": False, "error": "путь вне разрешённой папки"}
+    if not os.path.isdir(path):
+        return {"ok": False, "error": "это не папка"}
+    entries = []
+    try:
+        names = os.listdir(path)
+    except OSError as e:
+        return {"ok": False, "error": str(e)[:160]}
+    for name in sorted(names, key=lambda n: n.lower()):
+        if name.startswith("."):
+            continue
+        full = os.path.join(path, name)
+        if full in HIDDEN_ROOTS:
+            continue
+        try:
+            st = os.stat(full)
+        except OSError:
+            continue
+        is_dir = os.path.isdir(full)
+        entries.append({
+            "name": name,
+            "path": rel_of(full),
+            "dir": is_dir,
+            "size": 0 if is_dir else st.st_size,
+            "size_text": "папка" if is_dir else _ghm.human_size(st.st_size),
+            "mtime": int(st.st_mtime),
+            "ext": "" if is_dir else os.path.splitext(name)[1].lower().lstrip("."),
+        })
+    entries.sort(key=lambda e: (not e["dir"], e["name"].lower()))
+    parent = ""
+    if path != _ghm.SSD_ROOT:
+        parent = rel_of(os.path.dirname(path))
+        if parent == ".":
+            parent = ""
+    return {"ok": True, "path": rel_of(path), "parent": parent,
+            "entries": entries, "space": _ghm.disk_space()}
+
+
+def media_type(name):
+    ext = os.path.splitext(name)[1].lower()
+    return MEDIA_TYPES.get(ext, "application/octet-stream")
+
+
+def download(rel):
+    path = _ghm.safe_path(rel, must_exist=True)
+    if not path or not os.path.isfile(path):
+        _ghm.respond({"ok": False, "error": "файла нет"})
+        return
+    name = os.path.basename(path)
+    size = os.path.getsize(path)
+    ctype = "application/octet-stream"
+    ext = os.path.splitext(name)[1].lower()
+    if ext in (".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus"):
+        ctype = "audio/mpeg" if ext == ".mp3" else "application/octet-stream"
+    elif ext in (".jpg", ".jpeg"):
+        ctype = "image/jpeg"
+    elif ext == ".png":
+        ctype = "image/png"
+    elif ext in (".mp4", ".mkv"):
+        ctype = "video/mp4"
+    elif ext in (".txt", ".json", ".log", ".yaml", ".conf"):
+        ctype = "text/plain; charset=utf-8"
+    print("Content-Type: " + ctype)
+    print("Content-Length: %d" % size)
+    print("Cache-Control: no-store")
+    print('Content-Disposition: attachment; filename="%s"' % urllib.parse.quote(name))
+    print("")
+    sys.stdout.flush()
+    try:
+        with open(path, "rb") as f:
+            while True:
+                chunk = f.read(65536)
+                if not chunk:
+                    break
+                sys.stdout.buffer.write(chunk)
+        sys.stdout.buffer.flush()
+    except (OSError, BrokenPipeError):
+        pass
+
+
+# ------------------------------------------------------------------ поток ---
+def token_ok(qs):
+    """Токен нужен только если админ создал /root/ghm/media_token."""
+    try:
+        if not os.path.isfile(MEDIA_TOKEN_FILE):
+            return True
+        with open(MEDIA_TOKEN_FILE, "r", encoding="utf-8") as f:
+            expected = f.read().strip()
+    except OSError:
+        return True
+    if not expected:
+        return True
+    given = _ghm.q1(qs, "t") or os.environ.get("HTTP_X_MEDIA_TOKEN", "")
+    if not given:
+        return False
+    return hmac.compare_digest(str(given), expected)
+
+
+def parse_range(header, size):
+    """'bytes=0-1023' → (start, end) или None для битого диапазона.
+
+    Возвращает ("full", 0, size-1) если заголовка нет.
+    """
+    if not header:
+        return ("full", 0, size - 1)
+    text = str(header).strip()
+    if not text.lower().startswith("bytes="):
+        return None
+    spec = text[6:].split(",")[0].strip()      # многодиапазонный: отдаём первый
+    if "-" not in spec:
+        return None
+    left, _, right = spec.partition("-")
+    left, right = left.strip(), right.strip()
+    if not left:
+        if not right.isdigit():
+            return None
+        length = int(right)
+        if length <= 0:
+            return None
+        start = max(0, size - length)
+        return ("range", start, size - 1)
+    if not left.isdigit():
+        return None
+    start = int(left)
+    if right.isdigit():
+        end = int(right)
+    else:
+        end = size - 1
+    if start >= size or end < start:
+        return None
+    end = min(end, size - 1)
+    return ("range", start, end)
+
+
+def stream(rel, qs):
+    if not token_ok(qs):
+        print("Status: 401 Unauthorized")
+        print("Content-Type: text/plain; charset=utf-8")
+        print("")
+        print("token required")
+        return
+    path = _ghm.safe_path(rel, must_exist=True)
+    if not path or not os.path.isfile(path):
+        print("Status: 404 Not Found")
+        print("Content-Type: text/plain; charset=utf-8")
+        print("")
+        print("not found")
+        return
+    name = os.path.basename(path)
+    size = os.path.getsize(path)
+    ctype = media_type(name)
+    parsed = parse_range(os.environ.get("HTTP_RANGE", ""), size)
+    if parsed is None:
+        print("Status: 416 Range Not Satisfiable")
+        print("Content-Type: text/plain; charset=utf-8")
+        print("Accept-Ranges: bytes")
+        print("Content-Range: bytes */%d" % size)
+        print("")
+        return
+    mode, start, end = parsed
+    length = end - start + 1
+    if mode == "range":
+        print("Status: 206 Partial Content")
+    print("Content-Type: " + ctype)
+    print("Content-Length: %d" % length)
+    print("Accept-Ranges: bytes")
+    if mode == "range":
+        print("Content-Range: bytes %d-%d/%d" % (start, end, size))
+    print("Cache-Control: no-store")
+    print("Content-Disposition: inline; filename*=UTF-8''%s" % urllib.parse.quote(name))
+    print("")
+    sys.stdout.flush()
+    if os.environ.get("REQUEST_METHOD", "GET").upper() == "HEAD":
+        return
+    # /dev/stdout в неблокирующем режиме у uhttpd: пишем по 256 КБ и ловим обрыв
+    # (AVPlayer закрывает соединение при перемотке — это норма, не ошибка).
+    try:
+        out = sys.stdout.buffer
+        with open(path, "rb") as f:
+            f.seek(start)
+            remain = length
+            while remain > 0:
+                chunk = f.read(min(STREAM_CHUNK, remain))
+                if not chunk:
+                    break
+                out.write(chunk)
+                out.flush()
+                remain -= len(chunk)
+    except (BrokenPipeError, ConnectionResetError):
+        try:
+            sys.stdout.close()
+        except Exception:  # noqa: BLE001
+            pass
+    except OSError:
+        pass
+
+
+def do_delete(body):
+    path = _ghm.safe_path(str(body.get("path") or ""), must_exist=True)
+    if not path or path == _ghm.SSD_ROOT:
+        return {"ok": False, "error": "нельзя удалить этот путь"}
+    recursive = bool(body.get("recursive"))
+    try:
+        if os.path.isdir(path):
+            if recursive:
+                shutil.rmtree(path)
+            else:
+                os.rmdir(path)
+        else:
+            os.remove(path)
+    except OSError as e:
+        return {"ok": False, "error": str(e)[:160]}
+    _ghm.event("files", "Удалено", rel_of(path), icon="trash")
+    return {"ok": True, "deleted": rel_of(path)}
+
+
+def do_rename(body):
+    path = _ghm.safe_path(str(body.get("path") or ""), must_exist=True)
+    name = _ghm.valid_name(body.get("name") or "", 120).strip()
+    if not path or path == _ghm.SSD_ROOT:
+        return {"ok": False, "error": "нельзя переименовать этот путь"}
+    if not name or "/" in name or name in (".", ".."):
+        return {"ok": False, "error": "плохое имя"}
+    target = os.path.join(os.path.dirname(path), name)
+    if not _ghm.safe_path(target):
+        return {"ok": False, "error": "плохое имя"}
+    if os.path.exists(target):
+        return {"ok": False, "error": "такое имя уже есть"}
+    try:
+        os.rename(path, target)
+    except OSError as e:
+        return {"ok": False, "error": str(e)[:160]}
+    _ghm.event("files", "Переименовано", "%s → %s" % (rel_of(path), name), icon="pencil")
+    return {"ok": True, "path": rel_of(target), "name": name}
+
+
+def do_mkdir(body):
+    parent = _ghm.safe_path(str(body.get("path") or ""), must_exist=True)
+    name = _ghm.valid_name(body.get("name") or "", 120).strip()
+    if not parent or not os.path.isdir(parent):
+        return {"ok": False, "error": "нет такой папки"}
+    if not name or "/" in name or name in (".", ".."):
+        return {"ok": False, "error": "плохое имя"}
+    target = os.path.join(parent, name)
+    try:
+        os.makedirs(target, exist_ok=False)
+    except OSError as e:
+        return {"ok": False, "error": str(e)[:160]}
+    _ghm.event("files", "Создана папка", rel_of(target), icon="folder.badge.plus")
+    return {"ok": True, "path": rel_of(target)}
+
+
+def do_upload(body):
+    parent = _ghm.safe_path(str(body.get("path") or ""), must_exist=True)
+    name = _ghm.valid_name(body.get("name") or "", 120).strip()
+    b64 = body.get("b64") or ""
+    if not parent or not os.path.isdir(parent):
+        return {"ok": False, "error": "нет такой папки"}
+    if not name or "/" in name or name in (".", ".."):
+        return {"ok": False, "error": "плохое имя"}
+    if not isinstance(b64, str) or not b64:
+        return {"ok": False, "error": "нет данных файла"}
+    if len(b64) > MAX_B64 * 4 // 3 + 8:
+        return {"ok": False, "error": "больше 32 КБ — загружайте кусками"}
+    try:
+        raw = base64.b64decode(b64, validate=False)
+    except Exception:
+        return {"ok": False, "error": "битые данные"}
+    target = os.path.join(parent, name)
+    if not _ghm.safe_path(target):
+        return {"ok": False, "error": "плохое имя"}
+    if os.path.isdir(target):
+        return {"ok": False, "error": "там уже папка"}
+    try:
+        tmp = target + ".part"
+        with open(tmp, "wb") as f:
+            f.write(raw)
+        os.replace(tmp, target)
+    except OSError as e:
+        return {"ok": False, "error": str(e)[:160]}
+    _ghm.event("files", "Загружен файл", "%s · %s" % (rel_of(target),
+                                                      _ghm.human_size(len(raw))),
+               icon="arrow.up.doc")
+    return {"ok": True, "path": rel_of(target), "size": len(raw),
+            "size_text": _ghm.human_size(len(raw))}
+
+
+def upload_put(qs):
+    """Кусочная загрузка сырым телом: ?action=put&path=Music&name=a.flac&offset=0&final=1"""
+    parent = _ghm.safe_path(_ghm.q1(qs, "path"), must_exist=True)
+    name = _ghm.valid_name(_ghm.q1(qs, "name"), 120).strip()
+    offset = _ghm.valid_int(_ghm.q1(qs, "offset", "0"), 0, MAX_UPLOAD, None)
+    final = _ghm.q1(qs, "final", "0") in ("1", "true")
+    if not parent or not os.path.isdir(parent):
+        return {"ok": False, "error": "нет такой папки"}
+    if not name or "/" in name or name in (".", ".."):
+        return {"ok": False, "error": "плохое имя"}
+    if offset is None:
+        return {"ok": False, "error": "плохое смещение"}
+    target = os.path.join(parent, name)
+    if not _ghm.safe_path(target):
+        return {"ok": False, "error": "плохое имя"}
+    part = os.path.join(parent, "." + name + ".part")
+    try:
+        length = int(os.environ.get("CONTENT_LENGTH", "0") or "0")
+    except ValueError:
+        length = 0
+    if length > 200000:
+        return {"ok": False, "error": "кусок больше 200 КБ"}
+    try:
+        size = os.path.getsize(part) if os.path.exists(part) else 0
+    except OSError:
+        size = 0
+    if offset == 0 and size:
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+        size = 0
+    if offset != size:
+        return {"ok": False, "error": "смещение не совпадает", "expected": size}
+    try:
+        with open(part, "ab") as f:
+            remain = length
+            while remain > 0:
+                chunk = sys.stdin.buffer.read(min(65536, remain))
+                if not chunk:
+                    break
+                f.write(chunk)
+                remain -= len(chunk)
+        new_size = os.path.getsize(part)
+        if final:
+            os.replace(part, target)
+            _ghm.event("files", "Загружен файл", "%s · %s" % (
+                rel_of(target), _ghm.human_size(new_size)), icon="arrow.up.doc")
+    except OSError as e:
+        return {"ok": False, "error": str(e)[:160]}
+    return {"ok": True, "received": new_size - offset, "offset": new_size,
+            "done": bool(final), "path": rel_of(target)}
+
+
+def main():
+    method = os.environ.get("REQUEST_METHOD", "GET").upper()
+    qs = _ghm.query()
+    try:
+        if method in ("GET", "HEAD") and _ghm.q1(qs, "action") == "stream":
+            stream(_ghm.q1(qs, "path"), qs)
+            return
+        if method == "HEAD":
+            print("Status: 405 Method Not Allowed")
+            print("Content-Type: text/plain; charset=utf-8")
+            print("")
+            return
+        if method == "POST":
+            if _ghm.q1(qs, "action") == "put":
+                _ghm.respond(upload_put(qs))
+                return
+            body = _ghm.body_json()
+            action = str(body.get("action") or "").lower()
+            handler = {"delete": do_delete, "rename": do_rename,
+                       "mkdir": do_mkdir, "upload": do_upload}.get(action)
+            out = handler(body) if handler else {"ok": False, "error": "unknown action"}
+            _ghm.respond(out)
+            return
+        if _ghm.q1(qs, "action") == "download":
+            download(_ghm.q1(qs, "path"))
+            return
+        _ghm.respond(listing(_ghm.q1(qs, "path") or "."))
+    except Exception as e:  # noqa: BLE001
+        _ghm.respond(_ghm.err(e, "files"))
+
+
+if __name__ == "__main__":
+    main()
