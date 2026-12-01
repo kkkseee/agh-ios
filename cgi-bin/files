@@ -30,6 +30,11 @@ import _ghm  # noqa: E402
 MAX_UPLOAD = 12 * 1024 * 1024
 MAX_B64 = 32 * 1024          # uhttpd принимает тело не больше 64 КБ
 HIDDEN_ROOTS = {"/tmp/mountd/disk1_part1/lost+found"}
+SEARCH_SKIP = {"lost+found", "backups", "TorrServerCache", ".agh_logs",
+               "debian-slskd", "agh-data", "swapfile"}
+SEARCH_MAX_DEPTH = 7
+SEARCH_MAX_SCAN = 60000
+SEARCH_SECONDS = 8.0
 MEDIA_TOKEN_FILE = "/root/ghm/media_token"
 STREAM_CHUNK = 256 * 1024
 
@@ -104,6 +109,76 @@ def listing(rel):
 def media_type(name):
     ext = os.path.splitext(name)[1].lower()
     return MEDIA_TYPES.get(ext, "application/octet-stream")
+
+
+# ----------------------------------------------------------------- поиск ---
+def search(qs):
+    """Поиск по всей медиатеке SSD: треки, фильмы и папки в один запрос."""
+    query = (_ghm.q1(qs, "q") or "").strip()
+    if len(query) < 2:
+        return {"ok": False, "error": "нужно хотя бы 2 символа"}
+    needle = query.lower()[:80]
+    limit = _ghm.valid_int(_ghm.q1(qs, "limit", "100"), 1, 200, 100)
+    kind = (_ghm.q1(qs, "kind", "all") or "all").lower()
+    started = time.time()
+    results = []
+    scanned = 0
+    truncated = False
+
+    def allowed(ext):
+        if kind == "audio":
+            return "." + ext in MEDIA_TYPES and MEDIA_TYPES["." + ext].startswith("audio/")
+        if kind == "video":
+            return "." + ext in MEDIA_TYPES and MEDIA_TYPES["." + ext].startswith("video/")
+        if kind == "folder":
+            return False
+        return True
+
+    for dirpath, dirnames, filenames in os.walk(_ghm.SSD_ROOT, followlinks=False):
+        depth = dirpath[len(_ghm.SSD_ROOT):].count("/")
+        dirnames[:] = [d for d in dirnames
+                       if not d.startswith(".") and d not in SEARCH_SKIP]
+        if depth >= SEARCH_MAX_DEPTH:
+            dirnames[:] = []
+        if kind in ("all", "folder"):
+            for name in dirnames:
+                if needle in name.lower():
+                    full = os.path.join(dirpath, name)
+                    rel = rel_of(full)
+                    results.append({"name": name, "path": rel, "dir": True,
+                                    "size": 0, "size_text": "папка",
+                                    "mtime": int(os.path.getmtime(full)), "ext": ""})
+        if kind != "folder":
+            for name in filenames:
+                scanned += 1
+                if scanned > SEARCH_MAX_SCAN:
+                    truncated = True
+                    break
+                ext = os.path.splitext(name)[1].lower().lstrip(".")
+                if not allowed(ext):
+                    continue
+                if needle not in name.lower():
+                    continue
+                full = os.path.join(dirpath, name)
+                try:
+                    st = os.stat(full)
+                except OSError:
+                    continue
+                results.append({"name": name, "path": rel_of(full), "dir": False,
+                                "size": st.st_size,
+                                "size_text": _ghm.human_size(st.st_size),
+                                "mtime": int(st.st_mtime), "ext": ext})
+        if len(results) >= limit:
+            truncated = True
+            break
+        if time.time() - started > SEARCH_SECONDS:
+            truncated = True
+            break
+
+    results.sort(key=lambda e: (e["dir"], -e["mtime"]))
+    return {"ok": True, "q": query, "kind": kind, "entries": results[:limit],
+            "shown": len(results[:limit]), "truncated": truncated,
+            "scanned": scanned, "took_ms": int((time.time() - started) * 1000)}
 
 
 def download(rel):
@@ -214,7 +289,15 @@ def stream(rel, qs):
     name = os.path.basename(path)
     size = os.path.getsize(path)
     ctype = media_type(name)
-    parsed = parse_range(os.environ.get("HTTP_RANGE", ""), size)
+    header = os.environ.get("HTTP_RANGE", "")
+    # uhttpd этой прошивки не передаёт Range в CGI, поэтому диапазон можно
+    # задать явно: ?start=0&end=1023 (тот же 206, что и по заголовку).
+    explicit_start = _ghm.valid_int(_ghm.q1(qs, "start"), 0, max(0, size - 1), None)
+    if not header and explicit_start is not None:
+        explicit_end = _ghm.valid_int(_ghm.q1(qs, "end"), explicit_start,
+                                       max(0, size - 1), size - 1)
+        header = "bytes=%d-%d" % (explicit_start, explicit_end)
+    parsed = parse_range(header, size)
     if parsed is None:
         print("Status: 416 Range Not Satisfiable")
         print("Content-Type: text/plain; charset=utf-8")
@@ -426,6 +509,9 @@ def main():
                        "mkdir": do_mkdir, "upload": do_upload}.get(action)
             out = handler(body) if handler else {"ok": False, "error": "unknown action"}
             _ghm.respond(out)
+            return
+        if _ghm.q1(qs, "action") == "search":
+            _ghm.respond(search(qs))
             return
         if _ghm.q1(qs, "action") == "download":
             download(_ghm.q1(qs, "path"))
