@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""Собирает «умный доп-список» для AdGuard Home и компактный доп-список для NextDNS:
+только то, чего нет в списке My🩷 (wewwwr/AdblockMuse)."""
+from __future__ import annotations
+
+import ast
+import io
+import json
+import re
+import sys
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+MY_URL = "https://raw.githubusercontent.com/wewwwr/AdblockMuse/main/my_custom_blocklist_agh.txt"
+MUSE_SCRIPT_URL = "https://raw.githubusercontent.com/wewwwr/AdblockMuse/main/update_list.py"
+
+SOURCES = [
+    # id, title, url, format
+    ("hagezi-native-apple", "HaGeZi Native: Apple",
+     "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/native.apple.txt", "adguard"),
+    ("hagezi-native-lgwebos", "HaGeZi Native: LG webOS",
+     "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/native.lgwebos.txt", "adguard"),
+    ("hagezi-native-winoffice", "HaGeZi Native: Windows/Office",
+     "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/native.winoffice.txt", "adguard"),
+    ("hagezi-native-xiaomi", "HaGeZi Native: Xiaomi",
+     "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/native.xiaomi.txt", "adguard"),
+    ("adguard-dns", "AdGuard DNS filter",
+     "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt", "adguard"),
+    ("adguard-russian", "AdGuard Russian (RU AdList)",
+     "https://raw.githubusercontent.com/AdguardTeam/FiltersRegistry/master/filters/filter_1_Russian/filter.txt", "adguard"),
+    ("phishing-army", "Phishing Army",
+     "https://phishing.army/download/phishing_army_blocklist_extended.txt", "domains"),
+    ("hagezi-tif", "HaGeZi Threat Intelligence Feeds",
+     "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.txt", "adguard"),
+]
+
+NATIVE_IDS = {"hagezi-native-apple", "hagezi-native-lgwebos",
+              "hagezi-native-winoffice", "hagezi-native-xiaomi"}
+
+UA = "AdGuardHomeManager-ExtraListBuilder/1.0 (+https://github.com/kkkseee/agh-ios)"
+ROOT = Path(__file__).resolve().parent
+AGH_OUT = ROOT / "extra_missing_agh.txt"
+AGH_LIGHT_OUT = ROOT / "extra_missing_light.txt"
+NEXTDNS_OUT = ROOT / "extra_nextdns_native.txt"
+STATS_OUT = ROOT / "stats.json"
+
+ADGUARD_RULE = re.compile(r"^\|\|([a-z0-9._-]+)\^")
+HOSTS_LINE = re.compile(r"^(?:0\.0\.0\.0|127\.0\.0\.1|::1?|::)\s+([a-z0-9._-]+)$", re.I)
+BARE_DOMAIN = re.compile(r"^[a-z0-9]([a-z0-9._-]*[a-z0-9])?$", re.I)
+
+
+def fetch(url: str) -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        return resp.read()
+
+
+def clean_domain(raw: str) -> str | None:
+    d = raw.strip().lower().strip(".")
+    if not d or "." not in d:
+        return None
+    if len(d) > 255 or " " in d or "/" in d:
+        return None
+    if not all(c.isalnum() or c in ".-_" for c in d):
+        return None
+    if any(not label for label in d.split(".")):
+        return None
+    return d
+
+
+def parse_adguard(text: str) -> set[str]:
+    out: set[str] = set()
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line[0] in "!#":
+            continue
+        m = ADGUARD_RULE.match(line)
+        if m:
+            d = clean_domain(m.group(1))
+            if d:
+                out.add(d)
+    return out
+
+
+def parse_domains(text: str) -> set[str]:
+    out: set[str] = set()
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line[0] in "#!;":
+            continue
+        m = HOSTS_LINE.match(line)
+        candidate = m.group(1) if m else line
+        if not BARE_DOMAIN.match(candidate):
+            continue
+        d = clean_domain(candidate)
+        if d:
+            out.add(d)
+    return out
+
+
+def parse_exclusions(text: str) -> set[str]:
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return set()
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == "EXCLUSIONS" for t in node.targets):
+            try:
+                value = ast.literal_eval(node.value)
+            except (ValueError, SyntaxError):
+                return set()
+            if isinstance(value, (set, frozenset, list, tuple)):
+                return {str(v).strip().lower().strip(".") for v in value if str(v).strip()}
+    return set()
+
+
+def main() -> int:
+    print("Загружаю My🩷…", file=sys.stderr)
+    my_text = fetch(MY_URL).decode("utf-8", "replace")
+    my_set = parse_adguard(my_text)
+
+    try:
+        muse_script = fetch(MUSE_SCRIPT_URL).decode("utf-8", "replace")
+        exclusions = parse_exclusions(muse_script)
+    except Exception as exc:  # noqa: BLE001 — список соберётся и с пустыми исключениями
+        print(f"EXCLUSIONS не получены ({exc}), беру встроенные", file=sys.stderr)
+        exclusions = {"keysforgamers.com", "updates.maxmind.com", "browserleaks.com",
+                      "browserleaks.org", "browserleaks.net", "addr.tools",
+                      "dnscheck.tools", "graph.whatsapp.com", "antibot.wildberries.ru",
+                      "strm.yandex.ru"}
+
+    def covered(domain: str) -> bool:
+        """Домен или любой его родитель уже есть в My🩷 (||domain^ = домен + поддомены)."""
+        if domain in my_set:
+            return True
+        labels = domain.split(".")
+        for i in range(1, len(labels) - 1):
+            if ".".join(labels[i:]) in my_set:
+                return True
+        return False
+
+    def excluded(domain: str) -> bool:
+        labels = domain.split(".")
+        for i in range(len(labels) - 1):
+            if ".".join(labels[i:]) in exclusions:
+                return True
+        if domain in exclusions:
+            return True
+        return False
+
+    per_source = {}
+    agh_rules: set[str] = set()
+    light_rules: set[str] = set()
+    all_natives: set[str] = set()
+    for sid, title, url, fmt in SOURCES:
+        print(f"Загружаю {title}…", file=sys.stderr)
+        raw = fetch(url).decode("utf-8", "replace")
+        found = parse_adguard(raw) if fmt == "adguard" else parse_domains(raw)
+        fresh = {d for d in found if not covered(d) and not excluded(d)}
+        per_source[sid] = {"title": title, "url": url, "in_source": len(found),
+                           "already_in_my": len(found) - len(fresh), "new": len(fresh)}
+        agh_rules.update(fresh)
+        if sid != "hagezi-tif":
+            light_rules.update(fresh)
+        if sid in NATIVE_IDS:
+            all_natives.update({d for d in found if not excluded(d)})
+
+    generated = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    header = [
+        "! Title: agh-ios — умный доп-список (без дублей с My🩷)",
+        f"! Generated: {generated}",
+        "! Источники: HaGeZi Native Apple/LG webOS/Windows/Xiaomi, HaGeZi TIF,",
+        "!   AdGuard DNS filter, AdGuard Russian, Phishing Army.",
+        "! Из каждого источника вычтены домены (и поддомены), уже покрытые",
+        "!   My🩷 (wewwwr/AdblockMuse/my_custom_blocklist_agh.txt), и EXCLUSIONS.",
+        "! Сборка: https://github.com/kkkseee/agh-ios/blob/main/blocklist/build_extra.py",
+        f"! Rules: {len(agh_rules)}",
+        "",
+    ]
+    AGH_OUT.write_text("\n".join(header) + "\n".join(f"||{d}^" for d in sorted(agh_rules)) + "\n",
+                       encoding="utf-8")
+
+    light_header = [
+        "! Title: agh-ios — умный доп-список, лёгкий (без TIF, без дублей с My🩷)",
+        f"! Generated: {generated}",
+        "! Источники: HaGeZi Native Apple/LG webOS/Windows/Xiaomi, AdGuard DNS filter,",
+        "!   AdGuard Russian, Phishing Army. Без HaGeZi TIF — он даёт ~896 тыс. правил.",
+        "! Из каждого источника вычтены домены (и поддомены), уже покрытые My🩷,",
+        "!   и EXCLUSIONS.",
+        "! Сборка: https://github.com/kkkseee/agh-ios/blob/main/blocklist/build_extra.py",
+        f"! Rules: {len(light_rules)}",
+        "",
+    ]
+    AGH_LIGHT_OUT.write_text("\n".join(light_header) + "\n".join(f"||{d}^" for d in sorted(light_rules)) + "\n",
+                             encoding="utf-8")
+
+    nd_header = [
+        "! Title: agh-ios — телеметрия Apple/LG/Windows/Xiaomi",
+        f"! Generated: {generated}",
+        "! Компактный список для denylist NextDNS: домены телеметрии из HaGeZi Native",
+        "!   (Apple, LG webOS, Windows/Office, Xiaomi), без EXCLUSIONS.",
+        "! My🩷 — это список AdGuard Home, в NextDNS его нет, поэтому дубли здесь не мешают:",
+        "!   так телеметрия закрывается и на профиле NextDNS (телефон вне дома).",
+        f"! Rules: {len(all_natives)}",
+        "",
+    ]
+    NEXTDNS_OUT.write_text("\n".join(nd_header) + "\n".join(sorted(all_natives)) + "\n", encoding="utf-8")
+
+    stats = {
+        "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "generated_note": generated,
+        "my_list_url": MY_URL,
+        "my_rules": len(my_set),
+        "exclusions": sorted(exclusions),
+        "sources": per_source,
+        "totals": {
+            "in_sources": sum(s["in_source"] for s in per_source.values()),
+            "already_in_my": sum(s["already_in_my"] for s in per_source.values()),
+            "new_rules": len(agh_rules),
+            "new_rules_light": len(light_rules),
+            "nextdns_rules": len(all_natives),
+        },
+        "files": {
+            "extra_missing_agh.txt": {"url": "https://raw.githubusercontent.com/kkkseee/agh-ios/main/blocklist/extra_missing_agh.txt",
+                                       "rules": len(agh_rules), "bytes": AGH_OUT.stat().st_size},
+            "extra_missing_light.txt": {"url": "https://raw.githubusercontent.com/kkkseee/agh-ios/main/blocklist/extra_missing_light.txt",
+                                        "rules": len(light_rules), "bytes": AGH_LIGHT_OUT.stat().st_size},
+            "extra_nextdns_native.txt": {"url": "https://raw.githubusercontent.com/kkkseee/agh-ios/main/blocklist/extra_nextdns_native.txt",
+                                          "rules": len(all_natives), "bytes": NEXTDNS_OUT.stat().st_size},
+        },
+    }
+    STATS_OUT.write_text(json.dumps(stats, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(stats["totals"], ensure_ascii=False), file=sys.stderr)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
