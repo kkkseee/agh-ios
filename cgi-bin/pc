@@ -26,7 +26,7 @@ ALLOWED = {"memreduct": "Очистка RAM (MemReduct)",
            "clip_set": "Текст в буфер ПК",
            "clip_get": "Забрать буфер с ПК",
            "open_url": "Открыть ссылку на ПК"}
-CLIP_FILE = _ghm.SSD_ROOT + "/.pc_clip.json"
+CLIP_FILE = _ghm.SHARE_ROOT + "/.pc_clip.json"
 URL_RE = re.compile(r"^https?://[^\s<>\"']{4,2000}$", re.I)
 CMD_TTL = 600
 
