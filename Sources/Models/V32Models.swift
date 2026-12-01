@@ -1,0 +1,308 @@
+import Foundation
+
+// MARK: - OpenClash: группы, узлы, правила (v3.2)
+
+struct ProxyMember: Decodable, Identifiable, Hashable {
+    var name: String
+    var type: String = ""
+    var delayMs: Int?
+    var udp: Bool?
+
+    var id: String { name }
+
+    var delayText: String {
+        guard let delayMs, delayMs > 0 else { return "—" }
+        return "\(delayMs) мс"
+    }
+
+    var delayTint: String {
+        guard let delayMs, delayMs > 0 else { return "secondary" }
+        if delayMs < 120 { return "green" }
+        if delayMs < 300 { return "orange" }
+        return "red"
+    }
+}
+
+struct ProxyGroupInfo: Decodable, Identifiable, Hashable {
+    var name: String
+    var type: String = ""
+    var now: String = ""
+    var members: [ProxyMember] = []
+    var count: Int = 0
+
+    var id: String { name }
+
+    var isSelector: Bool { type == "Selector" }
+    var isAuto: Bool { type == "URLTest" || type == "Fallback" }
+
+    var typeTitle: String {
+        switch type {
+        case "Selector": return "выбор вручную"
+        case "URLTest": return "самый быстрый"
+        case "Fallback": return "по очереди"
+        case "LoadBalance": return "распределение"
+        default: return type
+        }
+    }
+}
+
+struct ProxyGroupsResponse: Decodable {
+    var ok: Bool?
+    var groups: [ProxyGroupInfo]?
+    var total: Int?
+    var error: String?
+}
+
+struct ClashRule: Decodable, Identifiable, Hashable {
+    var index: Int
+    var rule: String
+    var type: String = ""
+    var value: String = ""
+    var target: String = ""
+    var ghm: Bool = false
+
+    var id: Int { index }
+
+    var friendlyType: String {
+        switch type.uppercased() {
+        case "DOMAIN": return "домен"
+        case "DOMAIN-SUFFIX": return "домен и поддомены"
+        case "DOMAIN-KEYWORD": return "слово в домене"
+        case "DOMAIN-REGEX": return "регулярка"
+        case "GEOSITE": return "категория"
+        case "GEOIP": return "страна IP"
+        case "IP-CIDR", "IP-CIDR6": return "подсеть"
+        case "SRC-IP-CIDR": return "IP устройства"
+        case "RULE-SET": return "набор правил"
+        case "PROCESS-NAME", "PROCESS-PATH": return "программа"
+        case "MATCH": return "всё остальное"
+        default: return type
+        }
+    }
+}
+
+struct ClashRulesResponse: Decodable {
+    var ok: Bool?
+    var rules: [ClashRule]?
+    var count: Int?
+    var file: String?
+    var error: String?
+}
+
+struct RuleActionResult: Decodable {
+    var ok: Bool?
+    var rule: String?
+    var removed: String?
+    var applied: Bool?
+    var restartS: Double?
+    var already: Bool?
+    var error: String?
+}
+
+struct NodeSwitchResult: Decodable {
+    var ok: Bool?
+    var group: String?
+    var node: String?
+    var previous: String?
+    var now: String?
+    var restored: String?
+    var error: String?
+}
+
+struct WhyRule: Decodable, Hashable {
+    var type: String
+    var payload: String
+    var proxy: String
+}
+
+struct WhyResult: Decodable {
+    var ok: Bool?
+    var domain: String?
+    var rules: [WhyRule]?
+    var group: String?
+    var node: String?
+    var fallback: Bool?
+    var error: String?
+}
+
+// MARK: - Tailscale
+
+struct TailscalePeer: Decodable, Identifiable, Hashable {
+    var id: String
+    var name: String
+    var dns: String = ""
+    var ip: String = ""
+    var os: String = ""
+    var online: Bool = false
+    var exitNode: Bool = false
+    var exitNodeOption: Bool = false
+    var lastSeen: String = ""
+    var active: Bool = false
+
+    var osIcon: String {
+        switch os.lowercased() {
+        case "ios": return "iphone"
+        case "macos": return "macbook"
+        case "windows": return "desktopcomputer"
+        case "linux": return "terminal"
+        case "android": return "candybarphone"
+        default: return "network"
+        }
+    }
+
+    var lastSeenText: String {
+        guard !lastSeen.isEmpty else { return online ? "в сети" : "неизвестно" }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        guard let date = formatter.date(from: lastSeen) else { return lastSeen }
+        return ToolFormat.dayTime(date)
+    }
+}
+
+struct TailscaleSelf: Decodable, Hashable {
+    var name: String = ""
+    var ip: String = ""
+    var os: String = ""
+    var online: Bool = false
+}
+
+struct TailscaleInfo: Decodable {
+    var ok: Bool?
+    var backend: String?
+    var peers: [TailscalePeer]?
+    var online: Int?
+    var total: Int?
+    var adminUrl: String?
+    var error: String?
+}
+
+// MARK: - Кабели, MAC, диск, пинг
+
+struct CablePort: Decodable, Identifiable, Hashable {
+    var port: String
+    var iface: String
+    var up: Bool = false
+    var speedMbit: Int?
+    var duplex: String = ""
+
+    var id: String { iface }
+
+    var speedText: String {
+        guard up else { return "нет линка" }
+        guard let speedMbit else { return "линк" }
+        if speedMbit >= 1000 { return "\(speedMbit / 1000) Гбит/с" }
+        return "\(speedMbit) Мбит/с"
+    }
+
+    var isWan: Bool { port.uppercased().hasPrefix("WAN") }
+}
+
+struct WanMacInfo: Decodable {
+    var ok: Bool?
+    var device: String?
+    var mac: String?
+    var custom: Bool?
+    var factory: String?
+    var override: String?
+    var requested: String?
+    var reloadS: Double?
+    var error: String?
+}
+
+struct SSDInfo: Decodable {
+    var ok: Bool?
+    var mount: String?
+    var totalGb: Double?
+    var freeGb: Double?
+    var usedPct: Double?
+    var device: String?
+    var model: String?
+    var tempC: String?
+    var health: String?
+    var smartAvailable: Bool?
+    var error: String?
+}
+
+struct PingItem: Decodable, Identifiable, Hashable {
+    var ok: Bool?
+    var host: String
+    var avgMs: Double?
+    var lossPct: Int?
+    var alive: Bool?
+    var title: String = ""
+
+    var id: String { host }
+
+    var tint: String {
+        guard alive == true, let lossPct, lossPct < 100 else { return "red" }
+        guard let avgMs else { return "orange" }
+        if avgMs < 30 { return "green" }
+        if avgMs < 90 { return "orange" }
+        return "red"
+    }
+
+    var valueText: String {
+        guard alive == true else { return "нет ответа" }
+        let avg = avgMs.map { String(format: "%.0f мс", $0) } ?? "—"
+        if let lossPct, lossPct > 0 { return "\(avg) · \(lossPct)% потерь" }
+        return avg
+    }
+}
+
+struct PingResponse: Decodable {
+    var ok: Bool?
+    var items: [PingItem]?
+    var ts: String?
+    var error: String?
+}
+
+struct SysInfo: Decodable {
+    var ok: Bool?
+    var ts: String?
+    var mac: WanMacInfo?
+    var cables: [CablePort]?
+    var ssd: SSDInfo?
+    var cablesError: String?
+    var error: String?
+}
+
+struct DevicesResponseV32: Decodable {
+    var ok: Bool?
+    var count: Int?
+    var online: Int?
+    var counts: [String: Int]?
+    var devices: [RouterDevice]?
+    var cables: [CablePort]?
+    var vpnDefault: String?
+    var error: String?
+}
+
+// MARK: - AdGuard Home: DNS rewrite и временный белый список
+
+struct AGHRewrite: Codable, Identifiable, Hashable {
+    var domain: String
+    var answer: String
+
+    var id: String { domain + "|" + answer }
+}
+
+struct AGHRewrites: Decodable {
+    var rewrites: [AGHRewrite]?
+}
+
+struct AGHTempRule: Codable, Identifiable, Hashable {
+    var rule: String
+    var until: Double
+    var domain: String
+    var title: String
+
+    var id: String { rule }
+
+    var leftText: String {
+        let left = Int(until - Date().timeIntervalSince1970)
+        if left <= 0 { return "истекло" }
+        if left < 60 { return "\(left) с" }
+        if left < 3600 { return "\(left / 60) мин" }
+        return "\(left / 3600) ч \((left % 3600) / 60) мин"
+    }
+}

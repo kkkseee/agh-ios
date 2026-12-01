@@ -24,6 +24,8 @@ struct ContentView: View {
     /// Последняя открытая вкладка внутри источника — переживает перезапуск.
     @AppStorage("agh_last_tab") private var aghTab: Int = 0
     @AppStorage("nextdns_last_tab") private var nextdnsTab: Int = 0
+    @AppStorage("agh_faceid_lock") private var faceIDLock = false
+    @State private var unlocked = false
 
     private var source: AGHDataSource {
         AGHDataSource(rawValue: sourceRaw) ?? .agh
@@ -44,6 +46,59 @@ struct ContentView: View {
     }
 
     var body: some View {
+        Group {
+            if faceIDLock && !unlocked {
+                AppLockScreen(unlocked: $unlocked)
+                    .environmentObject(theme)
+            } else {
+                mainBody
+            }
+        }
+        .onAppear { wireTools() }
+        .task(id: "\(sourceRaw)-\(client.selectedTab)") {
+            wireTools()
+            await liveLoop()
+        }
+    }
+
+    /// Связывает имя устройства из AdGuard Home и адрес роутера с ToolsClient.
+    private func wireTools() {
+        let base = (client.config?.routerURL.isEmpty == false ? client.config?.routerURL : nil)
+            ?? "http://192.168.8.1"
+        if tools.baseURL != base { tools.baseURL = base }
+        tools.aghNameResolver = { ip in client.deviceName(for: ip) }
+    }
+
+    /// Тихий авто-поллинг активного экрана: сразу при входе (данные уже на экране)
+    /// и дальше каждые 4 секунды.
+    private func liveLoop() async {
+        while !Task.isCancelled {
+            await refreshActive()
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+        }
+    }
+
+    private func refreshActive() async {
+        switch source {
+        case .agh:
+            switch client.selectedTab {
+            case 1:
+                await client.refreshQueryLogOnly()
+            case 2:
+                await tools.loadDevices()
+            default:
+                await client.refreshLive()
+            }
+        case .nextdns:
+            if nextdns.selectedTab == 1 {
+                await nextdns.refreshLogsLive()
+            }
+        case .router:
+            await tools.loadDevices()
+        }
+    }
+
+    private var mainBody: some View {
         VStack(spacing: 0) {
             Picker("Источник", selection: Binding(
                 get: { source },

@@ -26,6 +26,7 @@ final class AppNotifications {
         static let nextdns = "nextdns.limit"
         static let reserve = "openclash.reserve"
         static let temp = "device.temperature"
+        static let tempRule = "agh.temp.rule"
     }
 
     private enum State {
@@ -141,6 +142,16 @@ final class AppNotifications {
 
     func cancelPauseEnd() {
         cancel(Identifier.aghPause)
+    }
+
+    /// Временное разрешение домена закончилось — правило снято приложением.
+    func scheduleTempRuleEnd(at date: Date, domain: String) {
+        guard timersEnabled, date.timeIntervalSinceNow > 1 else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Временное разрешение закончилось"
+        content.body = "\(domain) снова блокируется AdGuard Home."
+        content.sound = .default
+        deliver(Identifier.tempRule + "." + domain, content, in: date.timeIntervalSinceNow)
     }
 
     func scheduleOpenClashTimerEnd(at date: Date, node: String, revertTo: String) {

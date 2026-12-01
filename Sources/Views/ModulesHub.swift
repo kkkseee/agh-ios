@@ -16,6 +16,9 @@ enum ToolSheet: String, Identifiable {
     case blocklists
     case ssh
     case diagnostics
+    case services
+    case tailscale
+    case extras
 
     var id: String { rawValue }
 }
@@ -128,6 +131,18 @@ struct ModulesHubCard: View {
             ModuleEntry(id: .guest, title: "Гостевая сеть",
                         subtitle: "SSID, пароль, QR, таймер", icon: "person.2.badge.plus",
                         tint: .teal, badge: tools.guest?.enabled == true ? "вкл" : nil),
+            ModuleEntry(id: .services, title: "Сервисы и узлы",
+                        subtitle: "Группы OpenClash, правила, «почему так»",
+                        icon: "square.stack.3d.up", tint: .purple,
+                        badge: tools.proxyGroups.isEmpty ? nil : "\(tools.proxyGroups.count)"),
+            ModuleEntry(id: .tailscale, title: "Tailscale",
+                        subtitle: "Узлы сети и одобрение устройств", icon: "network",
+                        tint: .blue,
+                        badge: tools.tailscale.map { "\($0.online ?? 0)/\($0.total ?? 0)" }),
+            ModuleEntry(id: .extras, title: "Порты и MAC",
+                        subtitle: "Кабели, пинг, MAC WAN, диск SSD", icon: "cable.connector",
+                        tint: .orange,
+                        badge: tools.pingItems.isEmpty ? nil : "\(tools.pingItems.filter { $0.alive == true }.count)/\(tools.pingItems.count)"),
             ModuleEntry(id: .ssh, title: "SSH-терминал",
                         subtitle: "Прямой shell на роутере", icon: "terminal",
                         tint: .green, badge: nil),
@@ -213,6 +228,9 @@ struct ToolSheetsHost: ViewModifier {
                     case .blocklists: BlocklistsView()
                     case .ssh: SSHTerminalView()
                     case .diagnostics: DiagnosticsView()
+                    case .services: ServiceRoutingView()
+                    case .tailscale: TailscaleView()
+                    case .extras: NetworkExtrasView()
                     }
                 }
                 .environmentObject(tools)

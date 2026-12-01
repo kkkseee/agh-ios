@@ -29,11 +29,35 @@ enum LogDateFilter: String, CaseIterable, Identifiable {
     }
 }
 
+/// «Все · Заблокированные · Обычные» — как в NextDNS.
+enum LogKind: String, CaseIterable, Identifiable {
+    case all
+    case blocked
+    case normal
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .all: return "Все"
+        case .blocked: return "Заблокированные"
+        case .normal: return "Обычные"
+        }
+    }
+}
+
+struct WhyDomain: Identifiable {
+    let id = UUID()
+    let domain: String
+}
+
 struct QueryLogView: View {
     @EnvironmentObject var client: AGHClient
+    @EnvironmentObject var tools: ToolsClient
     @EnvironmentObject var theme: ThemeSettings
     @State private var searchText = ""
-    @State private var onlyBlocked = false
+    @State private var kind: LogKind = .all
+    @State private var whyItem: WhyDomain?
     @State private var isLive = true
     @State private var selectedItem: QueryLogItem?
     @State private var dateFilter: LogDateFilter = .all
@@ -52,7 +76,11 @@ struct QueryLogView: View {
                 }
             }
             if !dateFilter.matches(item.queryDate) { return false }
-            if onlyBlocked && !item.isBlocked { return false }
+            switch kind {
+            case .all: break
+            case .blocked: if !item.isBlocked { return false }
+            case .normal: if item.isBlocked { return false }
+            }
             if !searchText.isEmpty {
                 let q = searchText.lowercased()
                 return item.question.name.lowercased().contains(q)
@@ -93,12 +121,29 @@ struct QueryLogView: View {
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 6, trailing: 12))
 
-                Picker("Фильтр", selection: $onlyBlocked) {
-                    Text("Все (\(filtered.count))").tag(false)
-                    Text("Заблокированные").tag(true)
+                Picker("Фильтр", selection: $kind) {
+                    ForEach(LogKind.allCases) { k in
+                        Text(k.title).tag(k)
+                    }
                 }
                 .pickerStyle(.segmented)
                 .listRowBackground(Color.clear)
+
+                HStack(spacing: 6) {
+                    PulseDot(color: isLive ? .green : .secondary, size: 6)
+                    Text("\(filtered.count) записей · загружено \(client.queryLog.count)")
+                        .font(.system(size: 10).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if kind == .normal {
+                        Circle().fill(Color.green).frame(width: 6, height: 6)
+                        Text("только незаблокированные")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 4, trailing: 16))
 
                 ForEach(filtered) { item in
                     Button {
@@ -136,6 +181,23 @@ struct QueryLogView: View {
                         } label: {
                             Label("В чёрный список", systemImage: "hand.raised")
                         }
+                        if item.isBlocked {
+                            Button {
+                                Haptics.select()
+                                Task {
+                                    _ = await client.allowTemporarily(item.question.name, minutes: 15)
+                                    flash("Разрешено на 15 минут")
+                                }
+                            } label: {
+                                Label("Разрешить на 15 мин", systemImage: "clock.badge.checkmark")
+                            }
+                        }
+                        Button {
+                            Haptics.tap()
+                            whyItem = WhyDomain(domain: item.question.name)
+                        } label: {
+                            Label("Почему так?", systemImage: "questionmark.circle")
+                        }
                     }
                     .swipeActions(edge: .trailing) {
                         if item.isBlocked {
@@ -159,6 +221,21 @@ struct QueryLogView: View {
                         Spacer()
                         ProgressView()
                         Spacer()
+                    }
+                    .listRowBackground(Color.clear)
+                } else if filtered.count >= 40 {
+                    Button {
+                        Haptics.tap()
+                        Task { await client.loadMoreQueryLog() }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.down.circle")
+                            Text("Загрузить ещё 500 записей")
+                                .font(.system(size: 12.5, weight: .semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                        .foregroundStyle(accent)
                     }
                     .listRowBackground(Color.clear)
                 }
@@ -210,6 +287,13 @@ struct QueryLogView: View {
             .sheet(item: $selectedItem) { item in
                 QueryDetailSheet(item: item)
                     .environmentObject(client)
+                    .environmentObject(tools)
+            }
+            .sheet(item: $whyItem) { item in
+                WhyBlockedSheet(domain: item.domain)
+                    .environmentObject(client)
+                    .environmentObject(tools)
+                    .environmentObject(theme)
             }
         }
     }

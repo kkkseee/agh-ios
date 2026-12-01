@@ -71,13 +71,12 @@ struct DeviceManagerView: View {
                 VStack(spacing: 10) {
                     summary
                     ForEach(visible) { device in
-                        Button {
-                            Haptics.tap()
-                            selected = device
-                        } label: {
-                            deviceRow(device)
-                        }
-                        .buttonStyle(.plain)
+                        deviceRow(device)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                Haptics.tap()
+                                selected = device
+                            }
                     }
                     if visible.isEmpty {
                         Text("Никого не нашлось")
@@ -153,15 +152,25 @@ struct DeviceManagerView: View {
                 }
             }
             Spacer(minLength: 4)
-            VStack(alignment: .trailing, spacing: 3) {
-                if device.paused {
-                    miniBadge("пауза", color: .orange)
+            VStack(alignment: .trailing, spacing: 4) {
+                HStack(spacing: 5) {
+                    QuickToggle(title: "VPN",
+                                icon: "shield.lefthalf.filled",
+                                on: vpnOn(device),
+                                tint: .purple,
+                                busy: tools.workingDevice == device.id) {
+                        Task { _ = await tools.setDeviceVPN(device, on: !vpnOn(device)) }
+                    }
+                    QuickToggle(title: "Интернет",
+                                icon: device.paused ? "pause.fill" : "wifi",
+                                on: !device.paused,
+                                tint: .orange,
+                                busy: tools.workingDevice == device.id) {
+                        Task { _ = await tools.setDeviceInternet(device, on: device.paused) }
+                    }
                 }
                 if let qos = device.qos, let down = qos.down, down > 0 {
                     miniBadge("\(down) Мбит", color: .pink)
-                }
-                if let route = device.route, let target = route.target, !target.isEmpty {
-                    miniBadge(target == "DIRECT" ? "direct" : "VPN", color: .purple)
                 }
                 if !device.online {
                     miniBadge("офлайн", color: .secondary)
@@ -174,6 +183,11 @@ struct DeviceManagerView: View {
         .padding(.horizontal, 11)
         .padding(.vertical, 9)
         .glassCard(corner: 16, tint: device.online ? accent : nil, padding: 0)
+    }
+
+    private func vpnOn(_ device: RouterDevice) -> Bool {
+        guard let target = device.route?.target, !target.isEmpty else { return false }
+        return target != "DIRECT"
     }
 
     private func miniBadge(_ text: String, color: Color) -> some View {
@@ -221,6 +235,7 @@ struct DeviceDetailView: View {
             ScrollView {
                 VStack(spacing: 12) {
                     header
+                    quickTogglesCard
                     identityCard
                     internetCard
                     speedCard
@@ -269,6 +284,70 @@ struct DeviceDetailView: View {
                 Text("OpenClash перезапустится (5–15 секунд без VPN). Если не поднимется — правила вернутся сами.")
             }
         }
+    }
+
+    private var vpnOn: Bool {
+        guard let target = fresh.route?.target, !target.isEmpty else { return false }
+        return target != "DIRECT"
+    }
+
+    private var quickTogglesCard: some View {
+        VStack(spacing: 9) {
+            HStack(spacing: 9) {
+                toggleTile(title: "VPN",
+                           subtitle: vpnOn ? (fresh.route?.target ?? "через группу") : "напрямую",
+                           icon: "shield.lefthalf.filled",
+                           on: vpnOn, tint: .purple,
+                           busy: tools.workingDevice == fresh.id) {
+                    Haptics.select()
+                    Task { _ = await tools.setDeviceVPN(fresh, on: !vpnOn) }
+                }
+                toggleTile(title: "Интернет",
+                           subtitle: fresh.paused ? "на паузе" : "работает",
+                           icon: fresh.paused ? "pause.fill" : "wifi",
+                           on: !fresh.paused, tint: .orange,
+                           busy: tools.workingDevice == fresh.id) {
+                    Haptics.tap()
+                    Task { _ = await tools.setDeviceInternet(fresh, on: fresh.paused) }
+                }
+            }
+            Text("VPN включает маршрут через группу OpenClash (перезапуск 5–15 секунд). Интернет — мгновенная пауза всего трафика устройства до нажатия «включить».")
+                .font(.system(size: 9.5))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(12)
+        .glassCard(corner: 18, padding: 0)
+    }
+
+    private func toggleTile(title: String, subtitle: String, icon: String, on: Bool,
+                            tint: Color, busy: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 4) {
+                HStack(spacing: 5) {
+                    if busy {
+                        ProgressView().scaleEffect(0.6).frame(width: 14, height: 14)
+                    } else {
+                        Image(systemName: icon)
+                            .font(.system(size: 13, weight: .semibold))
+                    }
+                    Text(title)
+                        .font(.system(size: 12.5, weight: .semibold))
+                }
+                .foregroundStyle(on ? Color.white : Color.secondary)
+                Text(subtitle)
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(on ? Color.white.opacity(0.85) : Color.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 9)
+            .background(on ? tint.opacity(0.85) : Color.primary.opacity(0.05),
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(busy)
     }
 
     private var header: some View {

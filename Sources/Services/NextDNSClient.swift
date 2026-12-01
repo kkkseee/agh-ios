@@ -605,7 +605,7 @@ final class NextDNSClient: ObservableObject {
         return allowlist.contains { normalizeDomain($0.id) == d }
     }
 
-    func normalizeDomain(_ raw: String) -> String {
+    nonisolated func normalizeDomain(_ raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         while s.hasPrefix(".") { s.removeFirst() }
         if s.hasSuffix(".") { s.removeLast() }
@@ -643,6 +643,69 @@ final class NextDNSClient: ObservableObject {
         } catch {
             return error.localizedDescription
         }
+    }
+
+    // MARK: - Массовый импорт (v3.2)
+
+    /// Разбор текста списка: domain.com, ||domain.com^, 0.0.0.0 domain.com,
+    /// 127.0.0.1 domain.com, комментарии # и !.
+    nonisolated func parseDomainList(_ text: String) -> [String] {
+        var out: [String] = []
+        var seen = Set<String>()
+        for rawLine in text.components(separatedBy: .newlines) {
+            var line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            if line.isEmpty { continue }
+            if line.hasPrefix("#") || line.hasPrefix("!") || line.hasPrefix(";") { continue }
+            if line.hasPrefix("//") || line.hasPrefix("[") { continue }
+            if line.contains("/") && !line.hasPrefix("||") { continue } // regex/URL
+            line = line.replacingOccurrences(of: "\r", with: "")
+            if line.hasPrefix("||") {
+                line = String(line.dropFirst(2))
+                if let caret = line.firstIndex(of: "^") { line = String(line[..<caret]) }
+            } else if line.hasPrefix("0.0.0.0 ") || line.hasPrefix("127.0.0.1 ")
+                        || line.hasPrefix(":: ") || line.hasPrefix("::1 ") {
+                let parts = line.split(separator: " ")
+                line = parts.count > 1 ? String(parts[1]) : ""
+            } else if line.contains(" ") {
+                line = String(line.split(separator: " ").first ?? "")
+            }
+            if line.hasPrefix("$") || line.hasPrefix("@@") { continue }
+            if let hash = line.firstIndex(of: "#") { line = String(line[..<hash]) }
+            if let star = line.firstIndex(of: "*") { line = String(line[..<star]) }
+            let d = normalizeDomain(line)
+            guard !d.isEmpty, d.contains("."), d.count <= 200 else { continue }
+            guard d.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" || $0 == "_" }) else { continue }
+            guard d.split(separator: ".").allSatisfy({ !$0.isEmpty }) else { continue }
+            if seen.insert(d).inserted { out.append(d) }
+        }
+        return out
+    }
+
+    /// Пачками добавляет домены в список профиля. Возвращает (добавлено, уже было, ошибок).
+    func importDomains(_ domains: [String], to kind: NextDNSListKind,
+                       progress: @escaping (Int, Int) -> Void) async -> (added: Int, skipped: Int, failed: Int) {
+        guard !profilePath.isEmpty else { return (0, 0, domains.count) }
+        let existing = Set((kind == .denylist ? denylist : allowlist).map { normalizeDomain($0.id) })
+        var added = 0, skipped = 0, failed = 0
+        var done = 0
+        for d in domains {
+            done += 1
+            if existing.contains(d) {
+                skipped += 1
+                progress(done, domains.count)
+                continue
+            }
+            do {
+                try await mutate("\(profilePath)/\(kind.rawValue)", method: "POST",
+                                 body: ["id": d, "active": true])
+                added += 1
+            } catch {
+                failed += 1
+            }
+            progress(done, domains.count)
+        }
+        await loadLists()
+        return (added, skipped, failed)
     }
 
     /// Быстрое действие из карточки домена в журнале.

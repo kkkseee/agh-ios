@@ -39,6 +39,12 @@ final class AGHClient: ObservableObject {
     /// Конец текущей паузы блокировки (для обратного отсчёта и уведомления).
     @Published var pauseEnd: Date?
 
+    // v3.2: DNS-перезаписи и временный белый список
+    @Published var rewrites: [AGHRewrite] = []
+    @Published var isLoadingRewrites = false
+    @Published var tempRules: [AGHTempRule] = []
+    private var lastTempPrune = Date.distantPast
+
     private var glSid: String?
     private var standardCookie: String?
     private let session: URLSession
@@ -121,12 +127,28 @@ final class AGHClient: ObservableObject {
         return data
     }
 
+    /// Лёгкое обновление активной вкладки: статус, журнал, онлайн-устройства.
+    /// Тяжёлую статистику не трогает — её считает refreshAll по кнопке.
+    func refreshLive() async {
+        if let data = try? await request("/control/status"),
+           let decoded = try? JSONDecoder().decode(AGHStatus.self, from: data) {
+            self.status = decoded
+            syncPauseState()
+        }
+        await refreshQueryLogOnly()
+        await refreshOnlineDevices()
+        if Date().timeIntervalSince(lastTempPrune) > 30 {
+            lastTempPrune = Date()
+            await pruneTempRules()
+        }
+    }
+
     func refreshQueryLogOnly() async {
-        guard let data = try? await request("/control/querylog?limit=120"),
+        guard let data = try? await request("/control/querylog?limit=500"),
               let decoded = try? JSONDecoder().decode(QueryLogResponse.self, from: data) else {
             return
         }
-        if self.queryLog.count <= 120 {
+        if self.queryLog.count <= 500 {
             self.queryLog = decoded.data
             self.queryLogOldest = decoded.oldest
         } else {
@@ -145,7 +167,7 @@ final class AGHClient: ObservableObject {
         }
         isLoadingMoreLog = true
         defer { isLoadingMoreLog = false }
-        guard let data = try? await request("/control/querylog?older_than=\(encoded)&limit=100"),
+        guard let data = try? await request("/control/querylog?older_than=\(encoded)&limit=500"),
               let decoded = try? JSONDecoder().decode(QueryLogResponse.self, from: data) else {
             return
         }
@@ -172,7 +194,7 @@ final class AGHClient: ObservableObject {
         defer { isLoading = false }
         do {
             async let stData = request("/control/status")
-            async let logData = request("/control/querylog?limit=120")
+            async let logData = request("/control/querylog?limit=500")
             async let filtData = request("/control/filtering/status")
             async let cliData = request("/control/clients")
             async let dnsData = request("/control/dns_info")

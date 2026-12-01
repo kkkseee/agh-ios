@@ -19,6 +19,9 @@ struct RouterDevice: Decodable, Identifiable, Hashable {
     var display: String = ""
     var qos: DeviceQoS?
     var route: DeviceRoute?
+    var arp: String?
+    var pauseMode: String?
+    var lastSeen: Int?
 
     var id: String { mac.isEmpty ? ip : mac }
 

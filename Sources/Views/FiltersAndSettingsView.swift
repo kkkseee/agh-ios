@@ -3,6 +3,12 @@ import SwiftUI
 struct FiltersAndSettingsView: View {
     @EnvironmentObject var client: AGHClient
     @EnvironmentObject var theme: ThemeSettings
+    @EnvironmentObject var tools: ToolsClient
+    @AppStorage("agh_faceid_lock") private var faceIDLock = false
+    @State private var showRewrites = false
+    @State private var showServices = false
+    @State private var showTailscale = false
+    @State private var showExtras = false
     @State private var newRule = ""
     @State private var newDomain = ""
     @State private var ruleSearch = ""
@@ -71,6 +77,8 @@ struct FiltersAndSettingsView: View {
                     }
                 }
 
+                TempAllowListCard()
+
                 if let dns = client.dnsInfo {
                     Section("Параметры DNS и кэша") {
                         row("Режим upstream", dns.upstream_mode ?? "—")
@@ -80,6 +88,22 @@ struct FiltersAndSettingsView: View {
                         row("Min / Max TTL", "\(dns.cache_ttl_min ?? 0)с / \(dns.cache_ttl_max ?? 0)с")
                         row("Rate limit", "\(dns.ratelimit ?? 0)")
                     }
+                }
+
+                Section {
+                    HStack(spacing: 8) {
+                        StatTile(title: "В списках", value: "\(client.enabledListRules)",
+                                 caption: "правил загружено", tint: accent, icon: "list.bullet")
+                        StatTile(title: "Свои", value: "\(client.userRulesCount)",
+                                 caption: "правил в AGH", tint: .blue, icon: "hand.raised")
+                    }
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
+                } header: {
+                    Text("Счётчики правил")
+                } footer: {
+                    Text("Число у списка — сколько правил AdGuard Home загрузил из него (обновляется при обновлении списка). Свои правила — это добавленные вручную домены, их число меняется сразу.")
+                        .font(.caption2)
                 }
 
                 Section("Списки блокировок") {
@@ -93,12 +117,37 @@ struct FiltersAndSettingsView: View {
                         )) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(list.name).font(.subheadline)
-                                Text("\(list.rules_count) правил")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                HStack(spacing: 6) {
+                                    Text("\(list.rules_count) правил в списке")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .monospacedDigit()
+                                    if list.enabled {
+                                        Text("активен")
+                                            .font(.system(size: 9, weight: .bold))
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1)
+                                            .foregroundStyle(accent)
+                                            .background(accent.opacity(0.14), in: Capsule())
+                                    }
+                                }
+                                if let updated = list.last_updated, !updated.isEmpty {
+                                    Text("обновлён \(updated.prefix(16).replacingOccurrences(of: "T", with: " "))")
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                }
                             }
                         }
                         .tint(accent)
+                        .swipeActions(edge: .trailing) {
+                            Button {
+                                Haptics.tap()
+                                Task { await client.refreshFilters() }
+                            } label: {
+                                Label("Обновить", systemImage: "arrow.clockwise")
+                            }
+                            .tint(.blue)
+                        }
                     }
                 }
 
@@ -224,6 +273,59 @@ struct FiltersAndSettingsView: View {
                     }
                 }
 
+                Section {
+                    Toggle(isOn: $faceIDLock) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Вход по Face ID")
+                            Text("Приложение спрашивает лицо при запуске")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .tint(accent)
+                    Button {
+                        Haptics.tap()
+                        showRewrites = true
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "arrow.triangle.2.circlepath")
+                                .foregroundStyle(.indigo)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("DNS-перезаписи")
+                                Text("Свои адреса для принтера, NAS и умного дома")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("Безопасность и DNS")
+                } footer: {
+                    Text("Face ID или код-пароль iPhone защищает приложение: без него данные роутера и NextDNS не показываются.")
+                        .font(.caption2)
+                }
+
+                Section("Сеть и устройства") {
+                    Button {
+                        Haptics.tap()
+                        showServices = true
+                    } label: {
+                        Label("Сервисы и узлы OpenClash", systemImage: "square.stack.3d.up")
+                    }
+                    Button {
+                        Haptics.tap()
+                        showTailscale = true
+                    } label: {
+                        Label("Tailscale: узлы сети", systemImage: "network")
+                    }
+                    Button {
+                        Haptics.tap()
+                        showExtras = true
+                    } label: {
+                        Label("Порты, MAC и диск", systemImage: "cable.connector")
+                    }
+                }
+
                 Section("Подключение") {
                     if let cfg = client.config {
                         row("Режим", cfg.authMode.title)
@@ -236,13 +338,33 @@ struct FiltersAndSettingsView: View {
 
                 Section {
                     row("Версия", appVersion)
-                    row("Приложение", "AdGuard Home Manager v3.0")
-                    Text("v3.0: стеклянный дизайн, пауза блокировки и кольцо на обзоре, топ-5 устройств, журнал с правилами и чипами дат, вкладка «Роутер» (OpenClash, Xray, временный сервер, Wi-Fi с диапазонами и сигналом, внешний IP, медиа, торренты) и четыре тумблера уведомлений.")
+                    row("Приложение", "AdGuard Home Manager v3.2")
+                    Text("v3.2: сегмент «Обычные» и глубокая история журнала, тумблеры VPN и Интернета у каждого устройства, экран сервисов с группами и узлами OpenClash, правила маршрутизации, «Почему так?», временный белый список, DNS-перезаписи, карточка Tailscale, смена MAC WAN, порты и кабели, пинг-монитор, диск SSD, вход по Face ID, импорт доменов в NextDNS из GitHub и обновлённый стеклянный интерфейс.")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 } header: {
                     Text("О приложении")
                 }
+            }
+            .sheet(isPresented: $showRewrites) {
+                RewritesView()
+                    .environmentObject(client)
+                    .environmentObject(theme)
+            }
+            .sheet(isPresented: $showServices) {
+                ServiceRoutingView()
+                    .environmentObject(tools)
+                    .environmentObject(theme)
+            }
+            .sheet(isPresented: $showTailscale) {
+                TailscaleView()
+                    .environmentObject(tools)
+                    .environmentObject(theme)
+            }
+            .sheet(isPresented: $showExtras) {
+                NetworkExtrasView()
+                    .environmentObject(tools)
+                    .environmentObject(theme)
             }
             .searchable(text: $ruleSearch, prompt: "Поиск по своим правилам")
             .glassListBackground()

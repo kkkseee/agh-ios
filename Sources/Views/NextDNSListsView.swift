@@ -8,6 +8,7 @@ struct NextDNSListsView: View {
     @State private var message: String?
     @State private var messageIsError = false
     @State private var pendingDelete: (kind: NextDNSListKind, domain: String)?
+    @State private var showImport = false
 
     private var entries: [NextDNSListEntry] {
         kind == .denylist ? nextdns.denylist : nextdns.allowlist
@@ -90,6 +91,21 @@ struct NextDNSListsView: View {
 
                 Section {
                     Button {
+                        Haptics.tap()
+                        showImport = true
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "square.and.arrow.down.on.square")
+                                .foregroundStyle(.blue)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Импорт списка из GitHub")
+                                Text("Готовые блоклисты AdAway, StevenBlack и свои")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    Button {
                         Task {
                             await nextdns.loadLists()
                         }
@@ -97,6 +113,10 @@ struct NextDNSListsView: View {
                         Label("Обновить списки", systemImage: "arrow.clockwise")
                     }
                 }
+            }
+            .sheet(isPresented: $showImport) {
+                NextDNSImportView()
+                    .environmentObject(nextdns)
             }
             .navigationTitle("Списки NextDNS")
             .refreshable { await nextdns.loadLists() }

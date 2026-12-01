@@ -74,6 +74,25 @@ final class ToolsClient: ObservableObject {
     @Published var lastError: String?
     @Published var message: String?
 
+    // v3.2: сервисы/группы, Tailscale, порты, MAC, диск, пинг
+    @Published var proxyGroups: [ProxyGroupInfo] = []
+    @Published var isLoadingGroups = false
+    @Published var workingNode: String?
+    @Published var clashRules: [ClashRule] = []
+    @Published var isLoadingRules = false
+    @Published var tailscale: TailscaleInfo?
+    @Published var isLoadingTailscale = false
+    @Published var sysInfo: SysInfo?
+    @Published var cables: [CablePort] = []
+    @Published var mac: WanMacInfo?
+    @Published var ssd: SSDInfo?
+    @Published var pingItems: [PingItem] = []
+    @Published var isPinging = false
+    @Published var isSwitchingMac = false
+    @Published var vpnDefaultGroup = "FALLBACK"
+    /// Имена из AdGuard Home: IP → имя. Ставится при подключении AGH.
+    var aghNameResolver: (@MainActor (String) -> String?)?
+
     var baseURL: String = "http://192.168.8.1"
 
     private let session: URLSession
@@ -107,12 +126,12 @@ final class ToolsClient: ObservableObject {
 
     // MARK: - Транспорт
 
-    private func url(_ path: String) -> URL? {
+    func url(_ path: String) -> URL? {
         let clean = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         return URL(string: clean + ":8089" + path)
     }
 
-    private func send(_ path: String, method: String = "GET", body: [String: Any]? = nil,
+    func send(_ path: String, method: String = "GET", body: [String: Any]? = nil,
                       timeout: TimeInterval = 20) async throws -> Data {
         guard let u = url(path) else { throw ToolsError.badURL }
         var req = URLRequest(url: u)
@@ -130,21 +149,21 @@ final class ToolsClient: ObservableObject {
         return data
     }
 
-    private func get<T: Decodable>(_ type: T.Type, _ path: String,
+    func get<T: Decodable>(_ type: T.Type, _ path: String,
                                    timeout: TimeInterval = 20) async throws -> T {
         let data = try await send(path, timeout: timeout)
         do { return try decoder.decode(T.self, from: data) }
         catch { throw ToolsError.decoding(String(describing: error).prefix(120).description) }
     }
 
-    private func post<T: Decodable>(_ type: T.Type, _ path: String, _ body: [String: Any],
+    func post<T: Decodable>(_ type: T.Type, _ path: String, _ body: [String: Any],
                                     timeout: TimeInterval = 30) async throws -> T {
         let data = try await send(path, method: "POST", body: body, timeout: timeout)
         do { return try decoder.decode(T.self, from: data) }
         catch { throw ToolsError.decoding(String(describing: error).prefix(120).description) }
     }
 
-    private func fail(_ where_: String, _ error: Error) {
+    func fail(_ where_: String, _ error: Error) {
         let text = NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
         lastError = text
         ErrorLogStore.shared.add(where_: where_, message: text)
@@ -167,10 +186,31 @@ final class ToolsClient: ObservableObject {
         isLoadingDevices = true
         defer { isLoadingDevices = false }
         do {
-            let res = try await get(DeviceListResponse.self, "/cgi-bin/devices")
+            let res = try await get(DevicesResponseV32.self, "/cgi-bin/devices")
             if res.ok == false { throw ToolsError.decoding(res.error ?? "ошибка") }
-            devices = res.devices ?? []
+            var rows = res.devices ?? []
+            // Порядок имён: своё имя > AdGuard Home > GL.iNet > DHCP
+            for i in rows.indices {
+                if !rows[i].alias.isEmpty {
+                    rows[i].display = rows[i].alias
+                    continue
+                }
+                if let name = aghNameResolver?(rows[i].ip), !name.isEmpty {
+                    rows[i].display = name
+                    continue
+                }
+                if !rows[i].glName.isEmpty {
+                    rows[i].display = rows[i].glName
+                } else if !rows[i].leaseName.isEmpty {
+                    rows[i].display = rows[i].leaseName
+                } else {
+                    rows[i].display = rows[i].ip.isEmpty ? rows[i].mac : rows[i].ip
+                }
+            }
+            devices = rows
             deviceCounts = res.counts ?? [:]
+            if let list = res.cables { cables = list }
+            if let def = res.vpnDefault, !def.isEmpty { vpnDefaultGroup = def }
             lastError = nil
         } catch { fail("devices", error) }
     }
