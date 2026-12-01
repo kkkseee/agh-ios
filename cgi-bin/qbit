@@ -263,7 +263,7 @@ def add_torrent(qb, body):
         data["category"] = category
     try:
         r = qb._req("/torrents/add", data, "POST", timeout=30)
-        text = r.read().decode("utf-8", "replace").strip()[:120]
+        text = r.read().decode("utf-8", "replace").strip()[:4000]
     except urllib.error.HTTPError as e:
         detail = ""
         try:
@@ -288,7 +288,7 @@ def add_torrent(qb, body):
         ok = ("fail" not in low) and (low.startswith("ok") or "added" in low)
     if ok:
         log_line("добавлен торрент в %s" % (savepath or "папку по умолчанию"))
-    return {"ok": ok, "reply": text,
+    return {"ok": ok, "reply": text[:160],
             "savepath": savepath or "по умолчанию",
             "error": None if ok else "qBittorrent не принял ссылку"}
 
