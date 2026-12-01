@@ -105,7 +105,7 @@ struct BackupsView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 10) {
+                LazyVStack(spacing: 10) {
                     actionCard
                     ForEach(tools.backups) { item in
                         row(item)
@@ -257,7 +257,7 @@ struct BlocklistsView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 10) {
+                LazyVStack(spacing: 10) {
                     header
                     checkCard
                     smartCard

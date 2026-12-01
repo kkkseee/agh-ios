@@ -91,10 +91,10 @@ struct FileManagerView: View {
             .map { $0.media }
     }
 
-    /// Видео текущей папки, которые AVPlayer умеет играть (для «следующей серии»).
+    /// Видео текущей папки — для «следующей серии» (включая MKV/AVI через VLCKit).
     private var videoQueue: [MediaItem] {
         (tools.files?.entries ?? [])
-            .filter { !$0.dir && MediaKind.isNativeVideo($0.ext) }
+            .filter { !$0.dir && MediaKind.isVideo($0.ext) }
             .map { $0.media }
     }
 
@@ -105,7 +105,7 @@ struct FileManagerView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 8) {
+                LazyVStack(spacing: 8) {
                     spaceCard
                     searchBar
                     filterChips
@@ -126,6 +126,10 @@ struct FileManagerView: View {
                 .padding(.bottom, 28)
             }
             .background(AuroraBackground(accent: accent).opacity(0.9))
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                MiniPlayerBar()
+                    .environmentObject(theme)
+            }
             .navigationTitle(isSearching ? "Поиск по SSD" : titleForPath)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -352,7 +356,7 @@ struct FileManagerView: View {
     }
 
     private var searchSection: some View {
-        VStack(spacing: 6) {
+        LazyVStack(spacing: 6) {
             HStack {
                 Text(searching ? "Ищу…" : "Найдено \(searchResults.count)\(searchTruncated ? "+" : "")")
                     .font(.system(size: 9.5, weight: .semibold))
@@ -659,7 +663,7 @@ struct FileManagerView: View {
                             toast = "Добавлено в очередь"
                         } label: { Label("В очередь", systemImage: "text.badge.plus") }
                     }
-                    if media.isNativeVideo {
+                    if media.isVideo {
                         Button {
                             start(media)
                         } label: { Label("Смотреть здесь", systemImage: "play.rectangle") }
@@ -667,11 +671,11 @@ struct FileManagerView: View {
                             player.clearPosition(for: media.path)
                             Haptics.success()
                         } label: { Label("Забыть позицию", systemImage: "gobackward") }
-                    }
-                    if media.isForeignVideo {
-                        Button {
-                            start(media)
-                        } label: { Label("Открыть в SenPlayer / VLC", systemImage: "play.rectangle.on.rectangle") }
+                        if media.isForeignVideo {
+                            Button {
+                                externalItem = media
+                            } label: { Label("Во внешнем плеере", systemImage: "play.rectangle.on.rectangle") }
+                        }
                     }
                     if !media.isAudio && !media.isVideo {
                         Button {
@@ -725,7 +729,7 @@ struct FileManagerView: View {
         }
         .padding(.horizontal, 11)
         .padding(.vertical, 8)
-        .glassCard(corner: 14, padding: 0)
+        .listRowSurface(corner: 14, tint: mediaTint, active: isCurrent)
         .contentShape(Rectangle())
         .onTapGesture {
             if entry.dir {
@@ -740,21 +744,19 @@ struct FileManagerView: View {
 
     // MARK: - Запуск
 
-    /// Музыка — очередь папки, MP4/MOV/M4V — здешний плеер, MKV/AVI — внешний.
+    /// Музыка — очередь папки, любое видео — здешний экран (AVPlayer или VLCKit).
     private func start(_ media: MediaItem) {
         library.noteOpened(media)
         if media.isAudio {
             let queue = audioQueue.isEmpty ? [media] : audioQueue
             player.play(items: queue, startingAt: media)
-        } else if media.isNativeVideo {
+        } else {
             let saved = player.savedPosition(for: media.path)
             if saved > 5 {
                 resumeItem = media
             } else {
                 startVideo(media, from: 0)
             }
-        } else {
-            externalItem = media
         }
     }
 

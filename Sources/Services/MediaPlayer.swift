@@ -10,13 +10,15 @@ import UIKit
 enum MediaKind {
     static let audio: Set<String> = ["flac", "alac", "m4a", "mp3", "wav", "aac", "aif", "aiff", "ogg", "opus"]
     static let nativeVideo: Set<String> = ["mp4", "m4v", "mov"]
-    static let foreignVideo: Set<String> = ["mkv", "avi", "ts", "wmv", "webm"]
+    /// Всё, что AVPlayer не открывает, а встроенный движок VLCKit — открывает.
+    static let foreignVideo: Set<String> = ["mkv", "avi", "ts", "wmv", "webm", "flv", "m2ts", "mpg", "mpeg", "3gp", "ogv"]
 
     static func isAudio(_ ext: String) -> Bool { audio.contains(ext.lowercased()) }
     static func isNativeVideo(_ ext: String) -> Bool { nativeVideo.contains(ext.lowercased()) }
     static func isForeignVideo(_ ext: String) -> Bool { foreignVideo.contains(ext.lowercased()) }
     static func isVideo(_ ext: String) -> Bool { isNativeVideo(ext) || isForeignVideo(ext) }
-    static func isPlayable(_ ext: String) -> Bool { isAudio(ext) || isNativeVideo(ext) }
+    /// С v3.3.1 в приложении есть VLCKit, поэтому играется любое видео.
+    static func isPlayable(_ ext: String) -> Bool { isAudio(ext) || isVideo(ext) }
 }
 
 /// Один файл в очереди плеера.
@@ -107,6 +109,16 @@ enum RepeatMode: String {
     var isOn: Bool { self != .off }
 }
 
+// MARK: - Быстрые часы воспроизведения
+
+/// Отдельный лёгкий объект для позиции и длительности: тик каждые 0.5 с обновляет
+/// только полоски прогресса, а не весь экран со списком из 400 строк (120 Гц).
+@MainActor
+final class PlaybackClock: ObservableObject {
+    @Published var position: Double = 0
+    @Published var duration: Double = 0
+}
+
 // MARK: - Плеер
 
 /// Единый плеер приложения: музыка с SSD в оригинальном качестве, видео в AVPlayer,
@@ -120,9 +132,20 @@ final class MediaPlayer: ObservableObject {
     @Published private(set) var queue: [MediaItem] = []
     @Published private(set) var index = 0
     @Published private(set) var isPlaying = false
+    /// Крутилка только до первого кадра: как только трек пошёл — всегда чёткая кнопка.
     @Published private(set) var isBuffering = false
-    @Published private(set) var duration: Double = 0
-    @Published private(set) var position: Double = 0
+    /// Прогресс вынесен в отдельный объект, чтобы тик не перерисовывал списки.
+    let clock = PlaybackClock()
+    var position: Double {
+        get { clock.position }
+        set { clock.position = newValue }
+    }
+    var duration: Double {
+        get { clock.duration }
+        set { clock.duration = newValue }
+    }
+    /// true, когда видео играет встроенный VLCKit, а не AVPlayer.
+    @Published private(set) var isVLCVideo = false
     @Published private(set) var quality: AudioQuality?
     @Published var shuffle = false
     @Published var repeatMode: RepeatMode = .off
@@ -135,7 +158,12 @@ final class MediaPlayer: ObservableObject {
     // v3.3: обложка, текст, таймер сна и очередь
     @Published private(set) var artwork: UIImage?
     @Published private(set) var lyrics: [LyricLine] = []
+    /// Простой текст без таймкодов (из тегов или LRCLIB) — когда синхронного текста нет.
+    @Published private(set) var plainLyrics: String?
     @Published private(set) var lyricIndex = -1
+    private var hasStartedPlayback = false
+    /// Начали смотреть через VLCKit — дальше вся очередь идёт там же (без двойного звука).
+    private var vlcSession = false
     @Published private(set) var sleepEndDate: Date?
     @Published private(set) var sleepRemaining: Int?
     @Published private(set) var sleepAtEnd = false
@@ -151,6 +179,9 @@ final class MediaPlayer: ObservableObject {
     private var wired = false
     private var wasPlayingBeforeInterruption = false
     private var pendingSeek: Double?
+    private var metaCache: [String: RemoteMeta] = [:]
+    private var lyricsCache: [String: ([LyricLine], String?)] = [:]
+    private var lrclibMisses: [String: Bool] = [:]
 
     private init() {
         player.actionAtItemEnd = .pause
@@ -239,10 +270,6 @@ final class MediaPlayer: ObservableObject {
     private func startCurrent() {
         guard index >= 0, index < queue.count else { return }
         let item = queue[index]
-        guard let asset = asset(for: item) else {
-            errorText = "Неверный адрес файла"
-            return
-        }
         if let old = current, old.isVideo, old.path != item.path {
             clearPosition(for: old.path)
         }
@@ -254,11 +281,29 @@ final class MediaPlayer: ObservableObject {
         duration = 0
         position = 0
         errorText = nil
-        isBuffering = true
-        artwork = ArtworkCache.shared.image(for: item.folderPath)
+        hasStartedPlayback = false
+        isBuffering = item.isAudio
+        artwork = ArtworkCache.shared.image(for: Self.artKey(item))
         lyrics = []
+        plainLyrics = nil
         lyricIndex = -1
-
+        if item.isForeignVideo || vlcSession {
+            // MKV/AVI/TS/WMV/FLV — встроенный VLCKit, AVPlayer трогать не нужно.
+            if item.isForeignVideo { vlcSession = true }
+            isVLCVideo = true
+            player.pause()
+            player.replaceCurrentItem(with: nil)
+            isPlaying = false
+            updateNowPlaying()
+            Task { await loadExtras(for: item) }
+            return
+        }
+        isVLCVideo = false
+        guard let asset = asset(for: item) else {
+            errorText = "Неверный адрес файла"
+            isBuffering = false
+            return
+        }
         let playerItem = AVPlayerItem(asset: asset)
         playerItem.preferredForwardBufferDuration = 6
         player.replaceCurrentItem(with: playerItem)
@@ -275,8 +320,21 @@ final class MediaPlayer: ObservableObject {
         Task { await loadExtras(for: item) }
     }
 
+    /// Перевести текущее видео (даже MP4) на встроенный VLCKit: AVPlayer замолкает.
+    func switchToVLC() {
+        guard current != nil else { return }
+        vlcSession = true
+        isVLCVideo = true
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        isPlaying = false
+        isBuffering = false
+        updateNowPlaying()
+    }
+
     func toggle() {
         guard current != nil else { return }
+        if isVLCVideo { return }  // видео в VLCKit управляет свой экран
         if isPlaying {
             player.pause()
             isPlaying = false
@@ -383,9 +441,16 @@ final class MediaPlayer: ObservableObject {
         queue = []
         index = 0
         isPlaying = false
+        isBuffering = false
+        isVLCVideo = false
+        vlcSession = false
         position = 0
         duration = 0
         quality = nil
+        artwork = nil
+        lyrics = []
+        plainLyrics = nil
+        lyricIndex = -1
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
     }
 
@@ -558,46 +623,219 @@ final class MediaPlayer: ObservableObject {
         _ = await (art, song)
     }
 
+    static func artKey(_ item: MediaItem) -> String { "art:" + item.path }
+
+    /// Обложка: теги в файле (роутер) → cover.jpg в папке → iTunes. Всё в памяти.
     private func loadArtwork(for item: MediaItem) async {
-        let folder = item.folderPath
-        if let cached = ArtworkCache.shared.image(for: folder) {
-            if current == item { artwork = cached }
+        let key = Self.artKey(item)
+        if let cached = ArtworkCache.shared.image(for: key) {
+            if current?.path == item.path { artwork = cached }
             return
         }
-        if ArtworkCache.shared.isMissing(folder) { return }
-        guard let listing = await folderEntries(folder),
-              let cover = MediaArtwork.find(in: listing) else {
-            ArtworkCache.shared.markMissing(folder)
+        if ArtworkCache.shared.isMissing(key) { return }
+        var image: UIImage?
+        if let url = coverURL(for: item),
+           let (data, response) = try? await URLSession.shared.data(from: url),
+           (response as? HTTPURLResponse)?.statusCode == 200,
+           let loaded = UIImage(data: data) {
+            image = loaded
+        }
+        if image == nil { image = await folderArtwork(for: item) }
+        if image == nil { image = await iTunesArtwork(for: item) }
+        guard let image else {
+            ArtworkCache.shared.markMissing(key)
             return
         }
-        guard let url = downloadURL(path: cover.path),
-              let (data, _) = try? await URLSession.shared.data(from: url),
-              let image = UIImage(data: data) else { return }
-        ArtworkCache.shared.store(image, for: folder)
-        if current == item {
+        ArtworkCache.shared.store(image, for: key)
+        if current?.path == item.path {
             artwork = image
             updateNowPlaying()
         }
     }
 
+    /// GET /cover/<путь> — обложка прямо из FLAC/MP3/M4A (медиа-сервер v3.3.1).
+    func coverURL(for item: MediaItem) -> URL? {
+        routerURL(kind: "cover", item: item)
+    }
+
+    private func routerURL(kind: String, item: MediaItem) -> URL? {
+        var link = "\(baseURL):8095/\(kind)/\(MediaPlayer.encodePath(item.path))"
+        let token = mediaToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !token.isEmpty {
+            let t = token.addingPercentEncoding(withAllowedCharacters: MediaPlayer.querySet) ?? ""
+            link += "?t=\(t)"
+        }
+        return URL(string: link)
+    }
+
+    /// Обложка из папки: cover.jpg / folder.jpg / front.png и похожие.
+    private func folderArtwork(for item: MediaItem) async -> UIImage? {
+        let folder = item.folderPath
+        let key = "folder:" + folder
+        if let cached = ArtworkCache.shared.image(for: key) { return cached }
+        guard let listing = await folderEntries(folder),
+              let cover = MediaArtwork.find(in: listing),
+              let url = downloadURL(path: cover.path),
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let image = UIImage(data: data) else { return nil }
+        ArtworkCache.shared.store(image, for: key)
+        return image
+    }
+
+    // MARK: - Метаданные из файла
+
+    struct RemoteMeta {
+        var title = ""
+        var artist = ""
+        var album = ""
+        var lyrics = ""
+        var hasCover = false
+    }
+
+    /// GET /meta/<путь>: title, artist, album, lyrics из тегов самого файла.
+    func remoteMeta(for item: MediaItem) async -> RemoteMeta? {
+        if let cached = metaCache[item.path] { return cached }
+        guard let url = routerURL(kind: "meta", item: item),
+              let (data, response) = try? await URLSession.shared.data(from: url),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else { return nil }
+        var meta = RemoteMeta()
+        meta.title = (object["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        meta.artist = (object["artist"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        meta.album = (object["album"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        meta.lyrics = object["lyrics"] as? String ?? ""
+        meta.hasCover = object["has_cover"] as? Bool ?? false
+        metaCache[item.path] = meta
+        if current?.path == item.path { updateNowPlaying() }
+        return meta
+    }
+
+    /// «Artist - Title.flac» → артист и название, если в тегах пусто.
+    private func identity(for item: MediaItem, meta: RemoteMeta?) -> (artist: String, title: String) {
+        var artist = meta?.artist ?? ""
+        var title = meta?.title ?? ""
+        let base = item.title.trimmingCharacters(in: .whitespaces)
+        if let dash = base.range(of: " - ") {
+            let left = String(base[..<dash.lowerBound]).trimmingCharacters(in: .whitespaces)
+            let right = String(base[dash.upperBound...]).trimmingCharacters(in: .whitespaces)
+            if artist.isEmpty { artist = left }
+            if title.isEmpty { title = right }
+        } else if title.isEmpty {
+            title = base
+        }
+        return (artist, title)
+    }
+
+    /// Обложка из iTunes Search API (600×600), если в файле и папке её нет.
+    private func iTunesArtwork(for item: MediaItem) async -> UIImage? {
+        let meta = await remoteMeta(for: item)
+        let pair = identity(for: item, meta: meta)
+        guard !pair.title.isEmpty else { return nil }
+        var components = URLComponents(string: "https://itunes.apple.com/search")
+        components?.queryItems = [
+            URLQueryItem(name: "term", value: (pair.artist + " " + pair.title)
+                .trimmingCharacters(in: .whitespaces)),
+            URLQueryItem(name: "entity", value: "song"),
+            URLQueryItem(name: "limit", value: "1")
+        ]
+        guard let url = components?.url,
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let results = root["results"] as? [[String: Any]],
+              let first = results.first,
+              let small = first["artworkUrl100"] as? String,
+              let big = URL(string: small.replacingOccurrences(of: "100x100bb", with: "600x600bb")),
+              let (imageData, _) = try? await URLSession.shared.data(from: big)
+        else { return nil }
+        return UIImage(data: imageData)
+    }
+
+    // MARK: - Текст песни
+
     private func loadLyrics(for item: MediaItem) async {
         guard item.isAudio else { return }
+        if let cached = lyricsCache[item.path] {
+            if current?.path == item.path {
+                lyrics = cached.lines
+                plainLyrics = cached.plain
+                lyricIndex = -1
+            }
+            return
+        }
+        // 1. файл .lrc рядом с треком
+        if let text = await lrcFile(for: item) {
+            let parsed = LyricsParser.parse(text)
+            if !parsed.isEmpty {
+                store(parsed, plain: nil, for: item)
+                return
+            }
+        }
+        // 2. текст в тегах самого файла (VORBIS_COMMENT / USLT / ©lyr)
+        if let meta = await remoteMeta(for: item), !meta.lyrics.isEmpty {
+            let parsed = LyricsParser.parse(meta.lyrics)
+            if !parsed.isEmpty {
+                store(parsed, plain: nil, for: item)
+            } else {
+                store([], plain: meta.lyrics, for: item)
+            }
+            return
+        }
+        // 3. LRCLIB — общая база синхронных текстов
+        if let found = await lrclib(for: item) {
+            let parsed = found.synced.isEmpty ? [] : LyricsParser.parse(found.synced)
+            store(parsed, plain: found.plain, for: item)
+        }
+    }
+
+    private func store(_ lines: [LyricLine], plain: String?, for item: MediaItem) {
+        lyricsCache[item.path] = (lines, plain)
+        guard current?.path == item.path else { return }
+        lyrics = lines
+        plainLyrics = plain?.isEmpty == true ? nil : plain
+        lyricIndex = -1
+    }
+
+    private func lrcFile(for item: MediaItem) async -> String? {
         let folder = item.folderPath
-        guard let listing = await folderEntries(folder) else { return }
+        guard let listing = await folderEntries(folder) else { return nil }
         let base = (item.name as NSString).deletingPathExtension.lowercased()
         guard let lrc = listing.first(where: {
             !$0.dir && $0.ext.lowercased() == "lrc"
                 && ($0.name as NSString).deletingPathExtension.lowercased() == base
-        }) else { return }
-        guard let url = downloadURL(path: lrc.path),
-              let (data, _) = try? await URLSession.shared.data(from: url),
-              let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1)
-        else { return }
-        let parsed = LyricsParser.parse(text)
-        if current == item {
-            lyrics = parsed
-            lyricIndex = -1
+        }), let url = downloadURL(path: lrc.path),
+              let (data, _) = try? await URLSession.shared.data(from: url)
+        else { return nil }
+        return String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1)
+    }
+
+    /// LRCLIB: syncedLyrics в формате LRC, plainLyrics как обычный текст.
+    private func lrclib(for item: MediaItem) async -> (synced: String, plain: String?)? {
+        guard lrclibMisses[item.path] == nil else { return nil }
+        let meta = await remoteMeta(for: item)
+        let pair = identity(for: item, meta: meta)
+        guard !pair.title.isEmpty else { return nil }
+        var components = URLComponents(string: "https://lrclib.net/api/get")
+        components?.queryItems = [
+            URLQueryItem(name: "artist_name", value: pair.artist),
+            URLQueryItem(name: "track_name", value: pair.title)
+        ]
+        guard let url = components?.url,
+              let (data, response) = try? await URLSession.shared.data(from: url)
+        else { return nil }
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
+            lrclibMisses[item.path] = true
+            return nil
         }
+        let synced = root["syncedLyrics"] as? String ?? ""
+        let plain = root["plainLyrics"] as? String
+        if synced.isEmpty && (plain ?? "").isEmpty {
+            lrclibMisses[item.path] = true
+            return nil
+        }
+        return (synced, plain)
     }
 
     private func folderEntries(_ folder: String) async -> [FileEntry]? {
@@ -656,6 +894,17 @@ final class MediaPlayer: ObservableObject {
                 if seconds.isFinite { self.position = seconds }
                 let total = self.player.currentItem?.duration.seconds ?? 0
                 if total.isFinite && total > 0 { self.duration = total }
+                // Спиннер — только пока не пошёл первый кадр. Дальше всегда чёткая кнопка.
+                let status = self.player.timeControlStatus
+                if status == .playing || (seconds.isFinite && seconds > 0.4) {
+                    self.hasStartedPlayback = true
+                }
+                if self.player.currentItem?.status == .failed {
+                    self.isBuffering = false
+                } else {
+                    self.isBuffering = (status == .waitingToPlayAtSpecifiedRate)
+                        && !self.hasStartedPlayback
+                }
                 if let target = self.pendingSeek, self.player.currentItem?.status == .readyToPlay {
                     self.pendingSeek = nil
                     self.player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
@@ -747,11 +996,13 @@ final class MediaPlayer: ObservableObject {
 
     private func updateNowPlaying() {
         guard let item = current else { return }
+        let meta = metaCache[item.path]
+        let artist = (meta?.artist.isEmpty == false) ? (meta?.artist ?? "") : "SSD · Flint 4"
+        let album = (meta?.album.isEmpty == false) ? (meta?.album ?? "") : item.folder
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: item.title,
-            MPMediaItemPropertyAlbumTitle: item.folder,
-            MPMediaItemPropertyArtist: (quality?.shortText.isEmpty == false)
-                ? (quality?.shortText ?? "") : "SSD · Flint 4",
+            MPMediaItemPropertyAlbumTitle: album,
+            MPMediaItemPropertyArtist: artist,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
         ]

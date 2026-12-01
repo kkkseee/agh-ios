@@ -33,6 +33,23 @@ targets:
         product: NIOCore
       - package: SwiftNIOSSH
         product: NIOSSH
+      # MobileVLCKit подключается через FRAMEWORK_SEARCH_PATHS (Scripts/fetch_vlckit.sh),
+      # поэтому здесь только системные фреймворки и библиотеки.
+      - sdk: QuartzCore.framework
+      - sdk: CoreText.framework
+      - sdk: AVFoundation.framework
+      - sdk: Security.framework
+      - sdk: CFNetwork.framework
+      - sdk: AudioToolbox.framework
+      - sdk: OpenGLES.framework
+      - sdk: CoreGraphics.framework
+      - sdk: VideoToolbox.framework
+      - sdk: CoreMedia.framework
+      - sdk: libc++.tbd
+      - sdk: libz.tbd
+      - sdk: libbz2.tbd
+      - sdk: libiconv.tbd
+      - sdk: libxml2.tbd
     settings:
       base:
         # Use the hand-written Info.plist as-is. Do NOT use the `info:` block here:
@@ -43,10 +60,25 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         PRODUCT_BUNDLE_IDENTIFIER: com.fibeo.aghmanager
         PRODUCT_NAME: AdGuardHomeManager
-        MARKETING_VERSION: "3.3"
-        CURRENT_PROJECT_VERSION: "21"
+        MARKETING_VERSION: "3.3.1"
+        CURRENT_PROJECT_VERSION: "22"
         SWIFT_VERSION: "5.9"
         CODE_SIGNING_ALLOWED: "NO"
         CODE_SIGNING_REQUIRED: "NO"
         CODE_SIGN_IDENTITY: ""
         ENABLE_USER_SCRIPT_SANDBOXING: "NO"
+        # Встроенный VLCKit: фреймворк скачивается перед сборкой в Frameworks/.
+        FRAMEWORK_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Frameworks"
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/Frameworks"
+        # VLCKit использует категории Objective-C — без -ObjC они «теряются».
+        OTHER_LDFLAGS: "-ObjC -framework MobileVLCKit"
+    preBuildScripts:
+      - name: "Fetch MobileVLCKit"
+        script: |
+          "$SRCROOT/Scripts/fetch_vlckit.sh"
+        basedOnDependencyAnalysis: false
+    postBuildScripts:
+      - name: "Embed MobileVLCKit"
+        script: |
+          "$SRCROOT/Scripts/embed_vlckit.sh"
+        basedOnDependencyAnalysis: false

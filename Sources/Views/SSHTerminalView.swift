@@ -76,10 +76,13 @@ final class SSHSession: ObservableObject {
             authenticationMethod: { .ed25519(username: userName, privateKey: key) },
             hostKeyValidator: .acceptAnything()
         )
-        // dropbear на OpenWrt не умеет aes-gcm (только chacha20-poly1305/aes-ctr),
-        // а SwiftNIOSSH по умолчанию предлагает aes-gcm — отсюда keyExchangeNegotiationFailure.
-        // .all добавляет AES128CTR и group14-sha256 из Citadel.
-        settings.algorithms = .all
+        // dropbear на OpenWrt не умеет aes-gcm и curve25519-обмен: нужен ровно
+        // aes128-ctr + diffie-hellman-group14-sha256. Минимальный точный набор
+        // вместо .all — меньше вариантов для сбоя при рукопожатии.
+        var algorithms = SSHAlgorithms()
+        algorithms.transportProtectionSchemes = .add([AES128CTR.self])
+        algorithms.keyExchangeAlgorithms = .add([DiffieHellmanGroup14Sha256.self])
+        settings.algorithms = algorithms
         do {
             let connected = try await SSHClient.connect(to: settings)
             client = connected
@@ -187,13 +190,15 @@ struct TerminalHostView: UIViewRepresentable {
     @ObservedObject var bridge: TerminalBridge
 
     func makeUIView(context: Context) -> TerminalView {
-        let view = TerminalView(frame: .zero)
-        view.terminalDelegate = bridge
+        // Ненулевой стартовый размер: SwiftTerm считает колонки и строки из frame,
+        // и с нулевым прямоугольником терминал может уронить приложение при открытии.
+        let view = TerminalView(frame: CGRect(x: 0, y: 0, width: 360, height: 560))
         view.backgroundColor = UIColor(red: 0.05, green: 0.06, blue: 0.09, alpha: 1)
         if let font = UIFont(name: "Menlo", size: 12) {
             view.setFonts(normal: font, bold: UIFont(name: "Menlo-Bold", size: 12) ?? font,
                           italic: font, boldItalic: font)
         }
+        view.terminalDelegate = bridge
         bridge.terminal = view
         return view
     }
@@ -245,23 +250,26 @@ struct SSHTerminalView: View {
             .background(Color(red: 0.04, green: 0.05, blue: 0.07).ignoresSafeArea())
             .navigationTitle("SSH · Flint 4")
             .navigationBarTitleDisplayMode(.inline)
-            // тёмный фон терминала — заголовок и кнопки делаем белыми и читаемыми
+            // Тёмная шапка без preferredColorScheme: сама сцена остаётся системной,
+            // а кнопки и заголовок явно белые и читаемые.
             .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbarBackground(Color(red: 0.05, green: 0.06, blue: 0.09), for: .navigationBar)
             .toolbarBackground(.visible, for: .navigationBar)
-            .preferredColorScheme(.dark)
+            .tint(.white)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Закрыть") {
                         session.disconnect()
                         dismiss()
                     }
+                    .foregroundStyle(.white)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         showKeySheet = true
                     } label: {
                         Image(systemName: "key")
+                            .foregroundStyle(.white)
                     }
                 }
             }
@@ -275,6 +283,10 @@ struct SSHTerminalView: View {
                 session.host = tools.baseURL
                     .replacingOccurrences(of: "http://", with: "")
                     .replacingOccurrences(of: "https://", with: "")
+                // Даём экрану полностью отрисоваться: рукопожатие SSH не должно
+                // совпадать с первым кадром открытия терминала.
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard !Task.isCancelled else { return }
                 if keys.hasKey {
                     session.connect(cols: bridge.columns, rows: bridge.rows)
                 } else {

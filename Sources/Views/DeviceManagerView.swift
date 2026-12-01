@@ -68,7 +68,7 @@ struct DeviceManagerView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 10) {
+                LazyVStack(spacing: 10) {
                     summary
                     ForEach(visible) { device in
                         deviceRow(device)
@@ -233,7 +233,7 @@ struct DeviceDetailView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 12) {
+                LazyVStack(spacing: 12) {
                     header
                     quickTogglesCard
                     identityCard

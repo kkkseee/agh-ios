@@ -65,6 +65,8 @@ struct AuroraBackground: View {
             }
             .ignoresSafeArea()
         }
+        // Один раз растрируем свечение на GPU: блюры больше не пересчитываются каждый кадр.
+        .drawingGroup()
         .allowsHitTesting(false)
     }
 }
@@ -123,6 +125,20 @@ extension View {
     /// Прозрачный фон списка, чтобы сквозь него было видно свечение.
     func glassListBackground() -> some View {
         scrollContentBackground(.hidden)
+    }
+
+    /// Лёгкая подложка строки списка: без материала и теней — сотни строк
+    /// скроллятся плавно на 120 Гц.
+    func listRowSurface(corner: CGFloat = 12, tint: Color? = nil, active: Bool = false) -> some View {
+        let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
+        return self
+            .background {
+                shape.fill(active ? Color.primary.opacity(0.08) : Color.primary.opacity(0.04))
+            }
+            .overlay {
+                shape.strokeBorder(tint?.opacity(active ? 0.40 : 0.0) ?? Color.primary.opacity(0.05),
+                                   lineWidth: 0.7)
+            }
     }
 }
 
