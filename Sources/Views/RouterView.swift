@@ -91,6 +91,9 @@ struct RouterView: View {
     @State private var toolSheet: ToolSheet?
     @State private var showMagnet = false
     @State private var magnetText = ""
+    // v3.3
+    @State private var showSiteFix = false
+    @State private var showTorrentSearch = false
 
     private var base: String {
         if let url = client.config?.routerURL, !url.isEmpty { return url }
@@ -126,6 +129,8 @@ struct RouterView: View {
 
                             statusCard
                                 .id(RouterSection.status.rawValue)
+                            siteFixCard
+                            HomeScenariosCard()
                             externalIPCard
                             wifiCard
                             ModulesHubCard(sheet: $toolSheet)
@@ -279,6 +284,13 @@ struct RouterView: View {
                 .toolSheets($toolSheet)
                 .sheet(isPresented: $showMagnet) {
                     magnetSheet
+                }
+                .sheet(isPresented: $showSiteFix) {
+                    SiteFixView()
+                }
+                .sheet(isPresented: $showTorrentSearch) {
+                    TorrentSearchView()
+                        .environmentObject(router)
                 }
             }
         }
@@ -781,6 +793,38 @@ struct RouterView: View {
     }
 
     // MARK: - Роутер
+
+    private var siteFixCard: some View {
+        Button {
+            Haptics.tap()
+            showSiteFix = true
+        } label: {
+            HStack(spacing: 10) {
+                ZStack {
+                    Circle().fill(Color.green.opacity(0.16)).frame(width: 36, height: 36)
+                    Image(systemName: "wrench.and.screwdriver.fill")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(.green)
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Починить сайт")
+                        .font(.system(size: 12.5, weight: .semibold))
+                    Text("домен → AGH, NextDNS и маршрут OpenClash: исправление в 1 тап")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .glassCard(corner: 16, tint: .green, padding: 0)
+        }
+        .buttonStyle(.plain)
+    }
 
     private var statusCard: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -1318,6 +1362,18 @@ struct RouterView: View {
                 }
                 Spacer()
                 if router.isLoadingTorrents { ProgressView().controlSize(.small) }
+                Button {
+                    Haptics.tap()
+                    showTorrentSearch = true
+                } label: {
+                    Label("Поиск", systemImage: "magnifyingglass")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .foregroundStyle(.purple)
+                        .glassPill(tint: .purple, active: false)
+                }
+                .buttonStyle(.plain)
                 Button {
                     Haptics.tap()
                     magnetText = UIPasteboard.general.string ?? ""

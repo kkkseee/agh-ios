@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - Пульт ноутбука
 
@@ -296,6 +297,7 @@ struct PCControlView: View {
 
 struct ConnectionsRadarView: View {
     @EnvironmentObject var tools: ToolsClient
+    @EnvironmentObject var client: AGHClient
     @EnvironmentObject var theme: ThemeSettings
     @Environment(\.dismiss) private var dismiss
 
@@ -391,15 +393,52 @@ struct ConnectionsRadarView: View {
     private func connectionCard(_ row: ConnectionRow) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
-                Text(row.host.isEmpty ? row.destination : row.host)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .lineLimit(1)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(row.host.isEmpty ? row.destination : row.host)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .lineLimit(1)
+                    if let name = tools.aghNameResolver?(row.source), !name.isEmpty {
+                        Text("\(name) · \(row.source)")
+                            .font(.system(size: 9))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
                 if !row.port.isEmpty {
                     Text(":" + row.port)
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 4)
+                if !row.host.isEmpty {
+                    Menu {
+                        Button {
+                            Haptics.warning()
+                            Task { await client.toggleBlockDomain(row.host, block: true) }
+                        } label: {
+                            Label("Заблокировать \(row.host) в AGH", systemImage: "hand.raised.fill")
+                        }
+                        Button {
+                            UIPasteboard.general.string = row.host
+                            Haptics.success()
+                        } label: {
+                            Label("Скопировать домен", systemImage: "doc.on.doc")
+                        }
+                        Button {
+                            Haptics.warning()
+                            Task {
+                                _ = await tools.closeConnection(row.id)
+                                await tools.loadConnections()
+                            }
+                        } label: {
+                            Label("Закрыть соединение", systemImage: "scissors")
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 Button {
                     Haptics.warning()
                     Task {

@@ -650,3 +650,73 @@ final class RouterClient: ObservableObject {
         Haptics.success()
     }
 }
+
+// MARK: - v3.3: поиск торрентов и отправка в qBittorrent
+
+struct TorrentHit: Decodable, Identifiable, Hashable {
+    var name: String
+    var infoHash: String
+    var magnet: String
+    var size: Int
+    var sizeText: String
+    var seeders: Int
+    var leechers: Int
+    var category: String
+    var uploader: String
+
+    var id: String { infoHash }
+
+    var isVideo: Bool { category.hasPrefix("2") }
+}
+
+struct TorrentSearchResponse: Decodable {
+    var ok: Bool?
+    var q: String?
+    var cat: String?
+    var results: [TorrentHit]?
+    var total: Int?
+    var error: String?
+}
+
+extension RouterClient {
+    /// Поиск без паролей: роутер спрашивает публичный JSON APIBay и отдаёт список.
+    func searchTorrents(_ query: String, cat: String = "movie") async -> [TorrentHit] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard q.count >= 2 else { return [] }
+        let enc = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        do {
+            let data = try await send("/cgi-bin/qbit?action=search&q=\(enc)&cat=\(cat)&limit=30",
+                                      timeout: 30)
+            let res = try decode(TorrentSearchResponse.self, from: data)
+            if res.ok == false {
+                message = res.error ?? "поиск не ответил"
+                return []
+            }
+            return res.results ?? []
+        } catch {
+            message = NetworkErrorFilter.message(for: error) ?? "поиск недоступен"
+            return []
+        }
+    }
+
+    /// Отправляет magnet в qBittorrent. Возвращает текст ошибки или nil при успехе.
+    func addTorrent(magnet: String, savePath: String) async -> String? {
+        do {
+            let data = try await send("/cgi-bin/qbit", method: "POST",
+                                      body: ["action": "add", "magnet": magnet,
+                                             "savepath": savePath], timeout: 60)
+            let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            if (obj?["ok"] as? Bool) == true {
+                Haptics.success()
+                message = "Торрент добавлен"
+                await loadTorrents()
+                return nil
+            }
+            Haptics.error()
+            return (obj?["error"] as? String) ?? "не добавилось"
+        } catch {
+            Haptics.error()
+            return NetworkErrorFilter.message(for: error) ?? "нет связи с роутером"
+        }
+    }
+}
