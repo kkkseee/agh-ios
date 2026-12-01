@@ -427,6 +427,22 @@ final class ToolsClient: ObservableObject {
         return url("/cgi-bin/files?action=download&path=\(enc)")
     }
 
+    /// Поиск по всей медиатеке SSD (CGI `action=search`).
+    func searchMedia(_ query: String, kind: String = "all", limit: Int = 100) async -> [FileEntry] {
+        let trimmed = query.trimmingCharacters(in: .whitespaces)
+        guard trimmed.count >= 2 else { return [] }
+        let q = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        do {
+            let res = try await get(MediaSearchResponse.self,
+                                    "/cgi-bin/files?action=search&q=\(q)&kind=\(kind)&limit=\(limit)",
+                                    timeout: 20)
+            return res.entries ?? []
+        } catch {
+            fail("files_search", error)
+            return []
+        }
+    }
+
     // MARK: - ПК
 
     func loadPC() async {

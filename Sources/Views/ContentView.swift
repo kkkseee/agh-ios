@@ -67,6 +67,8 @@ struct ContentView: View {
         let base = (client.config?.routerURL.isEmpty == false ? client.config?.routerURL : nil)
             ?? "http://192.168.8.1"
         if tools.baseURL != base { tools.baseURL = base }
+        // тот же адрес роутера нужен плееру для Range-потоков с SSD
+        if MediaPlayer.shared.baseURL != base { MediaPlayer.shared.baseURL = base }
         tools.aghNameResolver = { ip in client.deviceName(for: ip) }
     }
 
@@ -133,6 +135,12 @@ struct ContentView: View {
         .background(AuroraBackground(accent: theme.accent ?? sourceColor))
         .tint(theme.accent ?? sourceColor)
         .foregroundStyle(theme.text ?? Color.primary)
+        // v3.3: мини-плеер живёт поверх всех вкладок — звук не прерывается.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            MiniPlayerBar()
+                .environmentObject(theme)
+                .animation(.easeInOut(duration: 0.2), value: MediaPlayer.shared.current?.path)
+        }
     }
 
     @ViewBuilder

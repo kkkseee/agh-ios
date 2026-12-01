@@ -1,0 +1,992 @@
+import AVFoundation
+import AudioToolbox
+import MediaPlayer
+import SwiftUI
+import UIKit
+
+// MARK: - Модели медиа
+
+/// Расширения, которые AVPlayer проигрывает нативно (без внешнего плеера).
+enum MediaKind {
+    static let audio: Set<String> = ["flac", "alac", "m4a", "mp3", "wav", "aac", "aif", "aiff", "ogg", "opus"]
+    static let nativeVideo: Set<String> = ["mp4", "m4v", "mov"]
+    static let foreignVideo: Set<String> = ["mkv", "avi", "ts", "wmv", "webm"]
+
+    static func isAudio(_ ext: String) -> Bool { audio.contains(ext.lowercased()) }
+    static func isNativeVideo(_ ext: String) -> Bool { nativeVideo.contains(ext.lowercased()) }
+    static func isForeignVideo(_ ext: String) -> Bool { foreignVideo.contains(ext.lowercased()) }
+    static func isVideo(_ ext: String) -> Bool { isNativeVideo(ext) || isForeignVideo(ext) }
+    static func isPlayable(_ ext: String) -> Bool { isAudio(ext) || isNativeVideo(ext) }
+}
+
+/// Один файл в очереди плеера.
+struct MediaItem: Identifiable, Hashable, Codable {
+    let path: String
+    let name: String
+    let size: Int
+    let ext: String
+
+    var id: String { path }
+    /// «ABBA - Dancing Queen» — имя без расширения.
+    var title: String { (name as NSString).deletingPathExtension }
+    /// Папка файла: «Music» или «2020».
+    var folder: String {
+        let last = (folderPath as NSString).lastPathComponent
+        return last.isEmpty ? "SSD" : last
+    }
+    /// Полный путь папки внутри SSD: «Music/ABBA».
+    var folderPath: String { (path as NSString).deletingLastPathComponent }
+    var isAudio: Bool { MediaKind.isAudio(ext) }
+    var isVideo: Bool { MediaKind.isVideo(ext) }
+    var isPlayable: Bool { MediaKind.isPlayable(ext) }
+    var isLossless: Bool { ["flac", "alac", "wav", "aif", "aiff"].contains(ext.lowercased()) }
+
+    var sizeText: String {
+        let f = ByteCountFormatter()
+        f.countStyle = .file
+        return f.string(fromByteCount: Int64(size))
+    }
+}
+
+extension FileEntry {
+    /// Файл из списка SSD как элемент очереди плеера.
+    var media: MediaItem {
+        MediaItem(path: path, name: name, size: size, ext: ext)
+    }
+}
+
+/// Бейдж качества: «FLAC · 24 бит · 96 кГц».
+struct AudioQuality: Equatable {
+    var codec: String = ""
+    var bits: Int?
+    var sampleRate: Int?
+    var channels: Int?
+    var bitrate: Int?
+
+    var isHiRes: Bool { (sampleRate ?? 0) > 48000 || (bits ?? 0) > 16 }
+
+    var shortText: String {
+        var parts: [String] = []
+        if !codec.isEmpty { parts.append(codec) }
+        if let bits { parts.append("\(bits) бит") }
+        if let rate = sampleRate { parts.append(Self.rateText(rate)) }
+        return parts.joined(separator: " · ")
+    }
+
+    var detailText: String {
+        var parts: [String] = []
+        if let channels {
+            parts.append(channels == 1 ? "моно" : (channels == 2 ? "стерео" : "\(channels) кан."))
+        }
+        if let bitrate, bitrate > 0 { parts.append("\(bitrate / 1000) кбит/с") }
+        return parts.joined(separator: " · ")
+    }
+
+    static func rateText(_ hz: Int) -> String {
+        let value = Double(hz) / 1000.0
+        if abs(value.rounded() - value) < 0.01 {
+            return "\(Int(value.rounded())) кГц"
+        }
+        let text = String(format: "%.1f", value).replacingOccurrences(of: ".", with: ",")
+        return "\(text) кГц"
+    }
+}
+
+enum RepeatMode: String {
+    case off, all, one
+
+    var icon: String {
+        switch self {
+        case .off, .all: return "repeat"
+        case .one: return "repeat.1"
+        }
+    }
+
+    var isOn: Bool { self != .off }
+}
+
+// MARK: - Плеер
+
+/// Единый плеер приложения: музыка с SSD в оригинальном качестве, видео в AVPlayer,
+/// фоновое воспроизведение, экран блокировки, мини-плеер и AirPlay.
+@MainActor
+final class MediaPlayer: ObservableObject {
+    static let shared = MediaPlayer()
+
+    // Состояние
+    @Published private(set) var current: MediaItem?
+    @Published private(set) var queue: [MediaItem] = []
+    @Published private(set) var index = 0
+    @Published private(set) var isPlaying = false
+    @Published private(set) var isBuffering = false
+    @Published private(set) var duration: Double = 0
+    @Published private(set) var position: Double = 0
+    @Published private(set) var quality: AudioQuality?
+    @Published var shuffle = false
+    @Published var repeatMode: RepeatMode = .off
+    @Published var errorText: String?
+    /// Токен потоков, если на роутере заведён /root/ghm/media_token.
+    @Published var mediaToken: String = UserDefaults.standard.string(forKey: "agh_media_token") ?? "" {
+        didSet { UserDefaults.standard.set(mediaToken, forKey: "agh_media_token") }
+    }
+
+    // v3.3: обложка, текст, таймер сна и очередь
+    @Published private(set) var artwork: UIImage?
+    @Published private(set) var lyrics: [LyricLine] = []
+    @Published private(set) var lyricIndex = -1
+    @Published private(set) var sleepEndDate: Date?
+    @Published private(set) var sleepRemaining: Int?
+    @Published private(set) var sleepAtEnd = false
+
+    let player = AVPlayer()
+    /// Адрес роутера без порта, например http://192.168.8.1.
+    var baseURL: String = "http://192.168.8.1"
+
+    private var timeObserver: Any?
+    private var endObserver: NSObjectProtocol?
+    private var failObserver: NSObjectProtocol?
+    private var interruptionsObserver: NSObjectProtocol?
+    private var wired = false
+    private var wasPlayingBeforeInterruption = false
+    private var pendingSeek: Double?
+
+    private init() {
+        player.actionAtItemEnd = .pause
+        player.allowsExternalPlayback = true
+        player.automaticallyWaitsToMinimizeStalling = true
+        wire()
+    }
+
+    // MARK: Адреса
+
+    func streamURL(_ item: MediaItem) -> URL? {
+        let base = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        // Медиа-сервер на роутере (:8095) умеет Range/206 — по нему AVPlayer перематывает.
+        var link = "\(base):8095/media/\(MediaPlayer.encodePath(item.path))"
+        let token = mediaToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !token.isEmpty {
+            let t = token.addingPercentEncoding(withAllowedCharacters: MediaPlayer.querySet) ?? ""
+            link += "?t=\(t)"
+        }
+        return URL(string: link)
+    }
+
+    static let querySet: CharacterSet = {
+        var set = CharacterSet.urlQueryAllowed
+        set.remove(charactersIn: "&+=?")
+        return set
+    }()
+
+    /// Кодирует путь по компонентам: пробелы и кириллица не ломают URL.
+    static func encodePath(_ path: String) -> String {
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/?#%")
+        return path.split(separator: "/", omittingEmptySubsequences: false)
+            .map { String($0).addingPercentEncoding(withAllowedCharacters: allowed) ?? "" }
+            .joined(separator: "/")
+    }
+
+    var streamLink: String { current.flatMap { streamURL($0)?.absoluteString } ?? "" }
+
+    /// Заголовки для AVURLAsset: токен уходит заголовком, а не в открытом URL.
+    var streamHeaders: [String: String] {
+        let token = mediaToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        return token.isEmpty ? [:] : ["X-Media-Token": token]
+    }
+
+    private func asset(for item: MediaItem) -> AVURLAsset? {
+        // Офлайн-копия на телефоне всегда приоритетнее: играет без Wi-Fi.
+        if let local = MediaLibrary.shared.localURL(for: item) {
+            return AVURLAsset(url: local)
+        }
+        guard let url = streamURL(item) else { return nil }
+        let headers = streamHeaders
+        if headers.isEmpty {
+            return AVURLAsset(url: url)
+        }
+        return AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
+    }
+
+    // MARK: Управление
+
+    /// Включить папку: играет с выбранного трека и дальше по порядку.
+    func play(items: [MediaItem], startingAt item: MediaItem) {
+        guard item.isPlayable else { return }
+        queue = items.filter { $0.isPlayable }
+        index = queue.firstIndex(of: item) ?? 0
+        startCurrent()
+    }
+
+    func play(_ item: MediaItem) {
+        play(items: [item], startingAt: item)
+    }
+
+    /// Видео с запомненного места: перемотка применяется, как только файл готов.
+    func playVideo(_ item: MediaItem, from seconds: Double = 0) {
+        play(items: [item], startingAt: item)
+        if seconds > 1 {
+            pendingSeek = seconds
+        }
+    }
+
+    /// Перемотка, которая дождётся готовности элемента (для потокового видео).
+    func setPendingSeek(_ seconds: Double) {
+        if seconds > 1 { pendingSeek = seconds }
+    }
+
+    private func startCurrent() {
+        guard index >= 0, index < queue.count else { return }
+        let item = queue[index]
+        guard let asset = asset(for: item) else {
+            errorText = "Неверный адрес файла"
+            return
+        }
+        if let old = current, old.isVideo, old.path != item.path {
+            clearPosition(for: old.path)
+        }
+        if let old = current, old.isAudio, old.path != item.path, duration > 600 {
+            savePosition(position, for: old.path)
+        }
+        current = item
+        quality = nil
+        duration = 0
+        position = 0
+        errorText = nil
+        isBuffering = true
+        artwork = ArtworkCache.shared.image(for: item.folderPath)
+        lyrics = []
+        lyricIndex = -1
+
+        let playerItem = AVPlayerItem(asset: asset)
+        playerItem.preferredForwardBufferDuration = 6
+        player.replaceCurrentItem(with: playerItem)
+        activateAudioSession()
+        player.play()
+        isPlaying = true
+        // аудио длиннее 10 минут продолжаем с места остановки
+        if item.isAudio {
+            let saved = savedPosition(for: item.path)
+            if saved > 30 { pendingSeek = saved }
+        }
+        updateNowPlaying()
+        Task { await probeQuality(item: item, asset: asset) }
+        Task { await loadExtras(for: item) }
+    }
+
+    func toggle() {
+        guard current != nil else { return }
+        if isPlaying {
+            player.pause()
+            isPlaying = false
+        } else {
+            activateAudioSession()
+            player.play()
+            isPlaying = true
+        }
+        updateNowPlaying()
+        Haptics.tap()
+    }
+
+    func pause() {
+        player.pause()
+        isPlaying = false
+        updateNowPlaying()
+    }
+
+    func resume() {
+        guard current != nil else { return }
+        activateAudioSession()
+        player.play()
+        isPlaying = true
+        updateNowPlaying()
+    }
+
+    func next() {
+        guard !queue.isEmpty else { return }
+        if shuffle, queue.count > 1 {
+            var pick = index
+            var guardCount = 0
+            while pick == index && guardCount < 12 {
+                pick = Int.random(in: 0..<queue.count)
+                guardCount += 1
+            }
+            index = pick
+            startCurrent()
+            return
+        }
+        if index + 1 < queue.count {
+            index += 1
+            startCurrent()
+        } else if repeatMode == .all {
+            index = 0
+            startCurrent()
+        } else {
+            player.pause()
+            isPlaying = false
+            updateNowPlaying()
+        }
+    }
+
+    func previous() {
+        guard !queue.isEmpty else { return }
+        if position > 4 {
+            seek(to: 0)
+            return
+        }
+        if index > 0 {
+            index -= 1
+            startCurrent()
+        } else if repeatMode == .all {
+            index = max(0, queue.count - 1)
+            startCurrent()
+        } else {
+            seek(to: 0)
+        }
+    }
+
+    func play(at newIndex: Int) {
+        guard newIndex >= 0, newIndex < queue.count else { return }
+        index = newIndex
+        startCurrent()
+    }
+
+    func seek(to seconds: Double) {
+        let upper = duration > 0 ? duration : seconds
+        let target = max(0, min(seconds, upper))
+        position = target
+        let time = CMTime(seconds: target, preferredTimescale: 600)
+        player.seek(to: time, toleranceBefore: .zero,
+                    toleranceAfter: CMTime(seconds: 0.15, preferredTimescale: 600))
+        updateNowPlaying()
+    }
+
+    func toggleShuffle() {
+        shuffle.toggle()
+        Haptics.select()
+    }
+
+    func cycleRepeat() {
+        switch repeatMode {
+        case .off: repeatMode = .all
+        case .all: repeatMode = .one
+        case .one: repeatMode = .off
+        }
+        Haptics.select()
+    }
+
+    func stop() {
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        current = nil
+        queue = []
+        index = 0
+        isPlaying = false
+        position = 0
+        duration = 0
+        quality = nil
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+    }
+
+    /// Скорость видео: 1x / 1.25x / 1.5x / 2x.
+    func setRate(_ rate: Float) {
+        player.rate = rate
+        if rate > 0 { isPlaying = true }
+        updateNowPlaying()
+    }
+
+    var rate: Float { player.rate }
+
+    // MARK: - ±15 секунд
+
+    func skipForward(_ seconds: Double = 15) {
+        seek(to: position + seconds)
+    }
+
+    func skipBackward(_ seconds: Double = 15) {
+        seek(to: max(0, position - seconds))
+    }
+
+    // MARK: - Очередь
+
+    var upNext: [MediaItem] {
+        guard index + 1 < queue.count else { return [] }
+        return Array(queue[(index + 1)...])
+    }
+
+    /// Следующая серия: следующее видео в папке, если текущее — видео.
+    var nextVideo: MediaItem? {
+        guard let item = current, item.isVideo, index + 1 < queue.count else { return nil }
+        let next = queue[index + 1]
+        return next.isVideo ? next : nil
+    }
+
+    func playNext(_ item: MediaItem) {
+        guard item.isPlayable else { return }
+        if let existing = queue.firstIndex(of: item) {
+            if existing == index { return }
+            let moved = queue.remove(at: existing)
+            if existing < index { index -= 1 }
+            queue.insert(moved, at: min(index + 1, queue.count))
+        } else {
+            if queue.isEmpty {
+                queue = [item]
+                index = 0
+                startCurrent()
+                return
+            }
+            queue.insert(item, at: min(index + 1, queue.count))
+        }
+        Haptics.select()
+    }
+
+    func addToQueue(_ items: [MediaItem]) {
+        let fresh = items.filter { $0.isPlayable && !queue.contains($0) }
+        guard !fresh.isEmpty else { return }
+        if queue.isEmpty {
+            queue = fresh
+            index = 0
+            startCurrent()
+            return
+        }
+        queue.append(contentsOf: fresh)
+        Haptics.select()
+    }
+
+    func removeFromQueue(at position: Int) {
+        guard position >= 0, position < queue.count else { return }
+        if position == index {
+            queue.remove(at: position)
+            if queue.isEmpty {
+                stop()
+                return
+            }
+            index = min(index, queue.count - 1)
+            startCurrent()
+            return
+        }
+        queue.remove(at: position)
+        if position < index { index -= 1 }
+    }
+
+    func moveQueue(from: Int, to: Int) {
+        guard from >= 0, from < queue.count else { return }
+        let item = queue.remove(at: from)
+        var target = to
+        if target > from { target -= 1 }
+        target = max(0, min(queue.count, target))
+        queue.insert(item, at: target)
+        if from == index {
+            index = target
+        } else if from < index && target >= index {
+            index -= 1
+        } else if from > index && target <= index {
+            index += 1
+        }
+    }
+
+    // MARK: - Таймер сна
+
+    enum SleepOption {
+        case minutes(Int)
+        case endOfTrack
+    }
+
+    var sleepActive: Bool { sleepEndDate != nil || sleepAtEnd }
+
+    func setSleep(_ option: SleepOption?) {
+        switch option {
+        case .none:
+            sleepEndDate = nil
+            sleepAtEnd = false
+            sleepRemaining = nil
+            player.volume = 1
+        case .some(.endOfTrack):
+            sleepEndDate = nil
+            sleepAtEnd = true
+            sleepRemaining = nil
+            player.volume = 1
+        case .some(.minutes(let minutes)):
+            sleepAtEnd = false
+            sleepEndDate = Date().addingTimeInterval(Double(minutes) * 60)
+            sleepRemaining = minutes * 60
+            player.volume = 1
+        }
+        Haptics.tap()
+    }
+
+    private func tickSleep() {
+        guard let end = sleepEndDate else { return }
+        let left = end.timeIntervalSinceNow
+        sleepRemaining = max(0, Int(left.rounded()))
+        if left <= 0 {
+            sleepEndDate = nil
+            sleepRemaining = nil
+            player.volume = 1
+            player.pause()
+            isPlaying = false
+            updateNowPlaying()
+            Haptics.warning()
+        } else if left <= 3 {
+            player.volume = Float(max(0.02, left / 3.0))
+        }
+    }
+
+    var sleepText: String? {
+        if sleepAtEnd { return "до конца трека" }
+        guard let left = sleepRemaining else { return nil }
+        let m = left / 60
+        let s = left % 60
+        return String(format: "%d:%02d", m, s)
+    }
+
+    // MARK: - Обложка и текст песни
+
+    private func tickLyrics() {
+        guard !lyrics.isEmpty else { return }
+        var current = -1
+        for (offset, line) in lyrics.enumerated() where line.time <= position + 0.2 {
+            current = offset
+        }
+        if current != lyricIndex { lyricIndex = current }
+    }
+
+    private func loadExtras(for item: MediaItem) async {
+        async let art: Void = loadArtwork(for: item)
+        async let song: Void = loadLyrics(for: item)
+        _ = await (art, song)
+    }
+
+    private func loadArtwork(for item: MediaItem) async {
+        let folder = item.folderPath
+        if let cached = ArtworkCache.shared.image(for: folder) {
+            if current == item { artwork = cached }
+            return
+        }
+        if ArtworkCache.shared.isMissing(folder) { return }
+        guard let listing = await folderEntries(folder),
+              let cover = MediaArtwork.find(in: listing) else {
+            ArtworkCache.shared.markMissing(folder)
+            return
+        }
+        guard let url = downloadURL(path: cover.path),
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let image = UIImage(data: data) else { return }
+        ArtworkCache.shared.store(image, for: folder)
+        if current == item {
+            artwork = image
+            updateNowPlaying()
+        }
+    }
+
+    private func loadLyrics(for item: MediaItem) async {
+        guard item.isAudio else { return }
+        let folder = item.folderPath
+        guard let listing = await folderEntries(folder) else { return }
+        let base = (item.name as NSString).deletingPathExtension.lowercased()
+        guard let lrc = listing.first(where: {
+            !$0.dir && $0.ext.lowercased() == "lrc"
+                && ($0.name as NSString).deletingPathExtension.lowercased() == base
+        }) else { return }
+        guard let url = downloadURL(path: lrc.path),
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1)
+        else { return }
+        let parsed = LyricsParser.parse(text)
+        if current == item {
+            lyrics = parsed
+            lyricIndex = -1
+        }
+    }
+
+    private func folderEntries(_ folder: String) async -> [FileEntry]? {
+        let base = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        let enc = folder.addingPercentEncoding(withAllowedCharacters: MediaPlayer.querySet) ?? ""
+        guard let url = URL(string: "\(base):8089/cgi-bin/files?path=\(enc)") else { return nil }
+        guard let (data, _) = try? await URLSession.shared.data(from: url) else { return nil }
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return (try? decoder.decode(FileListing.self, from: data))?.entries
+    }
+
+    func downloadURL(path: String) -> URL? {
+        let base = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        let enc = path.addingPercentEncoding(withAllowedCharacters: MediaPlayer.querySet) ?? ""
+        var link = "\(base):8089/cgi-bin/files?action=download&path=\(enc)"
+        let token = mediaToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !token.isEmpty {
+            let t = token.addingPercentEncoding(withAllowedCharacters: MediaPlayer.querySet) ?? ""
+            link += "&t=\(t)"
+        }
+        return URL(string: link)
+    }
+
+    // MARK: Позиция для видео
+
+    private func resumeKey(_ path: String) -> String { "media.resume." + path }
+
+    func savedPosition(for path: String) -> Double {
+        UserDefaults.standard.double(forKey: resumeKey(path))
+    }
+
+    func savePosition(_ seconds: Double, for path: String) {
+        if seconds > 5 {
+            UserDefaults.standard.set(seconds, forKey: resumeKey(path))
+        } else {
+            UserDefaults.standard.removeObject(forKey: resumeKey(path))
+        }
+    }
+
+    func clearPosition(for path: String) {
+        UserDefaults.standard.removeObject(forKey: resumeKey(path))
+    }
+
+    // MARK: Служебное
+
+    private func wire() {
+        guard !wired else { return }
+        wired = true
+        timeObserver = player.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main
+        ) { [weak self] time in
+            Task { @MainActor in
+                guard let self else { return }
+                let seconds = time.seconds
+                if seconds.isFinite { self.position = seconds }
+                let total = self.player.currentItem?.duration.seconds ?? 0
+                if total.isFinite && total > 0 { self.duration = total }
+                if let target = self.pendingSeek, self.player.currentItem?.status == .readyToPlay {
+                    self.pendingSeek = nil
+                    self.player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
+                                     toleranceBefore: .zero, toleranceAfter: .zero)
+                }
+                self.tickSleep()
+                self.tickLyrics()
+                // длинные аудиофайлы (> 10 минут) помнят место прослушивания
+                if let item = self.current, item.isAudio, self.duration > 600,
+                   seconds.isFinite, Int(seconds) % 5 == 0, Int(seconds) > 30 {
+                    self.savePosition(seconds, for: item.path)
+                }
+                if let item = self.current, item.isVideo {
+                    self.savePosition(seconds, for: item.path)
+                }
+            }
+        }
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main
+        ) { [weak self] note in
+            Task { @MainActor in
+                guard let self, let item = self.current else { return }
+                if self.player.currentItem !== note.object { return }
+                if item.isVideo { self.clearPosition(for: item.path) }
+                if item.isAudio, self.duration > 600 { self.clearPosition(for: item.path) }
+                if self.sleepAtEnd {
+                    self.sleepAtEnd = false
+                    self.player.pause()
+                    self.isPlaying = false
+                    self.sleepRemaining = nil
+                    self.updateNowPlaying()
+                    return
+                }
+                if self.repeatMode == .one {
+                    self.seek(to: 0)
+                    self.player.play()
+                    self.isPlaying = true
+                    return
+                }
+                if self.repeatMode == .off && self.index + 1 >= self.queue.count {
+                    self.isPlaying = false
+                }
+                self.next()
+            }
+        }
+        failObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime, object: nil, queue: .main
+        ) { [weak self] note in
+            Task { @MainActor in
+                guard let self else { return }
+                let error = (note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)
+                self.errorText = error?.localizedDescription ?? "Файл не проигрался"
+                self.isPlaying = false
+            }
+        }
+        interruptionsObserver = NotificationCenter.default.addObserver(
+            forName: AVAudioSession.interruptionNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            Task { @MainActor in
+                guard let self,
+                      let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                      let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+                switch type {
+                case .began:
+                    self.wasPlayingBeforeInterruption = self.isPlaying
+                    self.player.pause()
+                    self.isPlaying = false
+                case .ended:
+                    if self.wasPlayingBeforeInterruption {
+                        self.resume()
+                    }
+                @unknown default:
+                    break
+                }
+            }
+        }
+        configureRemoteCommands()
+    }
+
+    private func activateAudioSession() {
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(.playback, mode: .default, options: [])
+            try session.setActive(true)
+        } catch {
+            ErrorLogStore.shared.add(where_: "audio_session", message: error.localizedDescription)
+        }
+    }
+
+    private func updateNowPlaying() {
+        guard let item = current else { return }
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: item.title,
+            MPMediaItemPropertyAlbumTitle: item.folder,
+            MPMediaItemPropertyArtist: (quality?.shortText.isEmpty == false)
+                ? (quality?.shortText ?? "") : "SSD · Flint 4",
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+        ]
+        if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
+        if let artwork {
+            info[MPMediaItemPropertyArtwork] = Self.artworkInfo(artwork, item: item)
+        } else if let fallback = Self.artwork(for: item) {
+            info[MPMediaItemPropertyArtwork] = fallback
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private static func artworkInfo(_ image: UIImage, item: MediaItem) -> MPMediaItemArtwork {
+        MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+    }
+
+    private func configureRemoteCommands() {
+        let center = MPRemoteCommandCenter.shared()
+        center.playCommand.isEnabled = true
+        center.pauseCommand.isEnabled = true
+        center.togglePlayPauseCommand.isEnabled = true
+        center.nextTrackCommand.isEnabled = true
+        center.previousTrackCommand.isEnabled = true
+        center.changePlaybackPositionCommand.isEnabled = true
+        center.skipForwardCommand.isEnabled = true
+        center.skipBackwardCommand.isEnabled = true
+        center.skipForwardCommand.preferredIntervals = [15]
+        center.skipBackwardCommand.preferredIntervals = [15]
+
+        center.playCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.resume() }
+            return .success
+        }
+        center.pauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.pause() }
+            return .success
+        }
+        center.togglePlayPauseCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.toggle() }
+            return .success
+        }
+        center.nextTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.next() }
+            return .success
+        }
+        center.previousTrackCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.previous() }
+            return .success
+        }
+        center.changePlaybackPositionCommand.addTarget { [weak self] event in
+            guard let event = event as? MPChangePlaybackPositionCommandEvent else {
+                return .commandFailed
+            }
+            let target = event.positionTime
+            Task { @MainActor in self?.seek(to: target) }
+            return .success
+        }
+        center.skipForwardCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.skipForward(15) }
+            return .success
+        }
+        center.skipBackwardCommand.addTarget { [weak self] _ in
+            Task { @MainActor in self?.skipBackward(15) }
+            return .success
+        }
+    }
+
+    private static func artwork(for item: MediaItem) -> MPMediaItemArtwork? {
+        let size = CGSize(width: 512, height: 512)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        let color = item.isVideo ? UIColor.systemIndigo : UIColor.systemTeal
+        let image = renderer.image { ctx in
+            let colors = [color.withAlphaComponent(0.95).cgColor,
+                          color.withAlphaComponent(0.35).cgColor]
+            if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                         colors: colors as CFArray, locations: [0, 1]) {
+                ctx.cgContext.drawLinearGradient(gradient, start: .zero,
+                                                 end: CGPoint(x: size.width, y: size.height),
+                                                 options: [])
+            }
+            let letter = String(item.title.prefix(1)).uppercased() as NSString
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 200, weight: .bold),
+                .foregroundColor: UIColor.white.withAlphaComponent(0.9),
+            ]
+            let textSize = letter.size(withAttributes: attrs)
+            letter.draw(at: CGPoint(x: (size.width - textSize.width) / 2,
+                                    y: (size.height - textSize.height) / 2), withAttributes: attrs)
+        }
+        return MPMediaItemArtwork(boundsSize: size) { _ in image }
+    }
+
+    // MARK: Качество звука
+
+    private func probeQuality(item: MediaItem, asset: AVURLAsset) async {
+        var result = AudioQuality(codec: item.ext.uppercased())
+        switch item.ext.lowercased() {
+        case "m4a": result.codec = "M4A"
+        case "alac": result.codec = "ALAC"
+        case "mp3": result.codec = "MP3"
+        case "aac": result.codec = "AAC"
+        case "wav": result.codec = "WAV"
+        case "flac": result.codec = "FLAC"
+        default: break
+        }
+
+        if let track = try? await asset.loadTracks(withMediaType: .audio).first {
+            if let formats = try? await track.load(.formatDescriptions), let desc = formats.first {
+                let subtype = CMFormatDescriptionGetMediaSubType(desc)
+                if let name = Self.codecName(subtype) { result.codec = name }
+                if let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc)?.pointee {
+                    let rate = Int(asbd.mSampleRate.rounded())
+                    if rate > 0 { result.sampleRate = rate }
+                    let channels = Int(asbd.mChannelsPerFrame)
+                    if channels > 0 { result.channels = channels }
+                    if asbd.mBitsPerChannel > 0 { result.bits = Int(asbd.mBitsPerChannel) }
+                }
+            }
+            if let dataRate = try? await track.load(.estimatedDataRate), dataRate > 1000 {
+                result.bitrate = Int(dataRate)
+            }
+        }
+
+        // FLAC/WAV: читаем заголовок диапазоном — самая точная битность.
+        if let url = streamURL(item) {
+            switch item.ext.lowercased() {
+            case "flac":
+                if let info = await MediaProbe.flac(url: url, headers: streamHeaders) {
+                    result.sampleRate = info.sampleRate
+                    result.bits = info.bits
+                    result.channels = info.channels
+                }
+            case "wav":
+                if let info = await MediaProbe.wav(url: url, headers: streamHeaders) {
+                    result.sampleRate = info.sampleRate
+                    result.bits = info.bits
+                    result.channels = info.channels
+                }
+            default:
+                break
+            }
+        }
+
+        if result.bitrate == nil, item.size > 0 {
+            var total = duration
+            if total <= 0, let loaded = try? await asset.load(.duration).seconds, loaded.isFinite {
+                total = loaded
+                if current == item && duration <= 0 { duration = loaded }
+            }
+            if total > 0 {
+                result.bitrate = Int(Double(item.size) * 8.0 / total)
+            }
+        }
+
+        if current == item {
+            quality = result
+            updateNowPlaying()
+        }
+    }
+
+    private static func codecName(_ subtype: FourCharCode) -> String? {
+        switch subtype {
+        case kAudioFormatFLAC: return "FLAC"
+        case kAudioFormatAppleLossless: return "ALAC"
+        case kAudioFormatMPEGLayer3: return "MP3"
+        case kAudioFormatMPEG4AAC: return "AAC"
+        case kAudioFormatLinearPCM: return "PCM"
+        case kAudioFormatOpus: return "Opus"
+        default: return nil
+        }
+    }
+}
+
+// MARK: - Зонды заголовков (битность и частота без скачивания файла)
+
+enum MediaProbe {
+    struct Info {
+        var sampleRate: Int
+        var bits: Int
+        var channels: Int
+    }
+
+    private static func head(_ url: URL, headers: [String: String], bytes: Int) async -> Data? {
+        var request = URLRequest(url: url)
+        request.setValue("bytes=0-\(bytes - 1)", forHTTPHeaderField: "Range")
+        for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
+        request.timeoutInterval = 8
+        guard let (data, response) = try? await URLSession.shared.data(for: request) else { return nil }
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) { return nil }
+        return data
+    }
+
+    /// STREAMINFO первого блока FLAC: частота (20 бит), каналы (3), биты (5).
+    static func flac(url: URL, headers: [String: String]) async -> Info? {
+        guard let data = await head(url, headers: headers, bytes: 8192), data.count >= 26 else {
+            return nil
+        }
+        let bytes = [UInt8](data)
+        guard bytes[0] == 0x66, bytes[1] == 0x4C, bytes[2] == 0x61, bytes[3] == 0x43 else {
+            return nil
+        }
+        guard (bytes[4] & 0x7F) == 0 else { return nil }
+        var packed: UInt64 = 0
+        for i in 18..<26 { packed = (packed << 8) | UInt64(bytes[i]) }
+        let sampleRate = Int((packed >> 44) & 0xFFFFF)
+        let channels = Int((packed >> 41) & 0x7) + 1
+        let bits = Int((packed >> 36) & 0x1F) + 1
+        guard sampleRate > 0, bits > 0 else { return nil }
+        return Info(sampleRate: sampleRate, bits: bits, channels: channels)
+    }
+
+    /// Заголовок WAV: fmt-чанк с частотой, каналами и битностью.
+    static func wav(url: URL, headers: [String: String]) async -> Info? {
+        guard let data = await head(url, headers: headers, bytes: 4096) else { return nil }
+        let bytes = [UInt8](data)
+        guard bytes.count > 44 else { return nil }
+        guard bytes[0] == 0x52, bytes[1] == 0x49, bytes[2] == 0x46, bytes[3] == 0x46 else {
+            return nil
+        }
+        var i = 12
+        while i + 24 <= bytes.count {
+            let id = String(bytes: bytes[i..<(i + 4)], encoding: .ascii) ?? ""
+            let size = Int(bytes[i + 4]) | (Int(bytes[i + 5]) << 8)
+                | (Int(bytes[i + 6]) << 16) | (Int(bytes[i + 7]) << 24)
+            if id == "fmt " {
+                let channels = Int(bytes[i + 10]) | (Int(bytes[i + 11]) << 8)
+                let rate = Int(bytes[i + 12]) | (Int(bytes[i + 13]) << 8)
+                    | (Int(bytes[i + 14]) << 16) | (Int(bytes[i + 15]) << 24)
+                let bits = Int(bytes[i + 22]) | (Int(bytes[i + 23]) << 8)
+                if rate > 0, bits > 0, bits < 65 {
+                    return Info(sampleRate: rate, bits: bits, channels: max(1, channels))
+                }
+                return nil
+            }
+            if size <= 0 { break }
+            i += 8 + size + (size % 2)
+        }
+        return nil
+    }
+}

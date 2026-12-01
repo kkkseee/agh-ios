@@ -446,3 +446,17 @@ struct SQMState: Decodable {
     var note: String?
     var error: String?
 }
+
+// MARK: - Поиск по медиатеке SSD (v3.3)
+
+struct MediaSearchResponse: Decodable {
+    var ok: Bool?
+    var q: String?
+    var kind: String?
+    var entries: [FileEntry]?
+    var shown: Int?
+    var truncated: Bool?
+    var scanned: Int?
+    var tookMs: Int?
+    var error: String?
+}
