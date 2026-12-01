@@ -275,7 +275,17 @@ def add_torrent(qb, body):
     except Exception as e:  # noqa: BLE001
         log_line("add не дошёл: %s" % str(e)[:120])
         return {"ok": False, "error": "qBittorrent не ответил"}
-    ok = "fail" not in text.lower()
+    ok = False
+    try:
+        parsed = json.loads(text) if text.strip().startswith("{") else None
+    except (TypeError, ValueError):
+        parsed = None
+    if isinstance(parsed, dict):
+        ok = (int(parsed.get("success_count") or 0) > 0
+              and int(parsed.get("failure_count") or 0) == 0)
+    else:
+        low = text.strip().lower()
+        ok = ("fail" not in low) and (low.startswith("ok") or "added" in low)
     if ok:
         log_line("добавлен торрент в %s" % (savepath or "папку по умолчанию"))
     return {"ok": ok, "reply": text,
