@@ -29,11 +29,20 @@ struct ProxyGroupInfo: Decodable, Identifiable, Hashable {
     var now: String = ""
     var members: [ProxyMember] = []
     var count: Int = 0
+    /// v3.2.1: auto — группа выбирает сама, select/override — ручной выбор
+    var mode: String?
+    var manualNode: String?
 
     var id: String { name }
 
     var isSelector: Bool { type == "Selector" }
     var isAuto: Bool { type == "URLTest" || type == "Fallback" }
+
+    /// Ручной узел включён пользователем (и его можно вернуть к автоподбору).
+    var isManual: Bool {
+        let value = (mode ?? "auto").lowercased()
+        return value == "select" || value == "override"
+    }
 
     var typeTitle: String {
         switch type {
@@ -50,6 +59,48 @@ struct ProxyGroupsResponse: Decodable {
     var ok: Bool?
     var groups: [ProxyGroupInfo]?
     var total: Int?
+    var error: String?
+}
+
+/// v3.2.1: любой доступный сервер (подписка или свой узел) для любой группы.
+struct AvailableNode: Decodable, Identifiable, Hashable {
+    var name: String
+    var type: String = ""
+    var delayMs: Int?
+    var provider: String = ""
+    var own: Bool = false
+
+    var id: String { name }
+
+    var delayText: String {
+        guard let delayMs, delayMs > 0 else { return "—" }
+        return "\(delayMs) мс"
+    }
+
+    var delayTint: String {
+        guard let delayMs, delayMs > 0 else { return "secondary" }
+        if delayMs < 120 { return "green" }
+        if delayMs < 300 { return "orange" }
+        return "red"
+    }
+
+    var sourceTitle: String {
+        if own { return "свой узел" }
+        return provider.isEmpty ? "подписка" : provider
+    }
+}
+
+struct ManualGroupState: Decodable, Hashable {
+    var mode: String?
+    var node: String?
+}
+
+struct AllNodesResponse: Decodable {
+    var ok: Bool?
+    var total: Int?
+    var alive: Int?
+    var nodes: [AvailableNode]?
+    var manual: [String: ManualGroupState]?
     var error: String?
 }
 

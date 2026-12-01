@@ -22,7 +22,7 @@ struct FileManagerView: View {
     @EnvironmentObject var theme: ThemeSettings
     @Environment(\.dismiss) private var dismiss
 
-    @State private var path = "Music"
+    @State private var path = ""
     @State private var showImporter = false
     @State private var photoItem: PhotosPickerItem?
     @State private var renameTarget: FileEntry?
@@ -181,11 +181,11 @@ struct FileManagerView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 4) {
                 Button {
-                    Task { path = "Music"; await tools.loadFiles(path: path) }
+                    Task { path = ""; await tools.loadFiles(path: path) }
                 } label: {
                     Text("SSD").font(.system(size: 11.5, weight: .semibold))
                         .padding(.horizontal, 8).padding(.vertical, 4)
-                        .glassPill(tint: accent, active: path == "Music")
+                        .glassPill(tint: accent, active: path.isEmpty)
                 }
                 .buttonStyle(.plain)
                 ForEach(pathParts.indices, id: \.self) { index in

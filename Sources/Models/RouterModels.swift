@@ -178,11 +178,24 @@ struct WifiClientsResponse: Codable {
         var ip: String
         var mac: String?
         var host: String?
+        /// v3.2.1: имя с сервера (alias > host > ip)
+        var display: String?
+        var alias: String?
         var band: String?
         var iface: String?
         var signal_dbm: Double?
         var wired: Bool?
         var id: String { ip }
+
+        /// Человеческое имя: display > alias > host > ip.
+        var shownName: String {
+            for value in [display, alias, host] {
+                if let value, !value.trimmingCharacters(in: .whitespaces).isEmpty {
+                    return value
+                }
+            }
+            return ip
+        }
     }
 
     var ok: Bool?

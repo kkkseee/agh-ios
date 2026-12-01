@@ -39,10 +39,13 @@ final class AGHClient: ObservableObject {
     /// Конец текущей паузы блокировки (для обратного отсчёта и уведомления).
     @Published var pauseEnd: Date?
 
-    // v3.2: DNS-перезаписи и временный белый список
+    /// v3.2: DNS-перезаписи и временный белый список
     @Published var rewrites: [AGHRewrite] = []
     @Published var isLoadingRewrites = false
     @Published var tempRules: [AGHTempRule] = []
+    /// v3.2.1: имена устройств с роутера (`cgi-bin/devices`), IP → человеческое имя.
+    /// Нужны для «Топ-5 устройств» и журнала, когда AdGuard Home знает только IP.
+    @Published var routerDeviceNames: [String: String] = [:]
     private var lastTempPrune = Date.distantPast
 
     private var glSid: String?
@@ -185,7 +188,31 @@ final class AGHClient: ObservableObject {
            let name = auto.name, !name.isEmpty {
             return name
         }
+        // v3.2.1: имя с роутера (alias > GL.iNet > AdGuard Home > DHCP)
+        if let name = routerDeviceNames[ip], !name.isEmpty, name != ip {
+            return name
+        }
         return nil
+    }
+
+    /// Имена из `cgi-bin/devices` (там уже alias > GL.iNet > AdGuard Home > DHCP).
+    func loadRouterDeviceNames() async {
+        let base = (config?.routerURL.isEmpty == false ? config?.routerURL : nil) ?? "http://192.168.8.1"
+        let clean = base.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let url = URL(string: "\(clean):8089/cgi-bin/devices") else { return }
+        guard let (data, resp) = try? await session.data(from: url),
+              let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              let decoded = try? JSONDecoder().decode(DevicesResponseV32.self, from: data) else {
+            return
+        }
+        var map: [String: String] = [:]
+        for device in decoded.devices ?? [] {
+            let name = device.shownName
+            if !device.ip.isEmpty, !name.isEmpty, name != device.ip {
+                map[device.ip] = name
+            }
+        }
+        routerDeviceNames = map
     }
 
     func refreshAll() async {
@@ -209,6 +236,7 @@ final class AGHClient: ObservableObject {
             self.clients = try? decoder.decode(ClientsResponse.self, from: try await cliData)
             self.dnsInfo = try? decoder.decode(DNSInfo.self, from: try await dnsData)
             await loadStats(for: statsPeriod, day: selectedStatsDay)
+            await loadRouterDeviceNames()
             await refreshOnlineDevices()
         } catch {
             self.lastError = NetworkErrorFilter.message(for: error)

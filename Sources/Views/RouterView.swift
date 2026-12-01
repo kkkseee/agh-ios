@@ -1036,7 +1036,7 @@ struct RouterView: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 18)
             VStack(alignment: .leading, spacing: 1) {
-                Text((item.host?.isEmpty == false ? item.host! : item.ip))
+                Text(item.shownName)
                     .font(.subheadline.weight(.medium))
                     .lineLimit(1)
                 Text(item.ip)

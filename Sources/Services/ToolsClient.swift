@@ -80,6 +80,10 @@ final class ToolsClient: ObservableObject {
     @Published var proxyGroups: [ProxyGroupInfo] = []
     @Published var isLoadingGroups = false
     @Published var workingNode: String?
+    /// v3.2.1: все доступные серверы (подписка + свои) для выбора в любую группу
+    @Published var availableNodes: [AvailableNode] = []
+    @Published var isLoadingNodes = false
+    @Published var manualGroups: [String: ManualGroupState] = [:]
     @Published var clashRules: [ClashRule] = []
     @Published var isLoadingRules = false
     @Published var tailscale: TailscaleInfo?

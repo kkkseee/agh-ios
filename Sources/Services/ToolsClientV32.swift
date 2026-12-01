@@ -57,6 +57,69 @@ extension ToolsClient {
         } catch { fail("group_restore", error); return false }
     }
 
+    // MARK: Любой узел для любой группы (v3.2.1)
+
+    /// Все доступные серверы: подписка + свои узлы, с задержками.
+    func loadAvailableNodes() async {
+        isLoadingNodes = true
+        defer { isLoadingNodes = false }
+        do {
+            let res = try await get(AllNodesResponse.self,
+                                    "/cgi-bin/openclash?action=nodes", timeout: 25)
+            if res.ok == false {
+                lastError = res.error ?? "серверы не пришли"
+                return
+            }
+            availableNodes = res.nodes ?? []
+            manualGroups = res.manual ?? [:]
+            lastError = nil
+        } catch { fail("nodes", error) }
+    }
+
+    /// Любой узел в любую группу: сервер сам переводит группу в ручной режим,
+    /// проверяет конфиг (clash_meta -t) и перечитывает его без перезапуска.
+    @discardableResult
+    func setAnyGroupNode(group: String, node: String) async -> Bool {
+        workingNode = group
+        defer { workingNode = nil }
+        do {
+            let res = try await post(NodeSwitchResult.self, "/cgi-bin/openclash",
+                                     ["action": "group_set_node",
+                                      "group": group, "node": node], timeout: 150)
+            if res.ok == false {
+                lastError = res.error ?? "узел не переключился"
+                Haptics.error()
+                return false
+            }
+            message = "\(group): \(res.now ?? node)"
+            Haptics.success()
+            await loadProxyGroups()
+            await loadAvailableNodes()
+            return true
+        } catch { fail("group_set_node", error); Haptics.error(); return false }
+    }
+
+    /// Вернуть этой группе её автоподбор (остальные группы не затрагиваются).
+    @discardableResult
+    func restoreGroupAuto(_ group: String) async -> Bool {
+        workingNode = group
+        defer { workingNode = nil }
+        do {
+            let res = try await post(NodeSwitchResult.self, "/cgi-bin/openclash",
+                                     ["action": "group_restore", "group": group], timeout: 150)
+            if res.ok == false {
+                lastError = res.error ?? "автоподбор не вернулся"
+                Haptics.error()
+                return false
+            }
+            message = "\(group): автоподбор"
+            Haptics.success()
+            await loadProxyGroups()
+            await loadAvailableNodes()
+            return true
+        } catch { fail("group_restore_auto", error); Haptics.error(); return false }
+    }
+
     // MARK: Правила маршрутизации
 
     func loadRules() async {

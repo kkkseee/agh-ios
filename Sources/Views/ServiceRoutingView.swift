@@ -217,6 +217,14 @@ struct ServiceRoutingView: View {
                     Text(group.typeTitle)
                         .font(.system(size: 9.5))
                         .foregroundStyle(.secondary)
+                    if group.isManual {
+                        Text("ручной")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(accent.opacity(0.16), in: Capsule())
+                            .foregroundStyle(accent)
+                    }
                     Text("·")
                         .font(.system(size: 9))
                         .foregroundStyle(.tertiary)
@@ -317,6 +325,7 @@ struct GroupNodeSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var search = ""
     @State private var restoring = false
+    @State private var confirmRestore = false
 
     private var accent: Color { theme.accent ?? Color(red: 0.62, green: 0.44, blue: 0.98) }
 
@@ -324,11 +333,21 @@ struct GroupNodeSheet: View {
         tools.proxyGroups.first { $0.name == group.name } ?? group
     }
 
+    private var query: String { search.trimmingCharacters(in: .whitespaces).lowercased() }
+
     private var members: [ProxyMember] {
-        let q = search.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !q.isEmpty else { return fresh.members }
-        return fresh.members.filter { $0.name.lowercased().contains(q) }
+        guard !query.isEmpty else { return fresh.members }
+        return fresh.members.filter { $0.name.lowercased().contains(query) }
     }
+
+    private var available: [AvailableNode] {
+        guard !query.isEmpty else { return tools.availableNodes }
+        return tools.availableNodes.filter {
+            $0.name.lowercased().contains(query) || $0.provider.lowercased().contains(query)
+        }
+    }
+
+    private var isManual: Bool { fresh.isManual }
 
     var body: some View {
         NavigationStack {
@@ -340,59 +359,84 @@ struct GroupNodeSheet: View {
                         Text(fresh.now.isEmpty ? "—" : fresh.now)
                             .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
                             .foregroundStyle(accent)
+                            .lineLimit(1)
                     }
-                    if !fresh.typeTitle.isEmpty {
-                        HStack {
-                            Text("Тип").foregroundStyle(.secondary)
-                            Spacer()
-                            Text(fresh.typeTitle).font(.system(size: 12))
-                        }
+                    HStack {
+                        Text("Тип").foregroundStyle(.secondary)
+                        Spacer()
+                        Text(fresh.typeTitle).font(.system(size: 12))
+                    }
+                    HStack {
+                        Text("Режим").foregroundStyle(.secondary)
+                        Spacer()
+                        Text(isManual ? "ручной выбор" : "автоподбор")
+                            .font(.system(size: 12, weight: isManual ? .semibold : .regular))
+                            .foregroundStyle(isManual ? accent : .secondary)
                     }
                 } footer: {
-                    Text(fresh.isSelector
-                         ? "Выбор вручную: этот узел будет работать, пока вы не смените его."
-                         : "Группа выбирает узел сама — ручной выбор действует до следующего автопереключения.")
+                    Text(footerText)
                 }
 
-                Section("Узлы (\(members.count))") {
+                Section {
+                    if members.isEmpty {
+                        Text(query.isEmpty ? "В группе пока один узел — выберите ниже."
+                                           : "Совпадений нет")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                     ForEach(members) { member in
                         Button {
-                            guard tools.workingNode == nil else { return }
-                            Haptics.select()
-                            Task {
-                                let ok = await tools.setGroupNode(group: fresh.name,
-                                                                  node: member.name)
-                                if ok { dismiss() }
-                            }
+                            pick(member.name)
                         } label: {
-                            HStack(spacing: 9) {
-                                Image(systemName: member.name == fresh.now
-                                      ? "checkmark.circle.fill" : "circle")
-                                    .font(.system(size: 14))
-                                    .foregroundStyle(member.name == fresh.now ? accent : Color.secondary.opacity(0.5))
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(member.name)
-                                        .font(.system(size: 13, weight: member.name == fresh.now ? .semibold : .regular))
-                                        .foregroundStyle(.primary)
-                                        .lineLimit(1)
-                                    if !member.type.isEmpty {
-                                        Text(member.type)
-                                            .font(.system(size: 9.5))
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                                Spacer()
-                                Text(member.delayText)
-                                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                                    .foregroundStyle(tint(member.delayTint))
-                            }
+                            row(name: member.name,
+                                detail: member.type,
+                                delay: member.delayText,
+                                tint: color(member.delayTint),
+                                current: member.name == fresh.now)
                         }
                         .buttonStyle(.plain)
                     }
+                } header: {
+                    Text("Узлы группы (\(members.count))")
+                }
+
+                Section {
+                    if tools.isLoadingNodes && tools.availableNodes.isEmpty {
+                        HStack {
+                            ProgressView().scaleEffect(0.8)
+                            Text("Собираю серверы…").font(.footnote).foregroundStyle(.secondary)
+                        }
+                    } else if available.isEmpty {
+                        Text(query.isEmpty ? "Список серверов пуст — потяните вниз."
+                                           : "Совпадений нет")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    ForEach(available) { node in
+                        Button {
+                            pick(node.name)
+                        } label: {
+                            row(name: node.name,
+                                detail: node.type.isEmpty ? node.sourceTitle
+                                                          : "\(node.type) · \(node.sourceTitle)",
+                                delay: node.delayText,
+                                tint: color(node.delayTint),
+                                current: node.name == fresh.now)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                } header: {
+                    HStack {
+                        Text("Все доступные серверы (\(available.count))")
+                        Spacer()
+                        if tools.isLoadingNodes { ProgressView().scaleEffect(0.6) }
+                    }
+                } footer: {
+                    Text("Любой сервер отсюда встанет в группу сразу: приложение само переведёт её в ручной режим, проверит конфиг и перечитает его без перезапуска OpenClash.")
                 }
             }
             .listStyle(.insetGrouped)
-            .searchable(text: $search, prompt: "Найти узел")
+            .searchable(text: $search, prompt: "Найти узел или страну")
             .navigationTitle(group.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -402,28 +446,94 @@ struct GroupNodeSheet: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         Haptics.tap()
-                        restoring = true
-                        Task {
-                            _ = await tools.restoreGroupNode(fresh.name)
-                            restoring = false
-                        }
+                        confirmRestore = true
                     } label: {
-                        if restoring {
+                        if restoring || tools.workingNode == group.name {
                             ProgressView().scaleEffect(0.7)
                         } else {
-                            Image(systemName: "arrow.uturn.backward")
+                            Label("Вернуть автоподбор", systemImage: "arrow.uturn.backward")
+                                .labelStyle(.iconOnly)
                         }
                     }
-                    .disabled(restoring)
+                    .disabled(restoring || tools.workingNode != nil)
                 }
             }
             .task {
                 if tools.proxyGroups.isEmpty { await tools.loadProxyGroups() }
+                if tools.availableNodes.isEmpty { await tools.loadAvailableNodes() }
+            }
+            .refreshable {
+                await tools.loadProxyGroups()
+                await tools.loadAvailableNodes()
+            }
+            .confirmationDialog("Вернуть автоподбор в «\(group.name)»?",
+                                isPresented: $confirmRestore, titleVisibility: .visible) {
+                Button("Вернуть автоподбор") { restore() }
+                Button("Отмена", role: .cancel) {}
+            } message: {
+                Text("Группа снова начнёт выбирать узел сама. Остальные группы не изменятся.")
             }
         }
     }
 
-    private func tint(_ name: String) -> Color {
+    private var footerText: String {
+        if isManual {
+            return "Ручной выбор действует, пока вы не вернёте автоподбор — и только для этой группы."
+        }
+        if fresh.isSelector {
+            return "Выбор вручную: узел будет работать, пока вы его не смените."
+        }
+        return "Группа выбирает узел сама. Ручной выбор включит для неё режим «select» с возможностью вернуть автоподбор."
+    }
+
+    private func row(name: String, detail: String, delay: String, tint: Color,
+                     current: Bool) -> some View {
+        HStack(spacing: 9) {
+            Image(systemName: current ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: 14))
+                .foregroundStyle(current ? accent : Color.secondary.opacity(0.5))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(name)
+                    .font(.system(size: 13, weight: current ? .semibold : .regular))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                if !detail.isEmpty {
+                    Text(detail)
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 4)
+            if tools.workingNode == group.name {
+                ProgressView().scaleEffect(0.6)
+            } else {
+                Text(delay)
+                    .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                    .foregroundStyle(tint)
+            }
+        }
+    }
+
+    private func pick(_ node: String) {
+        guard tools.workingNode == nil else { return }
+        Haptics.select()
+        Task {
+            let ok = await tools.setAnyGroupNode(group: fresh.name, node: node)
+            if ok { dismiss() }
+        }
+    }
+
+    private func restore() {
+        guard tools.workingNode == nil else { return }
+        restoring = true
+        Task {
+            _ = await tools.restoreGroupAuto(fresh.name)
+            restoring = false
+        }
+    }
+
+    private func color(_ name: String) -> Color {
         switch name {
         case "green": return .green
         case "orange": return .orange
