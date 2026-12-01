@@ -180,7 +180,7 @@ final class MediaPlayer: ObservableObject {
     private var wasPlayingBeforeInterruption = false
     private var pendingSeek: Double?
     private var metaCache: [String: RemoteMeta] = [:]
-    private var lyricsCache: [String: ([LyricLine], String?)] = [:]
+    private var lyricsCache: [String: (lines: [LyricLine], plain: String?)] = [:]
     private var lrclibMisses: [String: Bool] = [:]
 
     private init() {
