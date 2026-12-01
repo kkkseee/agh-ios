@@ -1,11 +1,11 @@
 ! Title: agh-ios — умный доп-список, лёгкий (без TIF, без дублей с My🩷)
-! Generated: 2026-12-01 14:11 UTC
+! Generated: 2026-12-01 14:14 UTC
 ! Источники: HaGeZi Native Apple/LG webOS/Windows/Xiaomi, AdGuard DNS filter,
-!   AdGuard Russian, Phishing Army. Без HaGeZi TIF — он даёт ~896 тыс. правил.
+!   AdGuard Russian, Phishing Army, NoCoin. Без HaGeZi TIF — он даёт ~896 тыс. правил.
 ! Из каждого источника вычтены домены (и поддомены), уже покрытые My🩷,
 !   и EXCLUSIONS.
 ! Сборка: https://github.com/kkkseee/agh-ios/blob/main/blocklist/build_extra.py
-! Rules: 6733
+! Rules: 6791
 ||00f2v-fss-wkvu-4557k-01122026-aa.pages.dev^
 ||01tpm-lsv-i0et-r2vt1-21-11-2026-aa.pages.dev^
 ||029365a.com^
@@ -130,7 +130,6 @@
 ||3cat-lp.ccma.dev.cjmadobe.com^
 ||3ec9296eb8.9d8fd97816.com^
 ||3iu2.celzhiin8r6bhxqepkuyfwlzm5likv.cyou^
-||3jblnco9yj181.l855he4291rkrngfp63ul.cfd^
 ||3mlzl-nxe-x8ka-wecht-21-11-2026-aa.pages.dev^
 ||3oix1-zj9-fqkh-sucfi-12-10-2026-hh.pages.dev^
 ||3s21a-aqt-pxpv-rbtt5-12-10-2026-hh.pages.dev^
@@ -225,6 +224,7 @@
 ||7951725-evshudfmsdm-umszd34ka2-e0rbed0w.pages.dev^
 ||7afeacfea8.4edf164c5e.com^
 ||7b6q0st-1pa5fwj7ewu-97924056643-mnyods4.pages.dev^
+||7hls4nizt.com^
 ||7oduur.destinywear.pl^
 ||7r2f.ku7dnq.site^
 ||7slots5094.com^
@@ -341,9 +341,11 @@
 ||airibon-dp56or3cip02.edgeone.dev^
 ||airyfalcon.info^
 ||aj13p-cz6-jh40-cbrbi-01122026-hh.pages.dev^
+||ajgqizdtuox.in^
 ||akchiw.shop^
 ||akhnrihjinqxm.space^
 ||akvifnabel-0ft64us8122gwh3-8eunmk4696k03-0x47l03zag9s86.pages.dev^
+||akxwbleppxafw.space^
 ||albahemorr.casa^
 ||albalettera.com^
 ||alburnisignale.top^
@@ -727,6 +729,7 @@
 ||bitfimeka.com^
 ||bittakane-jp.com^
 ||bitter-wood-815a.angelitatitus372bob3-c04.workers.dev^
+||bittiersuspect.com^
 ||biz.ua^
 ||bkktiaicogjrk.website^
 ||black.catena-save.shop^
@@ -798,6 +801,7 @@
 ||cafe.relaxei.shop^
 ||cah-tv-dpr7dyqeqego.edgeone.dev^
 ||caldriventhora.pro^
+||camascorvus.cyou^
 ||camelusapophis.cyou^
 ||campaigns.message-media.com^
 ||candordividholden-uk.com^
@@ -848,6 +852,7 @@
 ||cecoavltevzbm.online^
 ||cedarwillowmarket.shop^
 ||centerbak.top^
+||certainacorn.com^
 ||certycymeseither.cfd^
 ||cerulean-corbel.shop^
 ||cesarleonard546464-ops.github.io^
@@ -861,6 +866,7 @@
 ||chattelance-uk.net^
 ||cheerysad.pro^
 ||chekadisso.casa^
+||cheweraniline.cfd^
 ||china.com^
 ||chiplab-dpw80vd1vcyw.edgeone.dev^
 ||chipper-bavarois-b1a0c7.netlify.app^
@@ -877,6 +883,7 @@
 ||cl.healthy-orthopedics.com^
 ||claire-partavoir.com^
 ||clarification-concepts-159f.s2542-2aa.workers.dev^
+||clarreknurry.cyou^
 ||classic-white-rxxofedl-dpbvcrngpsrm.edgeone.dev^
 ||classical-bronze-i3k6ctmf-dpe4p3tc5r89.edgeone.dev^
 ||clean-card-hub.lovable.app^
@@ -1048,6 +1055,7 @@
 ||dark-salad-3955.aged-mud-ab91.workers.dev^
 ||darlhwdfuwobs.online^
 ||darshanbattle-dp6jj4mmq5hr.edgeone.dev^
+||dartleschili.rest^
 ||dasa-portal.io^
 ||data-16d7ec9a30.flohmarkt.ms^
 ||data-3cce760e0e.menoftheyear.de^
@@ -1195,6 +1203,7 @@
 ||delighted-scarlet-6gqr9hs7-dplzi2evis6f.edgeone.dev^
 ||delivery.casabito.it^
 ||delphi-ai.live^
+||demidogblibesurtout.cyou^
 ||demo.tbllem.com^
 ||demorunpes.casa^
 ||dennetroofingbloom.cfd^
@@ -1291,6 +1300,7 @@
 ||dierdre45-capital-us.pages.dev^
 ||different-turquoise-8envvuqh-dph1t1powxzv.edgeone.dev^
 ||digimarkt.pl^
+||dircomism.click^
 ||directelia.gratishellsehen.com^
 ||disabled-coral-5f49eeoz-dpqse34v2b9u.edgeone.dev^
 ||disbodyfashing.cfd^
@@ -1425,6 +1435,7 @@
 ||dravupem.top^
 ||draxolquanthium-1biz1-velmoraxentis-zelthavarium.pages.dev^
 ||drbill.cc^
+||dreamertrompil.com^
 ||drive.google.com^
 ||driving-green-guediwmq-dpeb9x4shplw.edgeone.dev^
 ||drstzky.eu.cc^
@@ -1603,6 +1614,7 @@
 ||eu-registre.pro^
 ||eudaparuria.com^
 ||eujmed.directsoccer.co.uk^
+||eupem1522ylbx6m.rest^
 ||eurorominvest.online^
 ||eurosystem.tech^
 ||eurovia.tech^
@@ -1754,6 +1766,7 @@
 ||fpa-cdn.successfulmeetings.com^
 ||fpa-events.northstarmeetingsgroup.com^
 ||fpa-events.phocuswright.com^
+||fpxfetsvacrxe.online^
 ||fragile-moccasin-zhfif3ux-dpv3t7suwi6v.edgeone.dev^
 ||frail-fuchsia-sqn20gx5-dp0cm3o743o0.edgeone.dev^
 ||frail-moccasin-mu26zflr-dpremdveqghn.edgeone.dev^
@@ -2098,6 +2111,7 @@
 ||hfsttt.h10hotels.com^
 ||hgws.cvketelprobleem.nl^
 ||hh0vv1yh7i.com^
+||hhgavvleilgs.com^
 ||hi.b8yvq45cv8x9oho9czqe51u6kv3q.cyou^
 ||hi88link.site^
 ||hihr7uv6qgf8b.s3.ap-northeast-1.amazonaws.com^
@@ -2169,6 +2183,7 @@
 ||i1vj9d.noravelixtra.online^
 ||i4shn-mgr-muby-mrdnc-01122026-aa.pages.dev^
 ||i82jic36v.com^
+||ibkgugqrgwzbv.website^
 ||icloudapi.top^
 ||icon.eu.cjmnd.com^
 ||icon.eu.obmnd.com^
@@ -2269,6 +2284,7 @@
 ||isolated-indigo-dycdlcgc-dp3e5vxy1tjj.edgeone.dev^
 ||istracrapo.casa^
 ||itchy-beige-hgexaedi-dpdl0hpumf1v.edgeone.dev^
+||itluexxaxyovf.space^
 ||ittnkzxsfggqx.website^
 ||iwgmhjofkarqq.website^
 ||izi.vokali.ro^
@@ -2290,6 +2306,7 @@
 ||jellarcedhots.cfd^
 ||jennythebighead123456789-dpzp3zqfp8op.edgeone.dev^
 ||jfdfvprfq.wine-store.co.uk^
+||jhkrexvvfd.com^
 ||jiajlfss.eu.cc^
 ||jigsawnportly.rest^
 ||jittery-cyan-5tmcm3nq-dp9pp7mphz9p.edgeone.dev^
@@ -2395,6 +2412,7 @@
 ||kit.fpvshop.cz^
 ||kjibn.warpedsense.com^
 ||kjlcvewjdhchv.online^
+||kkuqtpkrjoxgg.website^
 ||klarofonds.com^
 ||kloud.mobi^
 ||kmwp-whatsapp.com^
@@ -2407,6 +2425,7 @@
 ||kopi.srsadvertisement.com^
 ||kormuko-mavzari-lazvori.pages.dev^
 ||kpedfucu.mellowfellowvibes.com^
+||kpqfgpdtgtynt.site^
 ||kpzaq.nayutah.com^
 ||kqggvflpqqeby.space^
 ||krailchiapt.top^
@@ -2429,6 +2448,7 @@
 ||kxrryvn.com^
 ||kzassaht.fit1.gr^
 ||l-whatsapp.com^
+||l855he4291rkrngfp63ul.cfd^
 ||labour-magenta-amzv35zd-dp153ckzwmnn.edgeone.dev^
 ||lackeysnaiobowels.cfd^
 ||lajato.goodrooms.jp^
@@ -2456,9 +2476,12 @@
 ||lazmero-zumkavi-vemzelo.pages.dev^
 ||lazvori-davmuko-vulkori.pages.dev^
 ||lazy-turquoise-e409npbi-dpqtkte21h15.edgeone.dev^
+||lbtoinnayhivl.space^
 ||lcacaen0.clearhorizonpath.com^
 ||lcgcmmbgyxnaj.space^
 ||lcsnet.uk^
+||ldbjbcfwghpw.com^
+||lddmprquoeyic.website^
 ||lean.cierpa.nl^
 ||lebfa.b5marketing.com^
 ||ledger-update.gewingroup.com^
@@ -2483,6 +2506,7 @@
 ||likely-gold-5fcu6gkg-dp75m6qv2w0w.edgeone.dev^
 ||lilm6qkwziy7lx6.cefbtb478qoz9hzblp3oh.cyou^
 ||limited-purple-2ydydyqe-dpgwinz91zx0.edgeone.dev^
+||lindseyplcarcer.cyou^
 ||lineanord.com^
 ||lingo-dpgsmp84jcwb.edgeone.dev^
 ||linkstamps.com^
@@ -2492,6 +2516,7 @@
 ||littlewofdodworks.shop^
 ||littlewooszdhome.shop^
 ||livrare.live^
+||lixsogzgsehmu.website^
 ||lkmaev.footway.ie^
 ||lkmwohoq.healthygut.com^
 ||lkqqbcz.com^
@@ -2966,6 +2991,7 @@
 ||maxis-top.web.id^
 ||maxis-yes.one^
 ||maxpark.com^
+||mbnogpwkpqekc.space^
 ||mcf-index-staging.pages.dev^
 ||mdt.dicasobretudo.com^
 ||mdzcc.flydancefitness.com^
@@ -3130,6 +3156,7 @@
 ||mundi.tuploor.com^
 ||murkzelo-vazlori-kormuko.pages.dev^
 ||musical-violet-mpy5mu8u-dpyq2lmakz5o.edgeone.dev^
+||mutinesswitchycerrero.cyou^
 ||muumufopli.casa^
 ||mvect.ninakade.com^
 ||mvkmjagcxqvwh.site^
@@ -3140,6 +3167,7 @@
 ||mwt-nhpgrcdu.kajtek.pro^
 ||my-kraken.ru^
 ||my-style.livingforstyle.com.au^
+||my.domain^
 ||mydirtyhobby.com^
 ||mydpd.beqst.cc^
 ||mylove-dp44jzm626mk.edgeone.dev^
@@ -3223,6 +3251,7 @@
 ||nkcrbcjsqixmo.site^
 ||nkrep.duvindesign.com^
 ||nmvfoq.shop^
+||nmyzjgckpficy.site^
 ||noble-thrivanture.com^
 ||nobleplazora.com^
 ||nologyinteractive.com^
@@ -3246,6 +3275,7 @@
 ||nrtzmwzg.marcos.com^
 ||ns1.thetbull.com^
 ||ns5rq-amy-eebc-eo2r2-10-10-2026-aa.pages.dev^
+||nswyyllpdhmda.site^
 ||nt.getnubu.com^
 ||nt.getwellneekneepain.com^
 ||nu-facilita.vercel.app^
@@ -3285,10 +3315,12 @@
 ||ok-chocolate-mzmsian9-dp00p74jdihe.edgeone.dev^
 ||okd-bvi.pages.dev^
 ||okdgoinhgjnhc.website^
+||okkezcbcjnkel.website^
 ||olalt.consequential.io^
 ||old-copper-oncsphai-dpxb9r3o7vg3.edgeone.dev^
 ||old-maroon-skjupzkj-dpapnl1h5336.edgeone.dev^
 ||old.piwikpro.se^
+||oldpuntel.com^
 ||olx-pl.ernmwo.shop^
 ||olx.30402010.sbs^
 ||olx.5909f2s8rezerwacja.top^
@@ -3350,6 +3382,7 @@
 ||ostzvra.bond^
 ||ostzvrd.skin^
 ||ostzvre.skin^
+||oswatzkzeowt.in^
 ||other-red-dphvabsw-dpa2ozun64dt.edgeone.dev^
 ||other-silver-2mxwofi8-dp1rd680wm3s.edgeone.dev^
 ||otrbxj.atny.com^
@@ -3420,6 +3453,7 @@
 ||petal.lip-blush.com^
 ||petco-park.org^
 ||pevnoctvi.biz^
+||pfhwuomokrcce.space^
 ||pgc.pixelguard.sadianalytics.com^
 ||phantom-us.com^
 ||pheira-voltreksc.pro^
@@ -3464,6 +3498,7 @@
 ||plovanquesh.tech^
 ||plurnax-biz-tremvok-vishald.pages.dev^
 ||plusat.speelgoedcamera.nl^
+||pmxakeiswmylk.space^
 ||pnaf-pt.biz^
 ||pndif.com^
 ||pnff.pro^
@@ -3647,6 +3682,7 @@
 ||qwpsjg.creasmall.co.kr^
 ||qxjfpz.hoop-mall.co.kr^
 ||qyfjeq.anapnet.com^
+||qytiwnmuhelcg.space^
 ||qyucqn.kesnyc.com^
 ||qzkuoj.mislish.com^
 ||qzzynz76mqrz5w.cfd^
@@ -3699,6 +3735,7 @@
 ||reagents.acspubs.org^
 ||realestate.dubaii.me^
 ||reauthenticate-application-0ffa.s3354.workers.dev^
+||reavowvrilled.cyou^
 ||rebufihi.digital^
 ||redoxesackton.rest^
 ||redtrack.digitalfalcon.ae^
@@ -3792,6 +3829,7 @@
 ||romantic-coral-gvbelscf-dpusry9cv1xe.edgeone.dev^
 ||romezio.pro^
 ||rottkkxuuudqz.site^
+||rougingsilkman.com^
 ||royalshomecareal.com^
 ||rpfqvl.mikroklima.de^
 ||rpkzty.atlasformen.pl^
@@ -3986,6 +4024,7 @@
 ||sconvcontu.casa^
 ||scookies-adobe.kbceconomics.be^
 ||scuffers-uk.top^
+||scutagestriperantonia.cyou^
 ||sd.fit4life.co.il^
 ||sd.xhelter.dk^
 ||sdafewwffh.eu.cc^
@@ -4374,6 +4413,7 @@
 ||smetrics.ziprealty.com^
 ||smgftc.tsumiki-sec.com^
 ||smhuqk.youngexplorers.com^
+||smnkocltetguk.online^
 ||smoggy-indigo-01pawmam-dp879o28u37t.edgeone.dev^
 ||smra92012-129.beer^
 ||sms.ajo-demosystem.adobedemosystem.com^
@@ -5023,6 +5063,7 @@
 ||sync.searchatlas.com^
 ||synzuo.feiradamadrugadasp.com.br^
 ||sz2vsh.destinywear.pl^
+||szicohcnf.com^
 ||t-s.heroesofhope.com^
 ||t-s.learnaboutabcc.com^
 ||t-s.pegasys.com^
@@ -5231,6 +5272,7 @@
 ||tools.urodazycia.pl^
 ||top-maxis.my.id^
 ||tororossocapital-it.com^
+||toryfysnab.com^
 ||tpolby.dplantes.com^
 ||tpp-fast.centurylink.isgengine.com^
 ||tpp.spectrumonlineoffers.com^
@@ -5729,8 +5771,10 @@
 ||tszjq.xdrama.com^
 ||tt.cyberpirate.me^
 ||tt.klarearplugs.com^
+||ttcdguwbcbsoq.space^
 ||ttdpcz.leroidelafenetre.fr^
 ||tts-transair.netlify.app^
+||tularerohilla.com^
 ||tulipaspen.com^
 ||tulong-grow.net^
 ||tune.smuzo.ai^
@@ -5753,6 +5797,7 @@
 ||twiosbitcia.top^
 ||twxfne.hometner.com^
 ||txkipz.bellacor.com^
+||txtdmuyjyhoiu.space^
 ||tychelogistics.com^
 ||tyger.net.anwalt.de^
 ||tyjspv.bakalavr-magistr.ru^
@@ -5786,6 +5831,7 @@
 ||ucjmncxp.finansia.fi^
 ||ucjmncxp.helppoluotto.fi^
 ||ucsxevvu.nexapeptides.us^
+||uczvcwcifwsti.site^
 ||ud.zurigardens.com^
 ||uddfhq.kozmodi.com^
 ||uderri.shop^
@@ -5864,6 +5910,7 @@
 ||used-coral-lclq3eet-dpcs49j1h0wt.edgeone.dev^
 ||used-crimson-s5lzni0l-dpw9gd9waxzd.edgeone.dev^
 ||used-teal-hesnyc5d-dphegxw4uo5i.edgeone.dev^
+||usefulblock.com^
 ||usefulotter.com^
 ||useless-purple-rodkhkqf-dpzjpnqg32g0.edgeone.dev^
 ||user1-u17n6upa-dpqmu8b34b1l.edgeone.dev^
@@ -5901,6 +5948,7 @@
 ||valtrevia.tech^
 ||valutimone.tech^
 ||vampaquotidenza.net^
+||vamycbtiedwfh.site^
 ||variable-fuchsia-vnwjsq00-dpp1xpf15fw2.edgeone.dev^
 ||vaskrid-biz-plorvane-muntel.pages.dev^
 ||vast-red-9fglarvq-dpdc04xojmgw.edgeone.dev^
@@ -5953,6 +6001,7 @@
 ||vfwhnsy.com^
 ||vglkgj.sissos.fi^
 ||vgnbe.gograam.com^
+||vgqmnurntwjlk.space^
 ||vgttyqd.com^
 ||vhazkdzi.paddypigeon.com^
 ||vhiwzqas.netlingeri.com^
@@ -6086,6 +6135,7 @@
 ||w8m.new-tenant573489534.sbs^
 ||waadwt.venum.com^
 ||wahab-khan-realtor.pages.dev^
+||waiatamikvoth.cyou^
 ||wallpaperartisan.co.id^
 ||walrusviolet.com^
 ||walton-mechanical.pages.dev^
@@ -6158,6 +6208,7 @@
 ||whalrelay.sbs^
 ||whatfeedsme.mobi^
 ||whatfeedsus.mobi^
+||whensogangman.cyou^
 ||whgbog.yereve.com^
 ||whole-purple-wbmczcdz-dpleh2o7yeob.edgeone.dev^
 ||whovbgrjuuroq.space^
@@ -6238,6 +6289,7 @@
 ||wurzfs.motherhood.com^
 ||wuvkwkiouzhkv.website^
 ||wvcinqjh.krans.ai^
+||wvuhrkvnlusmt.online^
 ||ww-gov-aktualnosci.com^
 ||ww-gov-poradnik.com^
 ||ww16.data.scotiabankrewards.com^
@@ -6518,9 +6570,11 @@
 ||xtmzmcs.com^
 ||xuhptd.mombbe.co.kr^
 ||xumaqzaq.in^
+||xveixnjedhmwp.online^
 ||xwldg72lowi-mhbkthb-7a0c3f-xwq13c.pages.dev^
 ||xwtldx.tuinmeubelshop.nl^
 ||xxfzyxh.com^
+||xxhlzgycshjxr.space^
 ||xxhydm.directheatingsupplies.co.uk^
 ||xxx-tracker.com^
 ||xy57frxz1q.4qimooivie9re8.cyou^
@@ -6556,6 +6610,7 @@
 ||ydcpcm.ninelineapparel.com^
 ||ydtzzw.todomercadoweb.es^
 ||yebzny.asia^
+||yechypoisson.com^
 ||yegegn.ecareerfa.jp^
 ||yellow-flower-377b.ilovegeniunes.workers.dev^
 ||yellow-mouse-eed9.toipi327swt5.workers.dev^
@@ -6575,6 +6630,7 @@
 ||yifrec.lehrerwelt.de^
 ||yihjbl.shop^
 ||yishenghai.cn^
+||yjjdfbhayrbnd.site^
 ||ykbiit.ciceropapelaria.com.br^
 ||ykevhhz9x.com^
 ||ykfc3-g4q-jqvk-gm8i8-12-10-2026-hh.pages.dev^
@@ -6633,6 +6689,7 @@
 ||yzicrixmzlfju.online^
 ||yzjy-dpvnt655fkni.edgeone.dev^
 ||yzlcyxuogqgzf.site^
+||yzpcbdrogwphs.online^
 ||yzznjgqsylval.online^
 ||z000mworkers097.pages.dev^
 ||z6tk9.new-tenant573489534.sbs^
@@ -6649,6 +6706,7 @@
 ||zcxgsh.taltpartner.se^
 ||zdcmxy.toute-la-franchise.com^
 ||zdyekmzkcijhy.space^
+||zdyvbnxbbmuct.site^
 ||zealous-magenta-wwtfjjcu-dpjy4shun9jr.edgeone.dev^
 ||zepkori-aumveth.sbs^
 ||zermelo-rulvumo-lavkori-3jt.pages.dev^

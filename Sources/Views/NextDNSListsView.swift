@@ -2,6 +2,7 @@ import SwiftUI
 
 struct NextDNSListsView: View {
     @EnvironmentObject var nextdns: NextDNSClient
+    @EnvironmentObject var theme: ThemeSettings
     @State private var kind: NextDNSListKind = .denylist
     @State private var newDomain = ""
     @State private var busy = false
@@ -9,6 +10,11 @@ struct NextDNSListsView: View {
     @State private var messageIsError = false
     @State private var pendingDelete: (kind: NextDNSListKind, domain: String)?
     @State private var showImport = false
+    @State private var showBuiltin = false
+    @State private var checkInput = ""
+    @State private var checkSummary: String?
+    @State private var checkBlocked = false
+    @State private var checking = false
 
     private var entries: [NextDNSListEntry] {
         kind == .denylist ? nextdns.denylist : nextdns.allowlist
@@ -90,6 +96,50 @@ struct NextDNSListsView: View {
                 }
 
                 Section {
+                    TextField("example.com", text: $checkInput)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                        .font(.system(size: 13, design: .monospaced))
+                    Button {
+                        Haptics.select()
+                        runCheck()
+                    } label: {
+                        if checking {
+                            ProgressView()
+                        } else {
+                            Label("Проверить по профилю NextDNS", systemImage: "magnifyingglass")
+                        }
+                    }
+                    .disabled(checking)
+                    if let checkSummary {
+                        Text(checkSummary)
+                            .font(.caption)
+                            .foregroundStyle(checkBlocked ? .red : .secondary)
+                    }
+                } header: {
+                    Text("Проверить домен")
+                } footer: {
+                    Text("Смотрю последние 100 записей журнала по этому домену: заблокирован ли, каким правилом, и есть ли он в твоих списках.")
+                        .font(.caption2)
+                }
+
+                Section {
+                    Button {
+                        Haptics.tap()
+                        showBuiltin = true
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "sparkles")
+                                .foregroundStyle(.purple)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Умные дополнения (нет в My🩷)")
+                                Text("Встроенные списки NextDNS и телеметрия Apple/LG/Windows/Xiaomi")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                     Button {
                         Haptics.tap()
                         showImport = true
@@ -118,6 +168,11 @@ struct NextDNSListsView: View {
                 NextDNSImportView()
                     .environmentObject(nextdns)
             }
+            .sheet(isPresented: $showBuiltin) {
+                NextDNSBuiltinListsView()
+                    .environmentObject(nextdns)
+                    .environmentObject(theme)
+            }
             .navigationTitle("Списки NextDNS")
             .refreshable { await nextdns.loadLists() }
             .task {
@@ -138,6 +193,39 @@ struct NextDNSListsView: View {
             } message: {
                 Text(pendingDelete?.domain ?? "")
             }
+        }
+    }
+
+    private func runCheck() {
+        let input = checkInput
+        guard input.contains(".") else {
+            checkSummary = "Нужен домен вида example.com"
+            checkBlocked = false
+            return
+        }
+        checking = true
+        checkSummary = nil
+        Task {
+            let result = await nextdns.checkDomain(input)
+            checking = false
+            guard let result else {
+                checkSummary = "Не удалось проверить — нет профиля или сети"
+                checkBlocked = false
+                return
+            }
+            checkBlocked = result.blocked > 0
+            var parts: [String] = []
+            if result.inDenylist { parts.append("в твоём чёрном списке") }
+            if result.inAllowlist { parts.append("в белом списке") }
+            if result.total == 0 {
+                parts.append("в последних 100 записях журнала его нет")
+            } else {
+                parts.append("в журнале \(result.total) записей: заблокировано \(result.blocked), разрешено \(result.allowed)")
+                if let reason = result.reasons.first {
+                    parts.append("причина: \(reason)")
+                }
+            }
+            checkSummary = parts.joined(separator: " · ")
         }
     }
 

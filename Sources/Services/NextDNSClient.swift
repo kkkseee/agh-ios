@@ -645,6 +645,131 @@ final class NextDNSClient: ObservableObject {
         }
     }
 
+    // MARK: - Встроенные блоклисты и Native Tracking Protection (v3.2.2)
+
+    @Published var privacy: NextDNSPrivacy?
+    /// id включённых встроенных списков.
+    @Published var enabledBlocklists: Set<String> = []
+    /// id включённой защиты от телеметрии устройств.
+    @Published var enabledNatives: Set<String> = []
+    @Published var isLoadingPrivacy = false
+
+    func loadPrivacy() async {
+        guard !profilePath.isEmpty else { return }
+        isLoadingPrivacy = true
+        defer { isLoadingPrivacy = false }
+        do {
+            let env = try await fetch("\(profilePath)/privacy", as: NextDNSPrivacy.self)
+            let value = env.data
+            privacy = value
+            enabledBlocklists = Set((value?.blocklists ?? []).map { $0.id })
+            enabledNatives = Set((value?.natives ?? []).map { $0.id })
+        } catch {
+            lastError = NetworkErrorFilter.message(for: error)
+        }
+    }
+
+    @discardableResult
+    func addBlocklist(_ id: String) async -> String? {
+        guard !profilePath.isEmpty else { return NextDNSError.noProfile.localizedDescription }
+        do {
+            try await mutate("\(profilePath)/privacy/blocklists", method: "POST", body: ["id": id])
+            enabledBlocklists.insert(id)
+            await loadPrivacy()
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    func removeBlocklist(_ id: String) async -> String? {
+        guard !profilePath.isEmpty else { return NextDNSError.noProfile.localizedDescription }
+        guard let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
+            return "Неверный id"
+        }
+        do {
+            try await mutate("\(profilePath)/privacy/blocklists/\(enc)", method: "DELETE")
+            enabledBlocklists.remove(id)
+            await loadPrivacy()
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    func addNative(_ id: String) async -> String? {
+        guard !profilePath.isEmpty else { return NextDNSError.noProfile.localizedDescription }
+        do {
+            try await mutate("\(profilePath)/privacy/natives", method: "POST", body: ["id": id])
+            enabledNatives.insert(id)
+            await loadPrivacy()
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    @discardableResult
+    func removeNative(_ id: String) async -> String? {
+        guard !profilePath.isEmpty else { return NextDNSError.noProfile.localizedDescription }
+        guard let enc = id.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) else {
+            return "Неверный id"
+        }
+        do {
+            try await mutate("\(profilePath)/privacy/natives/\(enc)", method: "DELETE")
+            enabledNatives.remove(id)
+            await loadPrivacy()
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    /// Импорт готового списка по URL (наш `extra_nextdns_native.txt` или любой другой).
+    func importList(from urlString: String, to kind: NextDNSListKind,
+                    progress: @escaping (Int, Int) -> Void) async -> String {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed), url.scheme != nil else { return "Неверная ссылка" }
+        guard let (data, _) = try? await URLSession.shared.data(from: url) else {
+            return "Список не скачался"
+        }
+        let text = String(data: data, encoding: .utf8) ?? ""
+        let domains = parseDomainList(text)
+        guard !domains.isEmpty else { return "В списке нет доменов" }
+        let r = await importDomains(domains, to: kind, progress: progress)
+        return "Добавлено \(r.added), уже было \(r.skipped), ошибок \(r.failed)"
+    }
+
+    /// Проверка домена по профилю NextDNS: журнал (каким правилом закрыт) и свои списки.
+    func checkDomain(_ rawDomain: String) async -> (blocked: Int, allowed: Int, total: Int,
+                                                   reasons: [String], inDenylist: Bool, inAllowlist: Bool)? {
+        let d = normalizeDomain(rawDomain)
+        guard !d.isEmpty, d.contains(".") else { return nil }
+        var blocked = 0, allowed = 0, total = 0
+        var reasons: [String] = []
+        if let env = try? await fetch("\(profilePath)/logs",
+                                      query: ["limit": "100", "search": d],
+                                      as: [NextDNSLogItem].self) {
+            for item in env.data ?? [] {
+                let name = item.domain ?? ""
+                if !name.hasSuffix(d) { continue }
+                total += 1
+                if item.status == "blocked" {
+                    blocked += 1
+                    for reason in item.reasons ?? [] {
+                        let text = reason.name ?? reason.id
+                        if !text.isEmpty && !reasons.contains(text) { reasons.append(text) }
+                    }
+                } else if item.status == "allowed" {
+                    allowed += 1
+                }
+            }
+        }
+        return (blocked, allowed, total, reasons, isDenied(d), isAllowed(d))
+    }
+
     // MARK: - Массовый импорт (v3.2)
 
     /// Разбор текста списка: domain.com, ||domain.com^, 0.0.0.0 domain.com,

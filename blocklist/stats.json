@@ -1,6 +1,6 @@
 {
-  "generated_at": "2026-12-01T14:12:00Z",
-  "generated_note": "2026-12-01 14:11 UTC",
+  "generated_at": "2026-12-01T14:14:27Z",
+  "generated_note": "2026-12-01 14:14 UTC",
   "my_list_url": "https://raw.githubusercontent.com/wewwwr/AdblockMuse/main/my_custom_blocklist_agh.txt",
   "my_rules": 734261,
   "exclusions": [
@@ -47,9 +47,9 @@
     "adguard-dns": {
       "title": "AdGuard DNS filter",
       "url": "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt",
-      "in_source": 198133,
-      "already_in_my": 194026,
-      "new": 4107
+      "in_source": 198189,
+      "already_in_my": 194025,
+      "new": 4164
     },
     "adguard-russian": {
       "title": "AdGuard Russian (RU AdList)",
@@ -65,6 +65,13 @@
       "already_in_my": 144448,
       "new": 2518
     },
+    "nocoin": {
+      "title": "NoCoin (криптомайнеры)",
+      "url": "https://raw.githubusercontent.com/hoshsadiq/adblock-nocoin-list/master/hosts.txt",
+      "in_source": 312,
+      "already_in_my": 311,
+      "new": 1
+    },
     "hagezi-tif": {
       "title": "HaGeZi Threat Intelligence Feeds",
       "url": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.txt",
@@ -74,22 +81,22 @@
     }
   },
   "totals": {
-    "in_sources": 1397487,
-    "already_in_my": 494451,
-    "new_rules": 902460,
-    "new_rules_light": 6733,
+    "in_sources": 1397855,
+    "already_in_my": 494761,
+    "new_rules": 902518,
+    "new_rules_light": 6791,
     "nextdns_rules": 1384
   },
   "files": {
     "extra_missing_agh.txt": {
       "url": "https://raw.githubusercontent.com/kkkseee/agh-ios/main/blocklist/extra_missing_agh.txt",
-      "rules": 902460,
-      "bytes": 19048874
+      "rules": 902518,
+      "bytes": 19050176
     },
     "extra_missing_light.txt": {
       "url": "https://raw.githubusercontent.com/kkkseee/agh-ios/main/blocklist/extra_missing_light.txt",
-      "rules": 6733,
-      "bytes": 190388
+      "rules": 6791,
+      "bytes": 191661
     },
     "extra_nextdns_native.txt": {
       "url": "https://raw.githubusercontent.com/kkkseee/agh-ios/main/blocklist/extra_nextdns_native.txt",

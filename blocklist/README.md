@@ -16,7 +16,7 @@ blackmatrix7, anti-AD, Loyalsoldier, AWAvenue, noTrack, misha-tgshv), и иск�
 
 | Файл | Правил | Размер | Для чего |
 | --- | ---: | ---: | --- |
-| [`extra_missing_light.txt`](extra_missing_light.txt) | ~6,7 тыс. | ~190 КБ | **Рекомендуется.** Всё, чего не хватает в My🩷, кроме HaGeZi TIF: AdGuard DNS filter, AdGuard Russian, Phishing Army, HaGeZi Native Apple/LG webOS/Windows/Xiaomi. Лёгкий для RAM Flint 4. |
+| [`extra_missing_light.txt`](extra_missing_light.txt) | ~6,7 тыс. | ~190 КБ | **Рекомендуется.** Всё, чего не хватает в My🩷, кроме HaGeZi TIF: AdGuard DNS filter, AdGuard Russian, Phishing Army, NoCoin (криптомайнеры), HaGeZi Native Apple/LG webOS/Windows/Xiaomi. Лёгкий для RAM Flint 4. |
 | [`extra_missing_agh.txt`](extra_missing_agh.txt) | ~902 тыс. | ~19 МБ | Полный вариант: то же плюс HaGeZi Threat Intelligence Feeds (ботнеты, C2, вредоносы). Тяжёлый — на Flint 4 заметно расходует память. |
 | [`extra_nextdns_native.txt`](extra_nextdns_native.txt) | ~1,4 тыс. | ~41 КБ | Компактный список телеметрии Apple / LG webOS / Windows / Xiaomi для `denylist` NextDNS (у NextDNS нет My🩷, поэтому здесь дубли не вычитаются). |
 | [`stats.json`](stats.json) | — | — | Дата сборки, сколько доменов в источниках, сколько уже было в My🩷, сколько реально новых, размеры файлов. Приложение показывает его в карточке «Умный доп-список». |
