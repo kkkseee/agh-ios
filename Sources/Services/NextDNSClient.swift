@@ -653,6 +653,8 @@ final class NextDNSClient: ObservableObject {
     /// id включённой защиты от телеметрии устройств.
     @Published var enabledNatives: Set<String> = []
     @Published var isLoadingPrivacy = false
+    /// Полный каталог встроенных блоклистов NextDNS (`/privacy/blocklists` без профиля).
+    @Published var blocklistCatalog: [NextDNSBuiltin] = []
 
     func loadPrivacy() async {
         guard !profilePath.isEmpty else { return }
@@ -664,6 +666,12 @@ final class NextDNSClient: ObservableObject {
             privacy = value
             enabledBlocklists = Set((value?.blocklists ?? []).map { $0.id })
             enabledNatives = Set((value?.natives ?? []).map { $0.id })
+            if blocklistCatalog.isEmpty,
+               let data = try? await rawRequest("/privacy/blocklists"),
+               let env = try? JSONDecoder().decode(NextDNSEnvelope<[NextDNSBuiltin]>.self, from: data),
+               let rows = env.data, !rows.isEmpty {
+                blocklistCatalog = rows
+            }
         } catch {
             lastError = NetworkErrorFilter.message(for: error)
         }

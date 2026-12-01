@@ -245,6 +245,9 @@ struct BlocklistsView: View {
                                          "1hosts", "hblock", "anti-ad", "notrack", "loyalsoldier",
                                          "awavenue", "blackmatrix7"]
 
+    /// Пресеты, которые целиком входят в My🩷: HaGeZi Ultimate покрывает Multi Pro, OISD — тот же OISD Big.
+    private static let myCoveredPresets: Set<String> = ["hagezi", "oisd"]
+
     private func duplicatesMy(_ list: FilterList) -> Bool {
         guard myInstalled else { return false }
         let name = list.name.lowercased().replacingOccurrences(of: " ", with: "")
@@ -562,7 +565,9 @@ struct BlocklistsView: View {
         let existing = client.filterList(url: preset.url)
         let on = existing?.enabled ?? false
         let tint = color(preset.tint)
-        let dup = existing.map { duplicatesMy($0) } ?? false
+        // Даже если список ещё не добавлен, показываем, что он уже есть в My🩷.
+        let knownInsideMy = myInstalled && Self.myCoveredPresets.contains(preset.id)
+        let dup = knownInsideMy || (existing.map { duplicatesMy($0) } ?? false)
         let hits = existing.flatMap { efficiency[$0.id] }
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 7) {
@@ -582,6 +587,14 @@ struct BlocklistsView: View {
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if existing == nil && dup {
+                Text("Уже в My🩷 — добавлять не нужно")
+                    .font(.system(size: 9, weight: .bold))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .foregroundStyle(.orange)
+                    .background(Color.orange.opacity(0.14), in: Capsule())
+            }
             if existing != nil {
                 HStack(spacing: 5) {
                     if dup {

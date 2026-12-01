@@ -26,31 +26,39 @@ struct NextDNSBuiltinListsView: View {
 
     /// Строка каталога: наши подобранные id плюс всё, что уже включено в профиле.
     private var rows: [BuiltinRow] {
+        let enabled = nextdns.privacy?.blocklists ?? []
+        let catalog = nextdns.blocklistCatalog.isEmpty ? enabled : nextdns.blocklistCatalog
         var out: [BuiltinRow] = []
         var seen = Set<String>()
-        let enabled = nextdns.privacy?.blocklists ?? []
-        for item in NextDNSCatalog.presets {
+        for item in catalog {
             guard !seen.contains(item.id) else { continue }
             seen.insert(item.id)
-            let live = enabled.first { $0.id == item.id }
+            let note = NextDNSCatalog.presets.first { $0.id == item.id }?.note
+                ?? item.description
+                ?? "Встроенный список NextDNS"
             out.append(BuiltinRow(id: item.id,
-                                  title: live?.title ?? prettyName(item.id),
-                                  note: item.note,
-                                  entries: live?.entries,
-                                  updated: live?.updatedOn))
+                                  title: item.title.isEmpty ? prettyName(item.id) : item.title,
+                                  note: note,
+                                  entries: item.entries,
+                                  updated: item.updatedOn))
         }
         for live in enabled where !seen.contains(live.id) {
-            seen.insert(live.id)
             out.append(BuiltinRow(id: live.id,
                                   title: live.title,
                                   note: live.description ?? "Встроенный список NextDNS",
                                   entries: live.entries,
                                   updated: live.updatedOn))
         }
+        // Наши подсказки (HaGeZi, OISD и т.п.) — наверх среди выключенных.
+        let hintOrder = Dictionary(uniqueKeysWithValues:
+            NextDNSCatalog.presets.enumerated().map { ($1.id, $0) })
         return out.sorted { lhs, rhs in
             let l = nextdns.enabledBlocklists.contains(lhs.id)
             let r = nextdns.enabledBlocklists.contains(rhs.id)
             if l != r { return l && !r }
+            let lh = hintOrder[lhs.id] ?? Int.max
+            let rh = hintOrder[rhs.id] ?? Int.max
+            if lh != rh { return lh < rh }
             return lhs.title.localizedCaseInsensitiveCompare(rhs.title) == .orderedAscending
         }
     }
@@ -121,9 +129,9 @@ struct NextDNSBuiltinListsView: View {
                         blockRow(row)
                     }
                 } header: {
-                    Text("Встроенные блоклисты NextDNS")
+                    Text("Встроенные блоклисты NextDNS \(nextdns.enabledBlocklists.count) из \(nextdns.blocklistCatalog.isEmpty ? nextdns.enabledBlocklists.count : nextdns.blocklistCatalog.count)")
                 } footer: {
-                    Text("Сверху — уже включённые в профиле. Цифра — домены в списке, дата — когда NextDNS его обновил.")
+                    Text("Сверху — уже включённые в профиле, ниже — чего в нём нет. Цифра — домены в списке, дата — когда NextDNS его обновил.")
                         .font(.caption2)
                 }
             }
