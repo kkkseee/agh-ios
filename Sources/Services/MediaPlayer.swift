@@ -1,5 +1,6 @@
 import AVFoundation
 import AudioToolbox
+import Combine
 import MediaPlayer
 import SwiftUI
 import UIKit
@@ -167,6 +168,8 @@ final class MediaPlayer: ObservableObject {
     private var vlcSession = false
     /// Наблюдение за статусом элемента AVPlayer: ошибка сразу уходит в журнал.
     private var statusObservation: NSKeyValueObservation?
+    /// Звёздочка на экране блокировки повторяет избранное приложения.
+    private var favoritesSink: AnyCancellable?
     @Published private(set) var sleepEndDate: Date?
     @Published private(set) var sleepRemaining: Int?
     @Published private(set) var sleepAtEnd = false
@@ -915,7 +918,19 @@ final class MediaPlayer: ObservableObject {
                 let seconds = time.seconds
                 if seconds.isFinite { self.position = seconds }
                 let total = self.player.currentItem?.duration.seconds ?? 0
-                if total.isFinite && total > 0 { self.duration = total }
+                if total.isFinite && total > 0 {
+                    self.duration = total
+                    // Длинная запись (> 10 минут) после загрузки получает ±15 секунд
+                    // на экране блокировки, пока не трогая звёздочку избранного.
+                    if self.current?.isAudio == true {
+                        let commands = MPRemoteCommandCenter.shared()
+                        let enabled = total > 600
+                        if commands.skipForwardCommand.isEnabled != enabled {
+                            commands.skipForwardCommand.isEnabled = enabled
+                            commands.skipBackwardCommand.isEnabled = enabled
+                        }
+                    }
+                }
                 // Спиннер — только пока не пошёл первый кадр. Дальше всегда чёткая кнопка.
                 let status = self.player.timeControlStatus
                 if status == .playing || (seconds.isFinite && seconds > 0.4) {
@@ -1039,12 +1054,19 @@ final class MediaPlayer: ObservableObject {
     }
 
     private func updateNowPlaying() {
-        guard let item = current else { return }
+        guard let item = current else {
+            MPRemoteCommandCenter.shared().likeCommand.isActive = false
+            return
+        }
         let meta = metaCache[item.path]
-        let artist = (meta?.artist.isEmpty == false) ? (meta?.artist ?? "") : "SSD · Flint 4"
+        // «Artist - Title» из тегов или из имени файла: на локскрине название
+        // не дублирует артиста и не обрезается.
+        let pair = identity(for: item, meta: meta)
+        let title = pair.title.isEmpty ? item.title : pair.title
+        let artist = pair.artist.isEmpty ? "SSD · Flint 4" : pair.artist
         let album = (meta?.album.isEmpty == false) ? (meta?.album ?? "") : item.folder
         var info: [String: Any] = [
-            MPMediaItemPropertyTitle: item.title,
+            MPMediaItemPropertyTitle: title,
             MPMediaItemPropertyAlbumTitle: album,
             MPMediaItemPropertyArtist: artist,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: position,
@@ -1057,6 +1079,14 @@ final class MediaPlayer: ObservableObject {
             info[MPMediaItemPropertyArtwork] = fallback
         }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+
+        // Экран блокировки: звёздочка всегда повторяет избранное, а ±15 секунд
+        // остаются только у видео и записей длиннее 10 минут.
+        let center = MPRemoteCommandCenter.shared()
+        center.likeCommand.isActive = MediaLibrary.shared.isFavorite(item)
+        let longMedia = item.isVideo || duration > 600
+        center.skipForwardCommand.isEnabled = longMedia
+        center.skipBackwardCommand.isEnabled = longMedia
     }
 
     private static func artworkInfo(_ image: UIImage, item: MediaItem) -> MPMediaItemArtwork {
@@ -1071,10 +1101,18 @@ final class MediaPlayer: ObservableObject {
         center.nextTrackCommand.isEnabled = true
         center.previousTrackCommand.isEnabled = true
         center.changePlaybackPositionCommand.isEnabled = true
-        center.skipForwardCommand.isEnabled = true
-        center.skipBackwardCommand.isEnabled = true
         center.skipForwardCommand.preferredIntervals = [15]
         center.skipBackwardCommand.preferredIntervals = [15]
+        // ±15 секунд имеют смысл на видео и длинных записях (> 10 минут) — включает их
+        // updateNowPlaying(). У обычной песни на экране блокировки на их месте
+        // стоит звёздочка «В избранное».
+        center.skipForwardCommand.isEnabled = false
+        center.skipBackwardCommand.isEnabled = false
+
+        // Лайк прямо с экрана блокировки / из центра управления.
+        center.likeCommand.isEnabled = true
+        center.likeCommand.localizedTitle = "В избранное"
+        center.likeCommand.localizedShortTitle = "Избранное"
 
         center.playCommand.addTarget { [weak self] _ in
             Task { @MainActor in self?.resume() }
@@ -1112,6 +1150,26 @@ final class MediaPlayer: ObservableObject {
             Task { @MainActor in self?.skipBackward(15) }
             return .success
         }
+        center.likeCommand.addTarget { [weak self] _ in
+            Task { @MainActor in
+                guard let self, let item = self.current else { return }
+                MediaLibrary.shared.toggleFavorite(item)
+                let favorite = MediaLibrary.shared.isFavorite(item)
+                MPRemoteCommandCenter.shared().likeCommand.isActive = favorite
+                self.updateNowPlaying()
+            }
+            return .success
+        }
+        // Звёздочка на локскрине повторяет избранное, даже если лайкнули в приложении.
+        favoritesSink = MediaLibrary.shared.$favorites
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in
+                _ = Task { @MainActor in
+                    guard let self, let item = self.current else { return }
+                    MPRemoteCommandCenter.shared().likeCommand.isActive =
+                        MediaLibrary.shared.isFavorite(item)
+                }
+            }
     }
 
     private static func artwork(for item: MediaItem) -> MPMediaItemArtwork? {
