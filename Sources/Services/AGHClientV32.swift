@@ -174,14 +174,17 @@ extension AGHClient {
         let blocked = entries.first { $0.reason.hasPrefix("Filtered") || $0.reason == "SafeBrowsing" || $0.reason == "Parental" }
         let chosen = blocked ?? entries.first
         let rule = chosen?.rules?.first
-        let filterName = rule?.filter_list_id.flatMap { filterName(for: $0) }
+        var listName: String?
+        if let listID = rule?.filter_list_id {
+            listName = self.filterName(for: listID)
+        }
         let clients = Array(Set(entries.prefix(20).map { $0.client })).sorted()
         let answers = (chosen?.answer ?? []).compactMap { $0.value }
         return AGHExplain(domain: clean,
                           blocked: blocked != nil,
                           reason: chosen?.reason ?? "NoData",
                           ruleText: rule?.text,
-                          filterName: filterName,
+                          filterName: listName,
                           clients: clients,
                           answers: answers,
                           checkedAt: Date())

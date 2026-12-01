@@ -20,6 +20,7 @@ struct ContentView: View {
     @EnvironmentObject var client: AGHClient
     @EnvironmentObject var nextdns: NextDNSClient
     @EnvironmentObject var theme: ThemeSettings
+    @EnvironmentObject var tools: ToolsClient
     @AppStorage("agh_data_source") private var sourceRaw: String = AGHDataSource.agh.rawValue
     /// Последняя открытая вкладка внутри источника — переживает перезапуск.
     @AppStorage("agh_last_tab") private var aghTab: Int = 0

@@ -276,6 +276,10 @@ struct QbitList: Codable {
 struct QbitActionResult: Codable {
     var ok: Bool?
     var action: String?
+    var removed: Int?
+    var http_code: Int?
+    var detail: String?
+    var banned: Bool?
     var deleted: String?
     var files: Bool?
     var auth_required: Bool?

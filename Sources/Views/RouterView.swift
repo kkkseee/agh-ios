@@ -82,6 +82,7 @@ struct RouterView: View {
     @State private var confirmNavidromeRescan = false
     @State private var confirmTorrRestart = false
     @State private var deleteCandidate: QbitList.Torrent?
+    @State private var confirmCleanup = false
     // вход в qBittorrent WebUI
     @State private var showQbitLogin = false
     @State private var qbitUser = ""
@@ -210,6 +211,21 @@ struct RouterView: View {
                     Button("Отмена", role: .cancel) {}
                 } message: {
                     Text("Интернет и все службы Flint 4 (AdGuard Home, OpenClash, Tailscale) пропадут на 1–2 минуты.")
+                }
+                .confirmationDialog("Убрать завершённые раздачи?",
+                                    isPresented: $confirmCleanup,
+                                    titleVisibility: .visible) {
+                    Button("Убрать из списка (файлы остаются)") {
+                        Haptics.warning()
+                        Task { _ = await router.torrentCleanup(deleteFiles: false) }
+                    }
+                    Button("Убрать вместе с файлами", role: .destructive) {
+                        Haptics.warning()
+                        Task { _ = await router.torrentCleanup(deleteFiles: true) }
+                    }
+                    Button("Отмена", role: .cancel) {}
+                } message: {
+                    Text("Завершённые раздачи исчезнут из qBittorrent. Файлы на SSD можно оставить — тогда раздача просто уйдёт из списка.")
                 }
                 .confirmationDialog("Удалить торрент?",
                                     isPresented: Binding(
@@ -1313,6 +1329,18 @@ struct RouterView: View {
                         .padding(.vertical, 5)
                         .foregroundStyle(.blue)
                         .glassPill(tint: .blue, active: false)
+                }
+                .buttonStyle(.plain)
+                Button {
+                    Haptics.tap()
+                    confirmCleanup = true
+                } label: {
+                    Text("Очистить")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .foregroundStyle(.orange)
+                        .glassPill(tint: .orange, active: false)
                 }
                 .buttonStyle(.plain)
                 Button {

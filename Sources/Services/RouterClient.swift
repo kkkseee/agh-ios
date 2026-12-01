@@ -570,6 +570,30 @@ final class RouterClient: ObservableObject {
         await loadTorrents()
     }
 
+    /// v3.2: убрать завершённые раздачи одним действием.
+    @discardableResult
+    func torrentCleanup(deleteFiles: Bool = false) async -> Bool {
+        do {
+            let data = try await send("/cgi-bin/qbit", method: "POST",
+                                      body: ["action": "cleanup", "deleteFiles": deleteFiles],
+                                      timeout: 60)
+            let res = try decode(QbitActionResult.self, from: data)
+            if res.ok == true {
+                message = "Убрано завершённых раздач: \(res.removed ?? 0)"
+                Haptics.success()
+                await loadTorrents()
+                return true
+            }
+            message = res.error ?? "не получилось"
+            Haptics.error()
+            return false
+        } catch {
+            message = NetworkErrorFilter.message(for: error) ?? "нет связи"
+            Haptics.error()
+            return false
+        }
+    }
+
     /// v3.1: добавить торрент по magnet-ссылке (проверка формата на роутере).
     @discardableResult
     func addMagnet(_ magnet: String) async -> Bool {
