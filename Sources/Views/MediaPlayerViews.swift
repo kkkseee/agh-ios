@@ -339,6 +339,8 @@ struct NowPlayingView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var panel: PlayerPanel = .lyrics
     @State private var artColor: UIColor?
+    /// Сдвиг экрана вниз при смахивании — чтобы свернуть плеер одной рукой.
+    @State private var dragOffset: CGFloat = 0
 
     private var tint: Color { theme.button ?? theme.accent ?? Color(red: 0.20, green: 0.66, blue: 0.72) }
 
@@ -347,10 +349,16 @@ struct NowPlayingView: View {
             PlayerBackdrop(artColor: artColor, tint: tint)
             ScrollView {
                 VStack(spacing: 16) {
-                    artwork
-                    titles
+                    VStack(spacing: 16) {
+                        artwork
+                        titles
+                    }
+                    .contentShape(Rectangle())
+                    .gesture(collapseDrag)
                     seek
                     controls
+                        .contentShape(Rectangle())
+                        .gesture(collapseDrag)
                     extras
                     panelPicker
                     panelBody
@@ -361,14 +369,53 @@ struct NowPlayingView: View {
             }
             .scrollIndicators(.hidden)
 
-            VStack {
+            VStack(spacing: 0) {
+                grabber
                 topBar
                 Spacer()
             }
         }
-        .onAppear { refreshPalette() }
+        .offset(y: max(0, dragOffset))
+        .onAppear {
+            dragOffset = 0
+            refreshPalette()
+        }
         .onChange(of: player.current?.path) { _, _ in refreshPalette() }
         .onReceive(player.$artwork) { _ in refreshPalette() }
+    }
+
+    /// Ручка сверху — видно, что экран тянется вниз, как в Apple Music.
+    private var grabber: some View {
+        Capsule()
+            .fill(.white.opacity(0.45))
+            .frame(width: 46, height: 5)
+            .frame(maxWidth: .infinity, minHeight: 16, alignment: .center)
+            .padding(.top, 6)
+            .contentShape(Rectangle())
+            .gesture(collapseDrag)
+    }
+
+    /// Смахнули вниз — свернули плеер. Работает в зоне ручки, обложки, названия
+    /// и управления: на текст песни и очередь жест не ставится, их листает ScrollView.
+    private var collapseDrag: some Gesture {
+        DragGesture(minimumDistance: 18, coordinateSpace: .local)
+            .onChanged { value in
+                let vertical = value.translation.height
+                guard vertical > 0, abs(vertical) > abs(value.translation.width) else { return }
+                dragOffset = vertical
+            }
+            .onEnded { value in
+                let vertical = value.translation.height
+                let verticalDrag = vertical > 0 && abs(vertical) > abs(value.translation.width)
+                if verticalDrag && (vertical > 110 || value.predictedEndTranslation.height > 180) {
+                    Haptics.tap()
+                    dismiss()
+                } else {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
+                        dragOffset = 0
+                    }
+                }
+            }
     }
 
     private func refreshPalette() {
@@ -427,7 +474,7 @@ struct NowPlayingView: View {
             .shadow(color: (artColor.map { Color($0) } ?? tint).opacity(0.55), radius: 30, y: 14)
             .scaleEffect(player.isPlaying ? 1 : 0.94)
             .animation(.spring(response: 0.45, dampingFraction: 0.8), value: player.isPlaying)
-            .padding(.top, 44)
+            .padding(.top, 64)
     }
 
     private var titles: some View {
@@ -812,9 +859,15 @@ struct VideoPlayerScreen: View {
     @EnvironmentObject var theme: ThemeSettings
     @State private var useVLC = false
 
+    /// VLC — когда файл чужого контейнера, когда смотрели через VLC вручную
+    /// или когда экран сам переключился на VLC после ошибки AVPlayer.
+    private var usesVLC: Bool {
+        useVLC || player.isVLCVideo || (player.current?.isForeignVideo ?? false)
+    }
+
     var body: some View {
         Group {
-            if useVLC || (player.current?.isForeignVideo ?? false) {
+            if usesVLC {
                 VLCPlayerScreen()
                     .environmentObject(theme)
             } else {
@@ -827,6 +880,11 @@ struct VideoPlayerScreen: View {
         }
         .onChange(of: useVLC) { _, value in
             if value { player.switchToVLC() }
+        }
+        .onDisappear {
+            // После закрытия фильма гасим VLC-сессию и мёртвую плашку мини-плеера,
+            // чтобы музыка потом шла через AVPlayer и звук не пропадал.
+            player.endVideoSession()
         }
     }
 }
@@ -881,6 +939,7 @@ struct NativeVideoScreen: View {
                         player.pause()
                         if let item = player.current { player.savePosition(clock.position, for: item.path) }
                         dismiss()
+                        player.endVideoSession()
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 13, weight: .bold))
@@ -1041,7 +1100,19 @@ struct VLCPlayerScreen: View {
         }
         .onAppear { loadCurrent(from: player.savedPosition(for: player.current?.path ?? "")) }
         .onChange(of: player.current?.path) { _, _ in
-            loadCurrent(from: player.savedPosition(for: player.current?.path ?? ""))
+            guard let item = player.current else {
+                engine.stop()
+                dismiss()
+                return
+            }
+            // Очередь перешла на музыку или нативное видео — экран VLC закрывается,
+            // иначе звук пошёл бы дважды (AVPlayer + VLC).
+            if !item.isForeignVideo && !player.isVLCVideo {
+                engine.stop()
+                dismiss()
+                return
+            }
+            loadCurrent(from: player.savedPosition(for: item.path))
         }
         .onChange(of: Int(engine.position)) { _, value in
             guard value > 0, value % 5 == 0, let item = player.current else { return }
@@ -1062,7 +1133,9 @@ struct VLCPlayerScreen: View {
             Button {
                 engine.pause()
                 if let item = player.current { player.savePosition(engine.position, for: item.path) }
+                engine.stop()
                 dismiss()
+                player.endVideoSession()
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 13, weight: .bold))

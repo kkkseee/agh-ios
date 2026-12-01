@@ -163,7 +163,10 @@ final class MediaPlayer: ObservableObject {
     @Published private(set) var lyricIndex = -1
     private var hasStartedPlayback = false
     /// Начали смотреть через VLCKit — дальше вся очередь идёт там же (без двойного звука).
+    /// Действует только пока играет текущее видео: музыка всегда возвращается в AVPlayer.
     private var vlcSession = false
+    /// Наблюдение за статусом элемента AVPlayer: ошибка сразу уходит в журнал.
+    private var statusObservation: NSKeyValueObservation?
     @Published private(set) var sleepEndDate: Date?
     @Published private(set) var sleepRemaining: Int?
     @Published private(set) var sleepAtEnd = false
@@ -287,7 +290,10 @@ final class MediaPlayer: ObservableObject {
         lyrics = []
         plainLyrics = nil
         lyricIndex = -1
-        if item.isForeignVideo || vlcSession {
+        // VLCKit — только для текущей видео-сессии: MKV/AVI/TS и видео, которое уже
+        // смотрели через VLC. Музыка (и обычное видео без ручного переключения) всегда
+        // идёт через AVPlayer, иначе после фильма оставался захваченный VLC звук.
+        if item.isForeignVideo || (item.isVideo && vlcSession) {
             // MKV/AVI/TS/WMV/FLV — встроенный VLCKit, AVPlayer трогать не нужно.
             if item.isForeignVideo { vlcSession = true }
             isVLCVideo = true
@@ -298,6 +304,8 @@ final class MediaPlayer: ObservableObject {
             Task { await loadExtras(for: item) }
             return
         }
+        // Запускается музыка или нативное видео — VLC-сессия закрывается полностью.
+        vlcSession = false
         isVLCVideo = false
         guard let asset = asset(for: item) else {
             errorText = "Неверный адрес файла"
@@ -307,6 +315,7 @@ final class MediaPlayer: ObservableObject {
         let playerItem = AVPlayerItem(asset: asset)
         playerItem.preferredForwardBufferDuration = 6
         player.replaceCurrentItem(with: playerItem)
+        observeStatus(of: playerItem, item: item)
         activateAudioSession()
         player.play()
         isPlaying = true
@@ -322,7 +331,7 @@ final class MediaPlayer: ObservableObject {
 
     /// Перевести текущее видео (даже MP4) на встроенный VLCKit: AVPlayer замолкает.
     func switchToVLC() {
-        guard current != nil else { return }
+        guard let item = current, item.isVideo else { return }
         vlcSession = true
         isVLCVideo = true
         player.pause()
@@ -330,6 +339,16 @@ final class MediaPlayer: ObservableObject {
         isPlaying = false
         isBuffering = false
         updateNowPlaying()
+    }
+
+    /// Закрыли экран видео: гасим VLC-сессию и мёртвую плашку мини-плеера.
+    /// После фильма музыка снова открывается в AVPlayer, как обычный трек.
+    func endVideoSession() {
+        vlcSession = false
+        isVLCVideo = false
+        if current?.isVideo == true {
+            stop()
+        }
     }
 
     func toggle() {
@@ -444,6 +463,8 @@ final class MediaPlayer: ObservableObject {
         isBuffering = false
         isVLCVideo = false
         vlcSession = false
+        statusObservation?.invalidate()
+        statusObservation = nil
         position = 0
         duration = 0
         quality = nil
@@ -985,13 +1006,35 @@ final class MediaPlayer: ObservableObject {
         configureRemoteCommands()
     }
 
+    /// Забрать аудиоканал под музыку. После видео в VLCKit сессия оставалась
+    /// в режиме .moviePlayback и удерживала канал — поэтому сначала отпускаем её.
     private func activateAudioSession() {
         let session = AVAudioSession.sharedInstance()
+        try? session.setActive(false, options: .notifyOthersOnDeactivation)
         do {
             try session.setCategory(.playback, mode: .default, options: [])
             try session.setActive(true)
         } catch {
             ErrorLogStore.shared.add(where_: "audio_session", message: error.localizedDescription)
+        }
+    }
+
+    /// Ошибка элемента AVPlayer (.failed) — сразу в журнал и на экран,
+    /// без вечной крутилки ожидания.
+    private func observeStatus(of playerItem: AVPlayerItem, item: MediaItem) {
+        statusObservation?.invalidate()
+        statusObservation = playerItem.observe(\.status, options: [.new]) { [weak self] observed, _ in
+            guard observed.status == .failed else { return }
+            let message = observed.error?.localizedDescription ?? "Файл не проигрался"
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                ErrorLogStore.shared.add(where_: "audio_player", message: message)
+                if self.current?.path == item.path {
+                    self.errorText = message
+                }
+                self.isBuffering = false
+                self.isPlaying = false
+            }
         }
     }
 
