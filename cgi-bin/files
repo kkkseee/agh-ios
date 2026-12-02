@@ -181,6 +181,49 @@ def search(qs):
             "scanned": scanned, "took_ms": int((time.time() - started) * 1000)}
 
 
+def recent(qs):
+    """Недавно добавленные файлы медиатеки (mtime) — полка «Недавно добавленные»."""
+    days = _ghm.valid_int(_ghm.q1(qs, "days", "14"), 1, 365, 14)
+    limit = _ghm.valid_int(_ghm.q1(qs, "limit", "60"), 1, 200, 60)
+    kind = (_ghm.q1(qs, "kind", "all") or "all").lower()
+    cutoff = time.time() - days * 86400
+    results = []
+    for root in (os.path.join(_ghm.SSD_ROOT, "Music"), os.path.join(_ghm.SSD_ROOT, "Movies")):
+        if not os.path.isdir(root):
+            continue
+        base_depth = root.count("/")
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            depth = dirpath.count("/") - base_depth
+            dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+            if depth >= 4:
+                dirnames[:] = []
+            for name in filenames:
+                if name.startswith("."):
+                    continue
+                ext = os.path.splitext(name)[1].lower().lstrip(".")
+                mtype = MEDIA_TYPES.get("." + ext, "")
+                if kind == "audio" and not mtype.startswith("audio/"):
+                    continue
+                if kind == "video" and not mtype.startswith("video/"):
+                    continue
+                if not mtype:
+                    continue
+                full = os.path.join(dirpath, name)
+                try:
+                    st = os.stat(full)
+                except OSError:
+                    continue
+                if st.st_mtime < cutoff:
+                    continue
+                results.append({"name": name, "path": rel_of(full), "dir": False,
+                                "size": st.st_size,
+                                "size_text": _ghm.human_size(st.st_size),
+                                "mtime": int(st.st_mtime), "ext": ext})
+    results.sort(key=lambda e: -e["mtime"])
+    return {"ok": True, "days": days, "count": len(results),
+            "entries": results[:limit]}
+
+
 def download(rel):
     path = _ghm.safe_path(rel, must_exist=True)
     if not path or not os.path.isfile(path):
@@ -512,6 +555,9 @@ def main():
             return
         if _ghm.q1(qs, "action") == "search":
             _ghm.respond(search(qs))
+            return
+        if _ghm.q1(qs, "action") == "recent":
+            _ghm.respond(recent(qs))
             return
         if _ghm.q1(qs, "action") == "download":
             download(_ghm.q1(qs, "path"))

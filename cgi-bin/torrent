@@ -1,0 +1,704 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""CGI /www_apps/cgi-bin/torrent — мультипоиск раздач для AdGuard Home Manager v4.0.
+
+GET  ?action=search&q=...&cat=movie|tv|music|all&quality=any|flac|hires|4k
+       &source=all|rutracker|rutor|knaben|apibay&limit=40
+     → раздачи из нескольких источников + бейджи качества, дубликаты на SSD
+       и статус каждого источника (ok / blocked / needs_account / …).
+
+GET  ?action=status&hashes=aa,bb → прогресс этих торрентов в qBittorrent
+     (кнопка «Скачать» в приложении превращается в «Качается 35% · 15 МБ/с»).
+
+GET  ?action=sources → только состояние источников (без поиска).
+
+Пароли не лежат в этом файле: RuTracker/RuTor читаются из
+/root/ghm/torrent.json (chmod 600), файл создаётся один раз на роутере.
+"""
+import base64
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import urllib.request
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    import _ghm  # noqa: E402  общие помощники CGI
+except Exception:  # noqa: BLE001
+    _ghm = None
+
+SSD = getattr(_ghm, "SSD_ROOT", "/tmp/mountd/disk1_part1")
+STATE_DIR = "/root/ghm"
+CONF_FILE = STATE_DIR + "/torrent.json"
+INDEX_CACHE = "/tmp/ghm_media_index.json"
+INDEX_TTL = 900
+
+UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) "
+      "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1")
+UA_DESKTOP = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+
+MOVIES = SSD + "/Movies"
+MUSIC = SSD + "/Music"
+
+QUALITY_WORDS = [
+    "flac", "alac", "ape", "wav", "dsd", "dsf", "lossless", "hi-res", "hires",
+    "24bit", "24-bit", "24 bit", "vinyl", "remaster", "mp3", "aac", "m4a", "opus",
+]
+SKIP_TOKENS = {
+    "flac", "alac", "ape", "wav", "dsd", "dsf", "lossless", "hires", "hi", "res",
+    "mp3", "aac", "m4a", "opus", "320", "192", "24bit", "16bit", "24", "16", "bit",
+    "webrip", "web", "dl", "webdl", "bdrip", "brrip", "bluray", "blu", "ray",
+    "remux", "uhd", "4k", "2160p", "1080p", "720p", "480p", "hdr", "hdr10",
+    "dolby", "vision", "dv", "hevc", "x265", "h264", "x264", "avc", "dts",
+    "ac3", "aac", "truehd", "atmos", "rip", "hd", "full", "сезон", "season",
+    "rus", "eng", "ruseng", "лицензия", "rip", "от", "the",
+}
+
+
+def log(message):
+    try:
+        if _ghm is not None:
+            _ghm.log_error("torrent", message)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def q1(qs, name, default=""):
+    if _ghm is not None:
+        return _ghm.q1(qs, name, default)
+    value = qs.get(name)
+    return (value[0] if value else default) or default
+
+
+def int_of(value, low, high, default=0):
+    try:
+        number = int(float(value))
+    except (TypeError, ValueError):
+        return default
+    return max(low, min(high, number))
+
+
+def human(n):
+    try:
+        n = float(n)
+    except (TypeError, ValueError):
+        return "0 Б"
+    for unit in ("Б", "КБ", "МБ", "ГБ", "ТБ"):
+        if n < 1024 or unit == "ТБ":
+            return ("%.1f %s" % (n, unit)) if unit != "Б" else ("%d Б" % n)
+        n /= 1024.0
+    return "0 Б"
+
+
+def config():
+    try:
+        with open(CONF_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+# ------------------------------------------------------------------ сеть ---
+def curl(args, timeout=12):
+    """curl через shell=False: SOCKS-прокси Torrent-Group и таймауты бесплатно."""
+    cmd = ["curl", "-sS", "-L", "--max-time", str(timeout),
+           "-A", UA] + args
+    try:
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              timeout=timeout + 4)
+        return proc.returncode, proc.stdout, proc.stderr
+    except Exception as e:  # noqa: BLE001
+        return 99, b"", str(e).encode("utf-8", "replace")
+
+
+def fetch_json(url, payload=None, timeout=10, headers=None):
+    """JSON через urllib (без прокси). Возвращает (объект, ошибка)."""
+    body = None
+    head = {"User-Agent": UA, "Accept": "application/json"}
+    if payload is not None:
+        body = json.dumps(payload).encode("utf-8")
+        head["Content-Type"] = "application/json"
+    if headers:
+        head.update(headers)
+    try:
+        req = urllib.request.Request(url, data=body, headers=head)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read(4 * 1024 * 1024)
+        return json.loads(raw.decode("utf-8", "replace") or "null"), None
+    except Exception as e:  # noqa: BLE001
+        return None, "%s: %s" % (type(e).__name__, str(e)[:120])
+
+
+# -------------------------------------------------------------- качество ---
+def quality_tags(name, category=""):
+    """Бейджи из названия: FLAC, 24-bit Hi-Res, 4K HDR, 1080p, Remux."""
+    text = " %s " % (name or "").lower().replace("_", " ")
+    tags = []
+    hd = False
+    if re.search(r"flac", text):
+        tags.append("FLAC")
+    if re.search(r"\balac\b", text):
+        tags.append("ALAC")
+    if re.search(r"\b(ape|wav|dsd|dsf)\b", text):
+        tags.append("Lossless")
+    if re.search(r"(24[\s\-]?bit|24[\s\-]?/|24[\s\-]?(44|48|88|96|176|192)"
+                 r"|hi[\s\-]?res|high[\s\-]?resolution|96khz|192khz|dsd)", text):
+        tags.append("Hi-Res")
+        hd = True
+    if re.search(r"\b(vinyl|винил)\b", text):
+        tags.append("Vinyl")
+    if re.search(r"lossless|без потерь", text) and "FLAC" not in tags:
+        tags.append("Lossless")
+    if "audio" in (category or "").lower() and "lossless" in (category or "").lower():
+        if "FLAC" not in tags and "Lossless" not in tags and "ALAC" not in tags:
+            tags.append("Lossless")
+    video = False
+    if re.search(r"(2160p|\b4k\b|\buhd\b)", text):
+        tags.append("4K")
+        video = True
+    if re.search(r"(hdr10\+?|dolby[\s\-]?vision|\bhdr\b)", text):
+        tags.append("HDR")
+        video = True
+    if "1080p" in text:
+        tags.append("1080p")
+        video = True
+    if "remux" in text:
+        tags.append("Remux")
+        video = True
+    if re.search(r"\b(hevc|x265)\b", text):
+        tags.append("HEVC")
+    rank = 0
+    if hd:
+        rank += 40
+    if "FLAC" in tags or "ALAC" in tags or "Lossless" in tags:
+        rank += 30
+    if "Vinyl" in tags:
+        rank += 5
+    if video:
+        rank += 10
+    if "Remux" in tags:
+        rank += 5
+    return tags, rank
+
+
+def sound_category(name, category=""):
+    value = ((category or "") + " " + (name or "")).lower()
+    if re.search(r"audio|flac|lossless|mp3|album|дискограф|music|музык", value):
+        return "music"
+    if re.search(r"\bs\d{1,2}\s?e\d{1,3}\b|сезон|season|сериал|tv", value):
+        return "tv"
+    return "movie"
+
+
+# --------------------------------------------------- дубликаты на диске ---
+def normalize(text):
+    text = (text or "").lower().replace("ё", "е")
+    text = re.sub(r"\.[a-z0-9]{2,5}$", " ", text)
+    text = re.sub(r"[^0-9a-zа-я]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def core_title(norm):
+    """Название без года и качества: «pink floyd the wall» вместо «… 1979 flac»."""
+    tokens = []
+    for token in norm.split(" "):
+        if token in SKIP_TOKENS:
+            continue
+        if re.fullmatch(r"(19|20)\d\d", token):
+            break
+        tokens.append(token)
+    return " ".join(tokens)[:90]
+
+
+def build_index():
+    """Имена файлов и папок Music/Movies — для бейджа «Уже на диске»."""
+    try:
+        stat = os.stat(INDEX_CACHE)
+        if time.time() - stat.st_mtime < INDEX_TTL:
+            with open(INDEX_CACHE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, list):
+                return data
+    except Exception:  # noqa: BLE001
+        pass
+    names = []
+    for root in (MUSIC, MOVIES):
+        if not os.path.isdir(root):
+            continue
+        base_depth = root.count("/")
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            depth = dirpath.count("/") - base_depth
+            dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+            if depth >= 4:
+                dirnames[:] = []
+            for value in dirnames + filenames:
+                if value.startswith("."):
+                    continue
+                norm = normalize(value)
+                if len(norm) >= 3:
+                    names.append(norm)
+    names = names[:20000]
+    try:
+        with open(INDEX_CACHE, "w", encoding="utf-8") as f:
+            json.dump(names, f, ensure_ascii=False)
+    except OSError:
+        pass
+    return names
+
+
+def on_disk(name, index):
+    if not index:
+        return False
+    core = core_title(normalize(name))
+    if len(core) < 5:
+        return False
+    tokens = set(core.split(" "))
+    for entry in index:
+        if core in entry:
+            return True
+        if len(entry) >= 6 and entry in core and len(entry) >= 0.6 * len(core):
+            return True
+        if len(tokens) >= 3:
+            other = set(entry.split(" "))
+            if len(tokens & other) >= max(3, int(0.8 * len(tokens))):
+                return True
+    return False
+
+
+# ------------------------------------------------------------- источники ---
+def item(name, magnet, info_hash, size, seeders, leechers, category, source,
+         uploader="", torrent_id=""):
+    if not name:
+        return None
+    if not info_hash and magnet:
+        match = re.search(r"btih:([0-9a-zA-Z]{32,40})", magnet)
+        if match:
+            info_hash = match.group(1).lower()
+    return {
+        "name": str(name)[:300],
+        "magnet": magnet or "",
+        "info_hash": (info_hash or "").lower(),
+        "size": int(size or 0),
+        "size_text": human(size),
+        "seeders": int(seeders or 0),
+        "leechers": int(leechers or 0),
+        "category": str(category or "")[:40],
+        "source": source,
+        "uploader": str(uploader or "")[:60],
+        "torrent_id": str(torrent_id or ""),
+    }
+
+
+TRANSLIT = {
+    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e",
+    "ж": "zh", "з": "z", "и": "i", "й": "y", "к": "k", "л": "l", "м": "m",
+    "н": "n", "о": "o", "п": "p", "р": "r", "с": "s", "т": "t", "у": "u",
+    "ф": "f", "х": "kh", "ц": "ts", "ч": "ch", "ш": "sh", "щ": "shch",
+    "ъ": "", "ы": "y", "ь": "", "э": "e", "ю": "yu", "я": "ya",
+}
+
+
+def translit(text):
+    """«Ирония судьбы» → «ironiya sudby»: у публичных трекеров русские
+    названия чаще лежат в латинице, поэтому ищем оба варианта."""
+    out = []
+    for char in (text or "").lower():
+        out.append(TRANSLIT.get(char, char))
+    return "".join(out)
+
+
+def query_variants(query):
+    """Русский запрос + латиница; для латиницы — один вариант."""
+    variants = [query]
+    latin = translit(query)
+    if latin != query.lower() and re.search(r"[а-яё]", query.lower()):
+        variants.append(latin)
+    return variants[:2]
+
+
+def knaben(query, cat, limit):
+    categories = {"music": [1000000], "movie": [3000000], "tv": [2000000]}.get(cat)
+    out = []
+    error = None
+    for text in query_variants(query):
+        payload = {
+            "search_type": "50%", "search_field": "title", "query": text,
+            "order_by": "seeders", "order_direction": "desc", "from": 0,
+            "size": max(10, min(60, limit)), "hide_unsafe": True, "hide_xxx": True,
+        }
+        if categories:
+            payload["categories"] = categories
+        data, err = fetch_json("https://api.knaben.org/v1", payload, timeout=9)
+        if err:
+            error = err
+            continue
+        for h in (data or {}).get("hits") or []:
+            if not isinstance(h, dict):
+                continue
+            magnet = h.get("magnetUrl") or h.get("magnet") or ""
+            if not magnet:
+                continue
+            out.append(item(h.get("title"), magnet, h.get("hash"), h.get("bytes"),
+                            h.get("liveSeeders") or h.get("seeders"),
+                            h.get("livePeers") or h.get("peers"),
+                            h.get("category"), "knaben",
+                            h.get("cachedOrigin") or ""))
+    if error and not out:
+        return [], "недоступен"
+    return [x for x in out if x], "ok"
+
+
+def apibay(query, cat, limit):
+    codes = {"movie": 200, "tv": 205, "music": 100}
+    out = []
+    data = []
+    for text in query_variants(query):
+        params = {"q": text}
+        if cat in codes:
+            params["cat"] = codes[cat]
+        url = "https://apibay.org/q.php?" + urllib.parse.urlencode(params)
+        part, error = fetch_json(url, timeout=9)
+        if not error and isinstance(part, list):
+            data.extend(part)
+    if not data:
+        return [], "недоступен"
+    for raw in data:
+        if not isinstance(raw, dict) or str(raw.get("id")) == "0":
+            continue
+        info_hash = str(raw.get("info_hash") or "").strip()
+        if len(info_hash) != 40:
+            continue
+        name = str(raw.get("name") or "").strip()
+        magnet = ("magnet:?xt=urn:btih:%s&dn=%s"
+                  "&tr=udp%%3A%%2F%%2Ftracker.opentrackr.org%%3A1337%%2Fannounce"
+                  "&tr=udp%%3A%%2F%%2Fopen.demonii.com%%3A1337%%2Fannounce"
+                  "&tr=udp%%3A%%2F%%2Ftracker.torrent.eu.org%%3A451%%2Fannounce"
+                  % (info_hash, urllib.parse.quote(name)))
+        out.append(item(name, magnet, info_hash, raw.get("size"),
+                        raw.get("seeders"), raw.get("leechers"),
+                        raw.get("category"), "apibay", raw.get("username")))
+    return [x for x in out if x], "ok"
+
+
+def bdecode_info_hash(data):
+    """sha1 словаря info из .torrent (bencode) без внешних библиотек."""
+    if not data or data[:1] != b"d":
+        return ""
+
+    def parse(pos, want_spans=False):
+        char = data[pos:pos + 1]
+        if char == b"d":
+            pos += 1
+            result = {}
+            spans = {}
+            while data[pos:pos + 1] not in (b"e", b""):
+                key, pos, _ = parse(pos)
+                start = pos
+                value, pos, end = parse(pos)
+                if isinstance(key, bytes):
+                    key = key.decode("latin-1")
+                    result[key] = value
+                    spans[key] = (start, end)
+            return result, pos + 1, spans
+        if char == b"l":
+            pos += 1
+            result = []
+            while data[pos:pos + 1] not in (b"e", b""):
+                value, pos, _ = parse(pos)
+                result.append(value)
+            return result, pos + 1, None
+        if char == b"i":
+            end = data.index(b"e", pos)
+            return int(data[pos + 1:end]), end + 1, None
+        colon = data.index(b":", pos)
+        length = int(data[pos:colon])
+        start = colon + 1
+        return data[start:start + length], start + length, None
+
+    try:
+        top, _, spans = parse(0)
+        if "info" in spans:
+            start, end = spans["info"]
+            return hashlib.sha1(data[start:end]).hexdigest()
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+def rutracker(query, cat, limit, conf):
+    """RuTracker: поиск по HTML через SOCKS-порт Torrent-Group (обход блокировки)."""
+    settings = conf.get("rutracker") or {}
+    login = settings.get("login") or ""
+    password = settings.get("password") or ""
+    if not login or not password:
+        return [], "no_credentials"
+    proxy = settings.get("proxy") or "socks5h://127.0.0.1:7899"
+    mirrors = settings.get("mirrors") or ["https://rutracker.net", "https://rutracker.org"]
+    jar = "/tmp/ghm_rt_%d.jar" % os.getpid()
+    base = ""
+    for mirror in mirrors:
+        code, _, _ = curl(["-x", proxy, "-c", jar, "-o", "/dev/null",
+                           mirror + "/forum/index.php"], timeout=9)
+        if code == 0:
+            base = mirror
+            break
+    if not base:
+        return [], "unreachable"
+    code, body, _ = curl(["-x", proxy, "-b", jar, "-c", jar,
+                          "-e", base + "/forum/index.php",
+                          "--data-urlencode", "login_username=" + login,
+                          "--data-urlencode", "login_password=" + password,
+                          "--data", "login=%D0%92%D1%85%D0%BE%D0%B4",
+                          "-o", "/dev/null", "-w", "%{http_code}",
+                          base + "/forum/login.php"], timeout=12)
+    challenge = False
+    try:
+        with open(jar, "r", encoding="utf-8", errors="replace") as f:
+            jar_text = f.read()
+        challenge = "bb_data" not in jar_text
+    except OSError:
+        challenge = True
+    if code == "403" or challenge:
+        try:
+            os.unlink(jar)
+        except OSError:
+            pass
+        return [], "blocked"
+    url = (base + "/forum/tracker.php?" + urllib.parse.urlencode({"nm": query}))
+    code, body, _ = curl(["-x", proxy, "-b", jar, url], timeout=14)
+    text = body.decode("cp1251", "replace") if body else ""
+    if code != 0 or "viewtopic.php?t=" not in text:
+        try:
+            os.unlink(jar)
+        except OSError:
+            pass
+        return [], "blocked" if code == 0 and not text else "empty"
+    rows = re.findall(
+        r'<tr[^>]*id="trs-tr-(\d+)"[\s\S]*?'
+        r'<a[^>]*class="[^"]*tLink[^"]*"[^>]*>([\s\S]*?)</a>[\s\S]*?'
+        r'<td[^>]*class="tor-size"[^>]*>[\s\S]*?([\d\.,]+)\s*(КБ|МБ|ГБ|ТБ)'
+        r'[\s\S]*?seedmed[^>]*>[\s\S]*?(?:<b>)?(\d+)',
+        text)
+    found = []
+    for topic_id, raw_name, size_value, unit, seeds in rows[:limit]:
+        name = re.sub(r"<[^>]+>", " ", raw_name)
+        name = re.sub(r"\s+", " ", name).strip()
+        size = float(size_value.replace(",", "."))
+        factor = {"КБ": 1024, "МБ": 1024 ** 2, "ГБ": 1024 ** 3, "ТБ": 1024 ** 4}[unit]
+        found.append((topic_id, name, int(size * factor), int(seeds)))
+    out = []
+    for topic_id, name, size, seeds in found[:8]:
+        code, body, _ = curl(["-x", proxy, "-b", jar,
+                              base + "/forum/dl.php?t=" + topic_id], timeout=12)
+        if code != 0 or not body or body[:1] != b"d":
+            continue
+        info_hash = bdecode_info_hash(body)
+        if not info_hash:
+            continue
+        magnet = ("magnet:?xt=urn:btih:%s&dn=%s&tr=%s"
+                  % (info_hash, urllib.parse.quote(name),
+                     urllib.parse.quote("http://bt.t-ru.org/ann?magnet")))
+        out.append(item(name, magnet, info_hash, size, seeds, 0, "", "rutracker"))
+    for topic_id, name, size, seeds in found[8:]:
+        out.append(item(name, "", "", size, seeds, 0, "", "rutracker", "", topic_id))
+    try:
+        os.unlink(jar)
+    except OSError:
+        pass
+    return [x for x in out if x], "ok"
+
+
+def rutor(query, cat, limit, conf):
+    """RuTor: поиск открыт, magnet — после входа (аккаунт в /root/ghm/torrent.json)."""
+    settings = conf.get("rutor") or {}
+    login = settings.get("login") or ""
+    password = settings.get("password") or ""
+    if not login or not password:
+        return [], "needs_account"
+    base = settings.get("base") or "https://rutor.org"
+    jar = "/tmp/ghm_ru_%d.jar" % os.getpid()
+    curl(["-c", jar, "-o", "/dev/null", base + "/"], timeout=8)
+    curl(["-b", jar, "-c", jar, "-e", base + "/",
+          "--data-urlencode", "email=" + login,
+          "--data-urlencode", "password=" + password,
+          "--data", "login=1", "-o", "/dev/null",
+          base + "/login"], timeout=10)
+    params = urllib.parse.quote(query)
+    code, body, _ = curl(["-b", jar, base + "/search/0/0/000/0/" + params], timeout=12)
+    text = body.decode("utf-8", "replace") if body else ""
+    rows = re.findall(
+        r'href="/torrent/(\d+)"[^>]*>([\s\S]*?)</a>[\s\S]*?'
+        r'<td align="right">([\d\.,]+)\s*(КБ|МБ|ГБ|ТБ)</td>[\s\S]*?'
+        r'arrowup[\s\S]*?&nbsp;(\d+)[\s\S]*?arrowdown[\s\S]*?&nbsp;(\d+)',
+        text)
+    out = []
+    for topic_id, raw_name, size_value, unit, seeds, leech in rows[:limit]:
+        name = re.sub(r"<[^>]+>", " ", raw_name)
+        name = re.sub(r"\s+", " ", name).strip()
+        size = float(size_value.replace(",", "."))
+        factor = {"КБ": 1024, "МБ": 1024 ** 2, "ГБ": 1024 ** 3, "ТБ": 1024 ** 4}[unit]
+        size = int(size * factor)
+        code, body, _ = curl(["-b", jar, "-D", "-", "-o", "/dev/null",
+                              base + "/magnet/" + topic_id], timeout=10)
+        magnet = ""
+        for line in (body or b"").decode("utf-8", "replace").splitlines():
+            if line.lower().startswith("location:") and "magnet:" in line:
+                magnet = line.split(":", 1)[1].strip()
+        out.append(item(name, magnet, "", size, seeds, leech, "", "rutor", "", topic_id))
+    try:
+        os.unlink(jar)
+    except OSError:
+        pass
+    return [x for x in out if x], "ok" if out else "empty"
+
+
+# -------------------------------------------------------------- поиск -----
+def search(qs):
+    query = (q1(qs, "q") or "").strip()
+    if len(query) < 2:
+        return {"ok": False, "error": "нужно хотя бы 2 символа"}
+    cat = (q1(qs, "cat", "all") or "all").lower()
+    quality = (q1(qs, "quality", "any") or "any").lower()
+    source = (q1(qs, "source", "all") or "all").lower()
+    limit = int_of(q1(qs, "limit", "40"), 1, 60, 40)
+    conf = config()
+    started = time.time()
+
+    jobs = []
+    if source in ("all", "knaben"):
+        jobs.append(("knaben", knaben, (query, cat, limit)))
+    if source in ("all", "apibay"):
+        jobs.append(("apibay", apibay, (query, cat, limit)))
+    if source in ("all", "rutracker"):
+        jobs.append(("rutracker", rutracker, (query, cat, limit, conf)))
+    if source in ("all", "rutor"):
+        jobs.append(("rutor", rutor, (query, cat, limit, conf)))
+
+    collected = {}
+    status = {}
+
+    def worker(name, func, args):
+        try:
+            found, state = func(*args)
+        except Exception as e:  # noqa: BLE001
+            log("%s: %s" % (name, e))
+            found, state = [], "error"
+        collected[name] = found
+        status[name] = state
+
+    threads = [threading.Thread(target=worker, args=job) for job in jobs]
+    for thread in threads:
+        thread.daemon = True
+        thread.start()
+    deadline = started + 22
+    for thread in threads:
+        thread.join(timeout=max(0.5, deadline - time.time()))
+
+    merged = []
+    seen = set()
+    for name, _, _ in jobs:
+        for entry in collected.get(name, []):
+            key = entry.get("info_hash") or normalize(entry["name"])
+            if key in seen:
+                continue
+            seen.add(key)
+            merged.append(entry)
+
+    index = build_index()
+    for entry in merged:
+        tags, rank = quality_tags(entry["name"], entry["category"])
+        entry["tags"] = tags
+        entry["quality_rank"] = rank
+        entry["kind"] = sound_category(entry["name"], entry["category"])
+        entry["on_disk"] = on_disk(entry["name"], index)
+
+    if cat in ("movie", "tv", "music"):
+        merged = [e for e in merged if e["kind"] == cat]
+    if quality == "flac":
+        merged = [e for e in merged if "FLAC" in e["tags"] or "ALAC" in e["tags"]]
+    elif quality == "hires":
+        merged = [e for e in merged if "Hi-Res" in e["tags"]]
+    elif quality == "lossless":
+        merged = [e for e in merged if set(e["tags"]) & {"FLAC", "ALAC", "Lossless", "Hi-Res"}]
+    elif quality == "4k":
+        merged = [e for e in merged if "4K" in e["tags"]]
+
+    if quality != "any":
+        merged.sort(key=lambda e: (-e["quality_rank"], -e["seeders"]))
+    else:
+        merged.sort(key=lambda e: (-e["seeders"], -e["size"]))
+
+    total = len(merged)
+    return {
+        "ok": True, "q": query, "cat": cat, "quality": quality,
+        "results": merged[:limit], "total": total,
+        "sources": status,
+        "cached_on_disk": sum(1 for e in merged if e["on_disk"]),
+        "took_ms": int((time.time() - started) * 1000),
+    }
+
+
+def status(qs):
+    hashes = [h.strip().lower() for h in (q1(qs, "hashes") or "").split(",") if h.strip()]
+    if not hashes:
+        return {"ok": False, "error": "нет hashes"}
+    try:
+        req = urllib.request.Request("http://127.0.0.1:8089/cgi-bin/qbit?action=list",
+                                     headers={"User-Agent": "agh-cgi"})
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace") or "{}")
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": "qBittorrent: %s" % type(e).__name__}
+    wanted = set(hashes)
+    out = {}
+    for tor in data.get("torrents") or []:
+        if tor.get("hash", "").lower() in wanted:
+            out[tor["hash"].lower()] = {
+                "progress": tor.get("progress", 0),
+                "dlspeed": tor.get("dlspeed", 0),
+                "state": tor.get("state", ""),
+                "name": tor.get("name", ""),
+            }
+    return {"ok": True, "torrents": out, "dl_speed": data.get("dl_speed", 0)}
+
+
+def main():
+    qs = _ghm.query() if _ghm is not None else urllib.parse.parse_qs(
+        os.environ.get("QUERY_STRING", ""))
+    action = (q1(qs, "action", "search") or "search").lower()
+    try:
+        if action == "search":
+            result = search(qs)
+        elif action == "status":
+            result = status(qs)
+        elif action == "sources":
+            conf = config()
+            result = {"ok": True, "sources": {
+                "knaben": "ok",
+                "apibay": "ok",
+                "rutracker": "ok" if (conf.get("rutracker") or {}).get("login") else "no_credentials",
+                "rutor": "ok" if (conf.get("rutor") or {}).get("login") else "needs_account",
+            }}
+        else:
+            result = {"ok": False, "error": "unknown action"}
+    except Exception as e:  # noqa: BLE001
+        result = (_ghm.err(e, "torrent") if _ghm is not None
+                  else {"ok": False, "error": str(e)[:200]})
+    if _ghm is not None:
+        _ghm.respond(result)
+    else:
+        print("Content-Type: application/json; charset=utf-8")
+        print("")
+        print(json.dumps(result, ensure_ascii=False))
+
+
+if __name__ == "__main__":
+    main()
