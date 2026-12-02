@@ -154,7 +154,7 @@ struct FileManagerView: View {
             .map { $0.media }
     }
 
-    /// Видео текущей папки — для «следующей серии» (включая MKV/AVI через VLCKit).
+    /// Видео текущей папки — для «следующей серии» (включая MKV/AVI через KSPlayer).
     private var videoQueue: [MediaItem] {
         (tools.files?.entries ?? [])
             .filter { !$0.dir && MediaKind.isVideo($0.ext) }
@@ -971,7 +971,7 @@ struct FileManagerView: View {
 
     // MARK: - Запуск
 
-    /// Музыка — очередь папки, любое видео — здешний экран (AVPlayer или VLCKit).
+    /// Музыка — очередь папки, любое видео — здешний экран (AVPlayer или KSPlayer).
     private func start(_ media: MediaItem) {
         library.noteOpened(media)
         if media.isAudio {
