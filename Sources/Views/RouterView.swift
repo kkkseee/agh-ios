@@ -66,6 +66,9 @@ struct RouterView: View {
     @EnvironmentObject var theme: ThemeSettings
     @EnvironmentObject var tools: ToolsClient
     @AppStorage("router_node_filter") private var filterRaw: String = RouterNodeFilter.all.rawValue
+    /// Длинные списки узлов: состояние «свернуть/развернуть» помнится между запусками.
+    @AppStorage("router.openclash.collapsed") private var clashCollapsed = false
+    @AppStorage("router.xray.collapsed") private var xrayCollapsed = true
     @State private var section: RouterSection = .status
 
     // выбор времени для сервера OpenClash
@@ -148,6 +151,7 @@ struct RouterView: View {
                         .padding(.horizontal, 14)
                         .padding(.bottom, 24)
                     }
+                    .miniPlayerInset(extra: 6)
                     .refreshable {
                         router.baseURL = base
                         await router.refreshAll()
@@ -1113,6 +1117,7 @@ struct RouterView: View {
                 }
                 Spacer()
                 if router.isLoadingClash { ProgressView().controlSize(.small) }
+                collapseButton(collapsed: $clashCollapsed)
             }
 
             HStack(spacing: 6) {
@@ -1165,7 +1170,9 @@ struct RouterView: View {
             }
 
             let alive = router.clashServers.filter { ($0.delay_ms ?? 0) > 0 }
-            if alive.isEmpty {
+            if clashCollapsed {
+                collapsedHint("Показать \(alive.count) живых узлов", tint: .green)
+            } else if alive.isEmpty {
                 Text(router.isPinging ? "Проверяю задержки…" : "Живых нод нет — нажми «Проверить пинги».")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
@@ -1281,6 +1288,7 @@ struct RouterView: View {
                 }
                 Spacer()
                 if router.isLoadingNodes { ProgressView().controlSize(.small) }
+                collapseButton(collapsed: $xrayCollapsed)
             }
 
             actionButton(title: "Обновить подписку Xray", icon: "arrow.triangle.2.circlepath",
@@ -1306,7 +1314,9 @@ struct RouterView: View {
                 }
             }
 
-            if filteredNodes.isEmpty {
+            if xrayCollapsed {
+                collapsedHint("Показать \(filteredNodes.count) узлов", tint: .purple)
+            } else if filteredNodes.isEmpty {
                 Text(router.isLoadingNodes ? "Загружаю узлы…" : "Узлы не загрузились — потяни вниз")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
@@ -1317,6 +1327,41 @@ struct RouterView: View {
             }
         }
         .glassCard(tint: .purple)
+    }
+
+    // MARK: - Сворачивание длинных карточек
+
+    /// Кнопка-шеврон в шапке карточки: прячет длинный список узлов,
+    /// оставляя активный узел, пинги и подписку на виду.
+    private func collapseButton(collapsed: Binding<Bool>) -> some View {
+        Button {
+            Haptics.tap()
+            withAnimation(.easeInOut(duration: 0.22)) { collapsed.wrappedValue.toggle() }
+        } label: {
+            Image(systemName: collapsed.wrappedValue ? "chevron.down" : "chevron.up")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(.secondary)
+                .frame(width: 28, height: 26)
+                .background(Color.primary.opacity(0.07), in: Capsule())
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(collapsed.wrappedValue ? "Развернуть" : "Свернуть")
+    }
+
+    private func collapsedHint(_ text: String, tint: Color) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "rectangle.compress.vertical")
+                .font(.system(size: 10, weight: .semibold))
+            Text(text)
+                .font(.system(size: 10.5, weight: .medium))
+            Spacer(minLength: 0)
+            Text("свёрнуто")
+                .font(.system(size: 9.5))
+                .foregroundStyle(.secondary)
+        }
+        .foregroundStyle(tint)
+        .padding(.vertical, 2)
     }
 
     // MARK: - Медиа: торренты, Navidrome, TorrServer

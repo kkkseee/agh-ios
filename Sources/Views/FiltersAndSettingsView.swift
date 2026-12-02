@@ -367,6 +367,7 @@ struct FiltersAndSettingsView: View {
                     .environmentObject(theme)
             }
             .searchable(text: $ruleSearch, prompt: "Поиск по своим правилам")
+            .miniPlayerInset()
             .glassListBackground()
             .background(AuroraBackground(accent: accent).opacity(0.9))
             .navigationTitle("Управление")

@@ -41,6 +41,7 @@ struct DashboardView: View {
                 .padding(.horizontal, 14)
                 .padding(.bottom, 24)
             }
+            .miniPlayerInset()
             .background(AuroraBackground(accent: accent).opacity(0.9))
             .navigationTitle("AdGuard Home")
             .navigationBarTitleDisplayMode(.inline)

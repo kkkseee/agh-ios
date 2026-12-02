@@ -253,6 +253,19 @@ struct MiniPlayerBar: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(player.queue.count < 2)
+
+                    // Полное закрытие плеера: останавливает звук и убирает плашку.
+                    Button {
+                        Haptics.warning()
+                        player.stop()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .bold))
+                            .frame(width: 26, height: 30)
+                            .foregroundStyle(.secondary)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
@@ -361,6 +374,8 @@ struct NowPlayingView: View {
     @State private var panel: PlayerPanel = .lyrics
     @State private var artColor: UIColor?
     @State private var showSettings = false
+    @State private var showEqualizer = false
+    @State private var radioNote: String?
 
     private var tint: Color { theme.button ?? theme.accent ?? Color(red: 0.20, green: 0.66, blue: 0.72) }
 
@@ -399,6 +414,10 @@ struct NowPlayingView: View {
         .onReceive(player.$artwork) { _ in refreshPalette() }
         .sheet(isPresented: $showSettings) {
             PlayerSettingsSheet()
+                .environmentObject(theme)
+        }
+        .sheet(isPresented: $showEqualizer) {
+            EqualizerView()
                 .environmentObject(theme)
         }
     }
@@ -464,6 +483,20 @@ struct NowPlayingView: View {
                 Image(systemName: isFavorite ? "star.fill" : "star")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(isFavorite ? .yellow : .white.opacity(0.85))
+                    .frame(width: 34, height: 34)
+                    .background(.white.opacity(0.14), in: Circle())
+            }
+            .buttonStyle(.plain)
+
+            // Остановить и закрыть плеер целиком.
+            Button {
+                Haptics.warning()
+                player.stop()
+                dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.9))
                     .frame(width: 34, height: 34)
                     .background(.white.opacity(0.14), in: Circle())
             }
@@ -672,6 +705,30 @@ struct NowPlayingView: View {
                         .frame(width: 34, height: 30)
                         .background(.white.opacity(0.12), in: Capsule())
                 }
+            }
+
+            Button {
+                Haptics.select()
+                showEqualizer = true
+            } label: {
+                Label("Эквалайзер", systemImage: "slider.vertical.3")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(AudioEqualizer.shared.enabled ? .white : .white.opacity(0.75))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(.white.opacity(AudioEqualizer.shared.enabled ? 0.22 : 0.12), in: Capsule())
+            }
+
+            Button {
+                Haptics.select()
+                Task { await player.playRadio() }
+            } label: {
+                Label("Радио", systemImage: "dot.radiowaves.left.and.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.8))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(.white.opacity(0.12), in: Capsule())
             }
 
             Spacer()
@@ -1092,6 +1149,12 @@ struct VLCPlayerScreen: View {
     @State private var rate: Float = 1
     @State private var loadedPath = ""
     @State private var showNext = false
+    @State private var locked = false
+    @State private var fillScreen = false
+    @State private var aspect: String? = nil
+    @State private var subtitleDelay = 0
+    @State private var audioDelay = 0
+    @State private var holdRate: Float = 1
 
     private var tint: Color { theme.button ?? theme.accent ?? Color(red: 0.20, green: 0.66, blue: 0.72) }
 
@@ -1101,6 +1164,20 @@ struct VLCPlayerScreen: View {
         ZStack {
             Color.black.ignoresSafeArea()
             VLCVideoSurface(engine: engine)
+                .ignoresSafeArea()
+
+            PlayerGestureLayer(position: engine.position,
+                               duration: engine.duration,
+                               onSeek: { engine.seek(to: $0) },
+                               onHold: { active in
+                                   if active {
+                                       holdRate = rate
+                                       engine.setRate(2)
+                                   } else {
+                                       engine.setRate(holdRate)
+                                   }
+                               },
+                               locked: $locked)
                 .ignoresSafeArea()
 
             if engine.isPreparing {
@@ -1177,6 +1254,19 @@ struct VLCPlayerScreen: View {
 
             Spacer(minLength: 2)
 
+            Button {
+                Haptics.tap()
+                locked.toggle()
+            } label: {
+                Image(systemName: locked ? "lock.fill" : "lock.open")
+                    .font(.system(size: 12, weight: .bold))
+                    .frame(width: 32, height: 32)
+                    .foregroundStyle(locked ? .yellow : .white)
+                    .background(.black.opacity(0.5), in: Circle())
+            }
+            .buttonStyle(.plain)
+
+            pictureMenu
             tracksMenu
 
             Menu {
@@ -1200,6 +1290,53 @@ struct VLCPlayerScreen: View {
         }
         .padding(.horizontal, 12)
         .padding(.top, 6)
+    }
+
+    private var pictureMenu: some View {
+        Menu {
+            Button {
+                Haptics.tap()
+                fillScreen = false
+                engine.setFit(false)
+            } label: {
+                Label("Вписать целиком", systemImage: fillScreen ? "rectangle" : "checkmark")
+            }
+            Button {
+                Haptics.tap()
+                fillScreen = true
+                engine.setFit(true)
+            } label: {
+                Label("Заполнить экран", systemImage: fillScreen ? "checkmark" : "rectangle.fill")
+            }
+            Divider()
+            Button {
+                Haptics.tap()
+                aspect = nil
+                engine.setAspect(nil)
+            } label: {
+                Label("Как в файле", systemImage: aspect == nil ? "checkmark" : "aspectratio")
+            }
+            Button {
+                Haptics.tap()
+                aspect = "16:9"
+                engine.setAspect("16:9")
+            } label: {
+                Label("16:9", systemImage: aspect == "16:9" ? "checkmark" : "aspectratio")
+            }
+            Button {
+                Haptics.tap()
+                aspect = "4:3"
+                engine.setAspect("4:3")
+            } label: {
+                Label("4:3", systemImage: aspect == "4:3" ? "checkmark" : "aspectratio")
+            }
+        } label: {
+            Image(systemName: "rectangle.arrowtriangle.2.outward")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 32, height: 30)
+                .background(.black.opacity(0.45), in: Capsule())
+        }
     }
 
     private var tracksMenu: some View {
@@ -1241,6 +1378,34 @@ struct VLCPlayerScreen: View {
                         }
                     }
                 }
+            }
+            Section("Сдвиг звука") {
+                Button {
+                    audioDelay -= 250
+                    engine.setAudioDelay(audioDelay)
+                } label: { Label("Звук раньше на 0,25 с", systemImage: "speaker.minus") }
+                Button {
+                    audioDelay += 250
+                    engine.setAudioDelay(audioDelay)
+                } label: { Label("Звук позже на 0,25 с", systemImage: "speaker.plus") }
+                Button {
+                    audioDelay = 0
+                    engine.setAudioDelay(0)
+                } label: { Label("Звук: сбросить (\(audioDelay) мс)", systemImage: "arrow.uturn.backward") }
+            }
+            Section("Сдвиг субтитров") {
+                Button {
+                    subtitleDelay -= 250
+                    engine.setSubtitleDelay(subtitleDelay)
+                } label: { Label("Субтитры раньше на 0,25 с", systemImage: "minus") }
+                Button {
+                    subtitleDelay += 250
+                    engine.setSubtitleDelay(subtitleDelay)
+                } label: { Label("Субтитры позже на 0,25 с", systemImage: "plus") }
+                Button {
+                    subtitleDelay = 0
+                    engine.setSubtitleDelay(0)
+                } label: { Label("Субтитры: сбросить (\(subtitleDelay) мс)", systemImage: "arrow.uturn.backward") }
             }
         } label: {
             Image(systemName: "captions.bubble")

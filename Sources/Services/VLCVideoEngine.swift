@@ -126,6 +126,26 @@ final class VLCVideoEngine: NSObject, ObservableObject, VLCMediaPlayerDelegate {
         selectedSubtitle = index
     }
 
+    /// Как вписывать картинку: «вписать» целиком или заполнить экран с обрезкой.
+    func setFit(_ fill: Bool) {
+        player.videoFitMode = fill ? .larger : .smaller
+    }
+
+    /// Принудительное соотношение сторон (16:9, 4:3); nil — как в файле.
+    func setAspect(_ ratio: String?) {
+        player.videoAspectRatio = ratio
+    }
+
+    /// Сдвиг субтитров в миллисекундах (VLCKit хранит микросекунды).
+    func setSubtitleDelay(_ milliseconds: Int) {
+        player.currentVideoSubTitleDelay = milliseconds * 1000
+    }
+
+    /// Сдвиг звуковой дорожки в миллисекундах.
+    func setAudioDelay(_ milliseconds: Int) {
+        player.currentAudioPlaybackDelay = milliseconds * 1000
+    }
+
     // MARK: Служебное
 
     private func startTicker() {

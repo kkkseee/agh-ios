@@ -240,6 +240,7 @@ struct QueryLogView: View {
                     .listRowBackground(Color.clear)
                 }
             }
+            .miniPlayerInset()
             .glassListBackground()
             .background(AuroraBackground(accent: accent).opacity(0.9))
             .searchable(text: $searchText, prompt: "Домен или устройство")

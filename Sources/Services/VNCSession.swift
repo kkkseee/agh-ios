@@ -114,14 +114,14 @@ final class VNCSession: NSObject, ObservableObject, VNCConnectionDelegate {
     func move(to normalized: CGPoint) {
         guard let connection else { return }
         let (x, y) = point(normalized)
-        cursor = CGPoint(x: x, y: y)
+        cursor = CGPoint(x: CGFloat(x), y: CGFloat(y))
         connection.mouseMove(x: x, y: y)
     }
 
     func click(at normalized: CGPoint, button: VNCMouseButton = .left) {
         guard let connection else { return }
         let (x, y) = point(normalized)
-        cursor = CGPoint(x: x, y: y)
+        cursor = CGPoint(x: CGFloat(x), y: CGFloat(y))
         connection.mouseMove(x: x, y: y)
         connection.mouseButtonDown(button, x: x, y: y)
         connection.mouseButtonUp(button, x: x, y: y)
@@ -141,7 +141,7 @@ final class VNCSession: NSObject, ObservableObject, VNCConnectionDelegate {
     func scroll(at normalized: CGPoint, up: Bool, steps: Int = 1) {
         guard let connection else { return }
         let (x, y) = point(normalized)
-        cursor = CGPoint(x: x, y: y)
+        cursor = CGPoint(x: CGFloat(x), y: CGFloat(y))
         connection.mouseMove(x: x, y: y)
         connection.mouseWheel(up ? .up : .down, x: x, y: y, steps: UInt32(max(1, steps)))
     }
@@ -180,7 +180,6 @@ final class VNCSession: NSObject, ObservableObject, VNCConnectionDelegate {
             case .connected:
                 self.status = .connected
                 self.hostedAt = Date()
-                connection.startMonitoringClipboard()
             case .disconnecting:
                 self.status = .connecting
             case .disconnected:

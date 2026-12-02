@@ -134,9 +134,20 @@ final class MediaLibrary: ObservableObject {
         return base.appendingPathComponent("OfflineMedia", isDirectory: true)
     }
 
+    /// Путь файла в офлайн-кэше. Для треков Navidrome — `Subsonic/<id>.<ext>`:
+    /// двоеточие из `nd:<id>` в имени файла на iOS лучше не использовать.
+    static func offlineRelativePath(_ item: MediaItem) -> String {
+        if item.isNavidrome {
+            let id = item.path.hasPrefix("nd:") ? String(item.path.dropFirst(3)) : item.path
+            let ext = item.ext.isEmpty ? "audio" : item.ext.lowercased()
+            return "Subsonic/\(id).\(ext)"
+        }
+        return item.path
+    }
+
     func localURL(for item: MediaItem) -> URL? {
         guard offlinePaths.contains(item.path) else { return nil }
-        let url = offlineDirectory.appendingPathComponent(item.path)
+        let url = offlineDirectory.appendingPathComponent(Self.offlineRelativePath(item))
         return FileManager.default.fileExists(atPath: url.path) ? url : nil
     }
 
@@ -151,14 +162,21 @@ final class MediaLibrary: ObservableObject {
     }
 
     func toggleFavorite(_ item: MediaItem) {
+        var nowFavorite: Bool
         if let index = favorites.firstIndex(where: { $0.path == item.path }) {
             favorites.remove(at: index)
+            nowFavorite = false
         } else {
             favorites.insert(item, at: 0)
             if favorites.count > 100 { favorites.removeLast(favorites.count - 100) }
+            nowFavorite = true
         }
         Haptics.tap()
         saveFavorites()
+        // Двусторонняя синхронизация звёздочек с Navidrome.
+        if item.isNavidrome, item.navidromeID != nil {
+            Task { await NavidromeClient.shared.setStar(songID: item.navidromeID ?? "", starred: nowFavorite) }
+        }
     }
 
     /// Порядок избранного: перестановка и удаление.
@@ -214,7 +232,7 @@ final class MediaLibrary: ObservableObject {
     }
 
     func removeOffline(_ item: MediaItem) {
-        let url = offlineDirectory.appendingPathComponent(item.path)
+        let url = offlineDirectory.appendingPathComponent(Self.offlineRelativePath(item))
         try? FileManager.default.removeItem(at: url)
         offlinePaths.remove(item.path)
         persistOffline()
@@ -251,8 +269,13 @@ final class MediaLibrary: ObservableObject {
         for item in known { map[item.path] = item }
         for path in offlinePaths where map[path] == nil {
             let name = (path as NSString).lastPathComponent
-            map[path] = MediaItem(path: path, name: name, size: 0,
-                                  ext: (name as NSString).pathExtension.lowercased())
+            if path.hasPrefix("nd:") {
+                map[path] = MediaItem(path: path, name: name + ".flac", size: 0, ext: "flac",
+                                      navidromeID: String(path.dropFirst(3)))
+            } else {
+                map[path] = MediaItem(path: path, name: name, size: 0,
+                                      ext: (name as NSString).pathExtension.lowercased())
+            }
         }
         defaults.set(Self.encode(map.values.sorted { $0.path < $1.path }), forKey: offlineItemsKey)
     }
@@ -290,7 +313,7 @@ final class MediaLibrary: ObservableObject {
 
     private func download(_ item: MediaItem) async throws {
         guard let url = self.remoteURL(item) else { throw URLError(.badURL) }
-        let target = offlineDirectory.appendingPathComponent(item.path)
+        let target = offlineDirectory.appendingPathComponent(Self.offlineRelativePath(item))
         try FileManager.default.createDirectory(at: target.deletingLastPathComponent(),
                                                withIntermediateDirectories: true)
         let temp = target.appendingPathExtension("part")
@@ -311,6 +334,9 @@ final class MediaLibrary: ObservableObject {
     }
 
     func remoteURL(_ item: MediaItem) -> URL? {
+        if item.isNavidrome, let id = item.navidromeID {
+            return NavidromeClient.shared.downloadURL(songID: id)
+        }
         let base = MediaPlayer.shared.baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         let enc = item.path.addingPercentEncoding(withAllowedCharacters: MediaPlayer.querySet) ?? ""
         var link = "\(base):8089/cgi-bin/files?action=download&path=\(enc)"

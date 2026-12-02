@@ -4,6 +4,7 @@ import SwiftUI
 
 enum ToolSheet: String, Identifiable {
     case devices
+    case music
     case guest
     case files
     case pc
@@ -150,6 +151,9 @@ struct ModulesHubCard: View {
                         subtitle: "Кто куда ходит прямо сейчас",
                         icon: "antenna.radiowaves.left.and.right", tint: .purple,
                         badge: tools.connections.isEmpty ? nil : "\(tools.connections.count)"),
+            ModuleEntry(id: .music, title: "Музыка",
+                        subtitle: "Navidrome: новинки, альбомы, избранное", icon: "music.note.house.fill",
+                        tint: .pink, badge: NavidromeClient.shared.isConfigured ? "\(NavidromeClient.shared.newest.count)" : nil),
             ModuleEntry(id: .files, title: "Файлы SSD",
                         subtitle: "Музыка, фильмы, бэкапы, загрузка", icon: "externaldrive",
                         tint: .indigo, badge: nil),
@@ -216,6 +220,7 @@ struct ToolSheetsHost: ViewModifier {
                 Group {
                     switch item {
                     case .devices: DeviceManagerView()
+                    case .music: MusicLibraryView()
                     case .guest: GuestWiFiView()
                     case .files: FileManagerView()
                     case .pc: PCControlView()

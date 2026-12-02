@@ -38,6 +38,7 @@ struct NextDNSDashboardView: View {
                 }
                 .padding()
             }
+            .miniPlayerInset()
             .background(AuroraBackground(accent: Color(red: 0.20, green: 0.60, blue: 0.98)).opacity(0.9))
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)

@@ -173,6 +173,7 @@ struct NextDNSListsView: View {
                     .environmentObject(nextdns)
                     .environmentObject(theme)
             }
+            .miniPlayerInset()
             .navigationTitle("Списки NextDNS")
             .refreshable { await nextdns.loadLists() }
             .task {

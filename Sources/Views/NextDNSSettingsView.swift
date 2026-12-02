@@ -114,6 +114,7 @@ struct NextDNSSettingsView: View {
                     }
                 }
             }
+            .miniPlayerInset()
             .navigationTitle("NextDNS")
             .onAppear {
                 if draftKey.isEmpty {

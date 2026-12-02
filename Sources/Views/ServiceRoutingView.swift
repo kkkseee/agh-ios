@@ -13,6 +13,8 @@ struct ServiceRoutingView: View {
     @State private var checking = false
     @State private var showRules = false
     @State private var toast: String?
+    /// Длинный список групп сервисов можно свернуть, чтобы дойти до правил.
+    @AppStorage("routing.groups.collapsed") private var groupsCollapsed = false
 
     private var accent: Color { theme.accent ?? Color(red: 0.62, green: 0.44, blue: 0.98) }
 
@@ -174,8 +176,27 @@ struct ServiceRoutingView: View {
 
     private var groupsSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ToolSectionHeader(title: "Группы сервисов", icon: "square.stack.3d.up", tint: accent)
-            if tools.isLoadingGroups && tools.proxyGroups.isEmpty {
+            HStack(spacing: 6) {
+                ToolSectionHeader(title: "Группы сервисов", icon: "square.stack.3d.up", tint: accent)
+                if tools.proxyGroups.count > 6 {
+                    Button {
+                        Haptics.tap()
+                        withAnimation(.easeInOut(duration: 0.2)) { groupsCollapsed.toggle() }
+                    } label: {
+                        Image(systemName: groupsCollapsed ? "chevron.down" : "chevron.up")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 26, height: 24)
+                            .background(Color.primary.opacity(0.07), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            if groupsCollapsed && !tools.proxyGroups.isEmpty {
+                Text("Свёрнуто: \(tools.proxyGroups.count) групп")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+            } else if tools.isLoadingGroups && tools.proxyGroups.isEmpty {
                 ForEach(0..<3, id: \.self) { _ in
                     SkeletonRow()
                 }

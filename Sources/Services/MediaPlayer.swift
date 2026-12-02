@@ -28,12 +28,17 @@ struct MediaItem: Identifiable, Hashable, Codable {
     let name: String
     let size: Int
     let ext: String
+    /// Подпись под названием (артист для треков Navidrome).
+    var subtitle: String? = nil
+    /// id трека в Navidrome: по нему строятся поток, обложка, текст и скробблинг.
+    var navidromeID: String? = nil
 
     var id: String { path }
     /// «ABBA - Dancing Queen» — имя без расширения.
     var title: String { (name as NSString).deletingPathExtension }
     /// Папка файла: «Music» или «2020».
     var folder: String {
+        if isNavidrome { return "Navidrome" }
         let last = (folderPath as NSString).lastPathComponent
         return last.isEmpty ? "SSD" : last
     }
@@ -206,6 +211,11 @@ final class MediaPlayer: ObservableObject {
     private var preloadedItem: AVPlayerItem?
     private var preloadedIndex: Int?
     private var extendingQueue = false
+    /// Трек, по которому уже отправили «прослушано» в Navidrome (один раз на трек).
+    private var scrobbledPath: String?
+    /// Трек, уже учтённый в «Итогах» (перезапуск из-за эквалайзера не добавляет прослушивание).
+    private var countedPath: String?
+    private var equalizerWired = false
 
     let player = AVPlayer()
     /// Адрес роутера без порта, например http://192.168.8.1.
@@ -227,11 +237,16 @@ final class MediaPlayer: ObservableObject {
         player.allowsExternalPlayback = true
         player.automaticallyWaitsToMinimizeStalling = true
         wire()
+        wireEqualizer()
     }
 
     // MARK: Адреса
 
     func streamURL(_ item: MediaItem) -> URL? {
+        // Трек Navidrome: поток отдаёт Subsonic API (/rest/stream), с токен-авторизацией.
+        if item.isNavidrome, let id = item.navidromeID {
+            return NavidromeClient.shared.streamURL(songID: id)
+        }
         let base = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         // Медиа-сервер на роутере (:8095) умеет Range/206 — по нему AVPlayer перематывает.
         var link = "\(base):8095/media/\(MediaPlayer.encodePath(item.path))"
@@ -324,6 +339,10 @@ final class MediaPlayer: ObservableObject {
             savePosition(position, for: old.path)
         }
         current = item
+        if item.isAudio, countedPath != item.path {
+            countedPath = item.path
+            PlayStats.shared.note(item, artist: item.subtitle ?? (metaCache[item.path]?.artist ?? ""))
+        }
         quality = nil
         duration = 0
         position = 0
@@ -358,6 +377,10 @@ final class MediaPlayer: ObservableObject {
         }
         let playerItem = prepared ?? AVPlayerItem(asset: asset)
         playerItem.preferredForwardBufferDuration = 6
+        // 10-полосный эквалайзер: обработка звука после декодера (FLAC с SSD и Navidrome).
+        if item.isAudio, let mix = AudioEqualizer.shared.makeMix(asset: asset) {
+            playerItem.audioMix = mix
+        }
         player.replaceCurrentItem(with: playerItem)
         observeStatus(of: playerItem, item: item)
         activateAudioSession()
@@ -369,7 +392,13 @@ final class MediaPlayer: ObservableObject {
             if saved > 30 { pendingSeek = saved }
         }
         updateNowPlaying()
-        Task { await probeQuality(item: item, asset: asset) }
+        if let id = item.navidromeID {
+            scrobbledPath = nil
+            Task { await NavidromeClient.shared.scrobble(songID: id, submission: false) }
+        }
+        if !item.isNavidrome {
+            Task { await probeQuality(item: item, asset: asset) }
+        }
         Task { await loadExtras(for: item) }
         if item.isAudio, prepared == nil { playTrackChangeSound() }
     }
@@ -424,6 +453,32 @@ final class MediaPlayer: ObservableObject {
         player.play()
         isPlaying = true
         updateNowPlaying()
+    }
+
+    /// «Радио по треку»: очередь из похожих песен Navidrome (getSimilarSongs2).
+    func playRadio(from item: MediaItem? = nil) async {
+        guard let source = item ?? current else { return }
+        var seedID: String?
+        if let id = source.navidromeID {
+            seedID = id
+        } else {
+            let pair = identity(for: source, meta: metaCache[source.path])
+            let search = await NavidromeClient.shared.search([pair.artist, pair.title].joined(separator: " "))
+            seedID = search.songs.first?.id
+        }
+        guard let seedID else {
+            errorText = "Navidrome не нашёл этот трек — радио не собрать"
+            return
+        }
+        let similar = await NavidromeClient.shared.similarSongs(songID: seedID, count: 40)
+        let items = similar.map { $0.mediaItem }
+        guard !items.isEmpty else {
+            errorText = "Похожих треков в медиатеке не нашлось"
+            return
+        }
+        queue = items
+        index = 0
+        startCurrent()
     }
 
     func next() {
@@ -733,8 +788,12 @@ final class MediaPlayer: ObservableObject {
     }
 
     /// GET /cover/<путь> — обложка прямо из FLAC/MP3/M4A (медиа-сервер v3.3.1).
+    /// Для треков Navidrome — штатная обложка альбома из /rest/getCoverArt.
     func coverURL(for item: MediaItem) -> URL? {
-        routerURL(kind: "cover", item: item)
+        if item.isNavidrome, let id = item.navidromeID {
+            return NavidromeClient.shared.coverURL(id: id, size: 600)
+        }
+        return routerURL(kind: "cover", item: item)
     }
 
     private func routerURL(kind: String, item: MediaItem) -> URL? {
@@ -774,6 +833,12 @@ final class MediaPlayer: ObservableObject {
 
     /// GET /meta/<путь>: title, artist, album, lyrics из тегов самого файла.
     func remoteMeta(for item: MediaItem) async -> RemoteMeta? {
+        if item.isNavidrome {
+            var meta = RemoteMeta()
+            meta.artist = item.subtitle ?? ""
+            meta.title = item.title
+            return meta
+        }
         if let cached = metaCache[item.path] { return cached }
         guard let url = routerURL(kind: "meta", item: item),
               let (data, response) = try? await URLSession.shared.data(from: url),
@@ -793,6 +858,9 @@ final class MediaPlayer: ObservableObject {
 
     /// «Artist - Title.flac» → артист и название, если в тегах пусто.
     private func identity(for item: MediaItem, meta: RemoteMeta?) -> (artist: String, title: String) {
+        if item.isNavidrome {
+            return (item.subtitle ?? "", item.title)
+        }
         var artist = meta?.artist ?? ""
         var title = meta?.title ?? ""
         let base = item.title.trimmingCharacters(in: .whitespaces)
@@ -842,6 +910,14 @@ final class MediaPlayer: ObservableObject {
                 lyricIndex = -1
             }
             return
+        }
+        // 0. Navidrome: OpenSubsonic getLyricsBySongId (синхронный .lrc из медиатеки)
+        if item.isNavidrome, let id = item.navidromeID,
+           let found = await NavidromeClient.shared.lyrics(songID: id) {
+            if !found.lines.isEmpty {
+                store(found.lines, plain: found.plain, for: item)
+                return
+            }
         }
         // 1. файл .lrc рядом с треком
         if let text = await lrcFile(for: item) {
@@ -1073,7 +1149,13 @@ final class MediaPlayer: ObservableObject {
                     toleranceBefore: .zero,
                     toleranceAfter: CMTime(seconds: 0.35, preferredTimescale: 600))
         updateNowPlaying()
-        Task { await probeQuality(item: item, asset: asset) }
+        if let id = item.navidromeID {
+            scrobbledPath = nil
+            Task { await NavidromeClient.shared.scrobble(songID: id, submission: false) }
+        }
+        if !item.isNavidrome {
+            Task { await probeQuality(item: item, asset: asset) }
+        }
         Task { await loadExtras(for: item) }
         crossfadeStartedFor = nil
         isCrossfading = false
@@ -1167,6 +1249,12 @@ final class MediaPlayer: ObservableObject {
                     self.player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
                                      toleranceBefore: .zero, toleranceAfter: .zero)
                 }
+                if let item = self.current, let id = item.navidromeID,
+                   self.scrobbledPath != item.path, self.duration > 0,
+                   seconds >= min(self.duration / 2, 240) {
+                    self.scrobbledPath = item.path
+                    Task { await NavidromeClient.shared.scrobble(songID: id, submission: true) }
+                }
                 self.tickSleep()
                 self.tickLyrics()
                 self.maybeAdvanceSeam()
@@ -1243,6 +1331,28 @@ final class MediaPlayer: ObservableObject {
         configureRemoteCommands()
     }
 
+    /// Эквалайзер меняет звук на живом треке: перезапускаем элемент с новым миксом
+    /// и возвращаемся на то же место.
+    private func wireEqualizer() {
+        guard !equalizerWired else { return }
+        equalizerWired = true
+        AudioEqualizer.shared.onChange = { [weak self] in
+            Task { @MainActor in self?.restartForEqualizer() }
+        }
+    }
+
+    private func restartForEqualizer() {
+        guard let item = current, item.isAudio, !isVLCVideo else { return }
+        let resumeAt = position
+        let wasPlaying = isPlaying
+        startCurrent()
+        if resumeAt > 1 { pendingSeek = resumeAt }
+        if !wasPlaying {
+            player.pause()
+            isPlaying = false
+        }
+    }
+
     /// Забрать аудиоканал под музыку. После видео в VLCKit сессия оставалась
     /// в режиме .moviePlayback и удерживала канал — поэтому сначала отпускаем её.
     private func activateAudioSession() {
@@ -1286,7 +1396,7 @@ final class MediaPlayer: ObservableObject {
         let pair = identity(for: item, meta: meta)
         let title = pair.title.isEmpty ? item.title : pair.title
         let artist = pair.artist.isEmpty ? "SSD · Flint 4" : pair.artist
-        let album = (meta?.album.isEmpty == false) ? (meta?.album ?? "") : item.folder
+        let album = item.isNavidrome ? "Navidrome" : ((meta?.album.isEmpty == false) ? (meta?.album ?? "") : item.folder)
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: title,
             MPMediaItemPropertyAlbumTitle: album,

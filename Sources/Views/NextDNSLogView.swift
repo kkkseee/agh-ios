@@ -50,6 +50,7 @@ struct NextDNSLogView: View {
                     .listRowBackground(Color.clear)
                 }
             }
+            .miniPlayerInset()
             .searchable(text: $nextdns.logSearch, prompt: "Домен или дата: 28.11")
             .onSubmit(of: .search) {
                 Task { await nextdns.applyLogSearch() }

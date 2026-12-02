@@ -9,6 +9,8 @@ struct PCControlView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var confirmAction: String?
+    /// Удалённый рабочий стол: живой экран ноутбука с мышью и клавиатурой.
+    @State private var showRemote = false
 
     private var accent: Color { theme.accent ?? Color(red: 0.42, green: 0.52, blue: 0.86) }
 
@@ -25,6 +27,7 @@ struct PCControlView: View {
             ScrollView {
                 VStack(spacing: 12) {
                     statusCard
+                    remoteScreenCard
                     metricsGrid
                     clipboardCard
                     processesCard
@@ -53,6 +56,10 @@ struct PCControlView: View {
                 _ = await (pcLoad, clipLoad)
             }
             .refreshable { await tools.loadPC() }
+            .fullScreenCover(isPresented: $showRemote) {
+                PCRemoteScreenView()
+                    .environmentObject(theme)
+            }
             .alert(item: Binding(
                 get: { confirmAction.map { IdentifiedString(value: $0) } },
                 set: { if $0 == nil { confirmAction = nil } }
@@ -101,6 +108,41 @@ struct PCControlView: View {
         case "shutdown": return "Выключить"
         default: return "Выполнить"
         }
+    }
+
+    // MARK: Экран ПК (VNC)
+
+    private var remoteScreenCard: some View {
+        Button {
+            Haptics.select()
+            showRemote = true
+        } label: {
+            HStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(Color.indigo.opacity(0.16))
+                        .frame(width: 42, height: 42)
+                    Image(systemName: "display.and.arrow.down")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.indigo)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Экран ПК")
+                        .font(.system(size: 13.5, weight: .semibold))
+                    Text("Живой рабочий стол: мышь, клавиатура, зум")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(11)
+            .glassCard(corner: 16, padding: 0)
+        }
+        .buttonStyle(.plain)
     }
 
     private var statusCard: some View {

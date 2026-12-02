@@ -195,6 +195,7 @@ struct FileManagerView: View {
                 .padding(.horizontal, 14)
                 .padding(.bottom, 28)
             }
+            .miniPlayerInset(extra: 28)
             .background(AuroraBackground(accent: accent).opacity(0.9))
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 MiniPlayerBar()
