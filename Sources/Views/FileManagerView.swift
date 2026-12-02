@@ -48,6 +48,64 @@ enum MediaFilter: String, CaseIterable, Identifiable {
     }
 }
 
+// MARK: - Сортировка и область поиска (v4.0)
+
+/// «На диске» / «В торрентах» прямо в строке поиска.
+enum SearchScope: String, CaseIterable, Identifiable {
+    case disk, torrents
+    var id: String { rawValue }
+    var title: String { self == .disk ? "На диске" : "В торрентах" }
+    var icon: String { self == .disk ? "externaldrive" : "arrow.down.circle" }
+}
+
+/// Сортировка файлов SSD с сохранением выбора в @AppStorage.
+enum FileSort: String, CaseIterable, Identifiable {
+    case dateNew, dateOld, nameAZ, nameZA, sizeBig, sizeSmall, type
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .dateNew: return "Новые сначала"
+        case .dateOld: return "Старые сначала"
+        case .nameAZ: return "Имя А–Я"
+        case .nameZA: return "Имя Я–А"
+        case .sizeBig: return "Крупные сначала"
+        case .sizeSmall: return "Мелкие сначала"
+        case .type: return "По типу (Lossless, видео)"
+        }
+    }
+
+    var shortTitle: String {
+        switch self {
+        case .dateNew: return "Новые"
+        case .dateOld: return "Старые"
+        case .nameAZ: return "А–Я"
+        case .nameZA: return "Я–А"
+        case .sizeBig: return "Крупные"
+        case .sizeSmall: return "Мелкие"
+        case .type: return "По типу"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .dateNew, .dateOld: return "calendar"
+        case .nameAZ, .nameZA: return "textformat.abc"
+        case .sizeBig, .sizeSmall: return "arrow.up.arrow.down"
+        case .type: return "square.stack.3d.up"
+        }
+    }
+
+    var isDateSort: Bool { self == .dateNew || self == .dateOld }
+}
+
+private struct SSDListSection: Identifiable {
+    let id: String
+    let title: String
+    let items: [FileEntry]
+}
+
 // MARK: - Файловый менеджер SSD
 
 struct FileManagerView: View {
@@ -67,6 +125,11 @@ struct FileManagerView: View {
     @State private var showNewFolder = false
     @State private var folderName = ""
     @State private var shareItem: FileEntry?
+
+    // v4.0 — сортировка, торрент-поиск и «Недавно добавленные»
+    @State private var scope: SearchScope = .disk
+    @AppStorage("agh_ssd_sort") private var sortRaw: String = FileSort.dateNew.rawValue
+    @State private var recentAdded: [FileEntry] = []
 
     // v3.3
     @State private var filter: MediaFilter = .all
@@ -108,18 +171,25 @@ struct FileManagerView: View {
                 LazyVStack(spacing: 8) {
                     spaceCard
                     searchBar
-                    filterChips
-                    if isSearching {
-                        searchSection
+                    if scope == .torrents {
+                        TorrentSearchPanel(initialQuery: searchText,
+                                           initialCategory: torrentCategory,
+                                           embedded: true)
                     } else {
-                        if !library.favorites.isEmpty || !library.recent.isEmpty {
-                            quickSection
+                        filterChips
+                        if isSearching {
+                            searchSection
+                        } else {
+                            if !library.favorites.isEmpty || !library.recent.isEmpty
+                                || !recentAdded.isEmpty {
+                                quickSection
+                            }
+                            crumbs
+                            if !audioQueue.isEmpty {
+                                playFolderCard
+                            }
+                            fileList
                         }
-                        crumbs
-                        if !audioQueue.isEmpty {
-                            playFolderCard
-                        }
-                        fileList
                     }
                 }
                 .padding(.horizontal, 14)
@@ -130,13 +200,20 @@ struct FileManagerView: View {
                 MiniPlayerBar()
                     .environmentObject(theme)
             }
-            .navigationTitle(isSearching ? "Поиск по SSD" : titleForPath)
+            .navigationTitle(scope == .torrents ? "Поиск раздач"
+                             : (isSearching ? "Поиск по SSD" : titleForPath))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button("Закрыть") { dismiss() }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        Haptics.select()
+                        scope = .torrents
+                    } label: {
+                        Image(systemName: "sparkle.magnifyingglass")
+                    }
                     Button {
                         Haptics.tap()
                         showOffline = true
@@ -164,7 +241,12 @@ struct FileManagerView: View {
                     }
                 }
             }
-            .task { await tools.loadFiles(path: path) }
+            .task {
+                await tools.loadFiles(path: path)
+                if recentAdded.isEmpty {
+                    recentAdded = await tools.recentFiles(days: 14, limit: 40)
+                }
+            }
             .onChange(of: photoItem) { item in
                 guard let item else { return }
                 Task {
@@ -178,7 +260,7 @@ struct FileManagerView: View {
                 }
             }
             .onChange(of: searchText) { _, value in
-                scheduleSearch(value)
+                if scope == .disk { scheduleSearch(value) }
             }
             .onChange(of: filter) { _, _ in
                 if !searchText.isEmpty { scheduleSearch(searchText) }
@@ -297,33 +379,69 @@ struct FileManagerView: View {
     }
 
     private var searchBar: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.secondary)
-            TextField("Поиск по всей медиатеке SSD", text: $searchText)
-                .font(.system(size: 12))
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.search)
-            if searching {
-                ProgressView().scaleEffect(0.6)
-            } else if !searchText.isEmpty {
-                Button {
-                    Haptics.tap()
-                    searchText = ""
-                    searchResults = []
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 13))
-                        .foregroundStyle(.tertiary)
+        VStack(spacing: 7) {
+            HStack(spacing: 5) {
+                ForEach(SearchScope.allCases) { value in
+                    Button {
+                        Haptics.select()
+                        scope = value
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: value.icon)
+                                .font(.system(size: 8.5, weight: .bold))
+                            Text(value.title)
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .foregroundStyle(scope == value ? mediaTint : Color.secondary)
+                        .background(scope == value ? mediaTint.opacity(0.16) : Color.clear,
+                                    in: Capsule())
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
+            }
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                TextField(scope == .disk ? "Поиск по всей медиатеке SSD"
+                                         : "Что скачать: фильм, сериал или альбом",
+                          text: $searchText)
+                    .font(.system(size: 12))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.search)
+                    .onSubmit {
+                        if scope == .torrents { /* панель ищет сама по кнопке */ }
+                    }
+                if searching && scope == .disk {
+                    ProgressView().scaleEffect(0.6)
+                } else if !searchText.isEmpty {
+                    Button {
+                        Haptics.tap()
+                        searchText = ""
+                        searchResults = []
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
         }
         .padding(.horizontal, 11)
         .padding(.vertical, 9)
         .glassCard(corner: 14, padding: 0)
+    }
+
+    private var torrentCategory: String {
+        switch filter {
+        case .music: return "music"
+        case .video: return "movie"
+        case .all: return "all"
+        }
     }
 
     private var filterChips: some View {
@@ -346,12 +464,33 @@ struct FileManagerView: View {
                 }
                 .buttonStyle(.plain)
             }
-            Spacer()
-            if !library.offlineItems().isEmpty {
-                Text("офлайн: \(library.offlineText())")
-                    .font(.system(size: 9))
-                    .foregroundStyle(.tertiary)
+            Spacer(minLength: 2)
+            sortMenu
+        }
+    }
+
+    /// Сортировка списка SSD: выбор запоминается в @AppStorage.
+    private var sortMenu: some View {
+        Menu {
+            ForEach(FileSort.allCases) { value in
+                Button {
+                    Haptics.select()
+                    sortRaw = value.rawValue
+                } label: {
+                    Label(value.title, systemImage: sort == value ? "checkmark" : value.icon)
+                }
             }
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: "arrow.up.arrow.down")
+                    .font(.system(size: 8.5, weight: .bold))
+                Text(sort.shortTitle)
+                    .font(.system(size: 9.5, weight: .semibold))
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .foregroundStyle(mediaTint)
+            .glassPill(tint: mediaTint)
         }
     }
 
@@ -407,6 +546,10 @@ struct FileManagerView: View {
 
     private var quickSection: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if !recentAdded.isEmpty {
+                chipRow(title: "Недавно добавленные", icon: "sparkles",
+                        items: Array(recentAdded.map { $0.media }.prefix(10)))
+            }
             if !library.recent.isEmpty {
                 chipRow(title: "Недавно", icon: "clock.arrow.circlepath", items: Array(library.recent.prefix(8)))
             }
@@ -474,10 +617,91 @@ struct FileManagerView: View {
                     .foregroundStyle(.secondary)
                     .padding(.top, 24)
             }
-            ForEach(entries) { entry in
-                row(entry)
+            if sort.isDateSort {
+                ForEach(fileSections) { section in
+                    HStack(spacing: 5) {
+                        Text(section.title.uppercased())
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.secondary)
+                        Text("\(section.items.count)")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(.tertiary)
+                        Spacer()
+                    }
+                    .padding(.top, 8)
+                    .padding(.leading, 3)
+                    ForEach(section.items) { entry in
+                        row(entry)
+                    }
+                }
+            } else {
+                ForEach(sortedEntries) { entry in
+                    row(entry)
+                }
             }
         }
+    }
+
+    // MARK: Сортировка (v4.0)
+
+    private var sort: FileSort { FileSort(rawValue: sortRaw) ?? .dateNew }
+
+    private var sortedEntries: [FileEntry] {
+        let list = entries
+        switch sort {
+        case .dateNew:
+            return list.sorted { $0.mtime > $1.mtime }
+        case .dateOld:
+            return list.sorted { $0.mtime < $1.mtime }
+        case .nameAZ:
+            return list.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        case .nameZA:
+            return list.sorted { $0.name.localizedStandardCompare($1.name) == .orderedDescending }
+        case .sizeBig:
+            return list.sorted { ($0.dir ? -1 : $0.size) > ($1.dir ? -1 : $1.size) }
+        case .sizeSmall:
+            return list.sorted { ($0.dir ? Int.max : $0.size) < ($1.dir ? Int.max : $1.size) }
+        case .type:
+            return list.sorted {
+                let a = typeRank($0), b = typeRank($1)
+                if a != b { return a < b }
+                return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+            }
+        }
+    }
+
+    /// Папки, затем Lossless, обычная музыка, видео, всё остальное.
+    private func typeRank(_ entry: FileEntry) -> Int {
+        if entry.dir { return 0 }
+        let media = entry.media
+        if media.isAudio { return media.isLossless ? 1 : 2 }
+        if media.isVideo { return 3 }
+        return 4
+    }
+
+    private var fileSections: [SSDListSection] {
+        let ordered = sortedEntries
+        guard sort.isDateSort else {
+            return [SSDListSection(id: "all", title: "Все файлы", items: ordered)]
+        }
+        var buckets: [[FileEntry]] = [[], [], [], []]
+        for entry in ordered {
+            buckets[dateBucket(entry.mtime)].append(entry)
+        }
+        let names = ["Сегодня", "На этой неделе", "В этом месяце", "Ранее"]
+        return (0..<4).compactMap { index in
+            buckets[index].isEmpty ? nil
+                : SSDListSection(id: names[index], title: names[index], items: buckets[index])
+        }
+    }
+
+    private func dateBucket(_ mtime: Int) -> Int {
+        let date = Date(timeIntervalSince1970: TimeInterval(mtime))
+        let calendar = Calendar.current
+        if calendar.isDateInToday(date) { return 0 }
+        if let week = calendar.date(byAdding: .day, value: -7, to: Date()), date >= week { return 1 }
+        if let month = calendar.date(byAdding: .month, value: -1, to: Date()), date >= month { return 2 }
+        return 3
     }
 
     private var titleForPath: String {

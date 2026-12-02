@@ -653,49 +653,41 @@ final class RouterClient: ObservableObject {
 
 // MARK: - v3.3: поиск торрентов и отправка в qBittorrent
 
-struct TorrentHit: Decodable, Identifiable, Hashable {
-    var name: String
-    var infoHash: String
-    var magnet: String
-    var size: Int
-    var sizeText: String
-    var seeders: Int
-    var leechers: Int
-    var category: String
-    var uploader: String
-
-    var id: String { infoHash }
-
-    var isVideo: Bool { category.hasPrefix("2") }
-}
-
-struct TorrentSearchResponse: Decodable {
-    var ok: Bool?
-    var q: String?
-    var cat: String?
-    var results: [TorrentHit]?
-    var total: Int?
-    var error: String?
-}
-
 extension RouterClient {
-    /// Поиск без паролей: роутер спрашивает публичный JSON APIBay и отдаёт список.
-    func searchTorrents(_ query: String, cat: String = "movie") async -> [TorrentHit] {
+    /// Мультипоиск на роутере: Knaben + APIBay (+ RuTracker/RuTor, если доступны).
+    /// Возвращает (раздачи, состояние источников, ошибка).
+    func searchTorrents(_ query: String, cat: String = "all", quality: String = "any",
+                        source: String = "all", limit: Int = 40)
+    async -> (hits: [TorrentHit], sources: [String: String], error: String?) {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard q.count >= 2 else { return [] }
+        guard q.count >= 2 else { return ([], [:], nil) }
         let enc = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
         do {
-            let data = try await send("/cgi-bin/qbit?action=search&q=\(enc)&cat=\(cat)&limit=30",
-                                      timeout: 30)
+            let data = try await send("/cgi-bin/torrent?action=search&q=\(enc)&cat=\(cat)"
+                                       + "&quality=\(quality)&source=\(source)&limit=\(limit)",
+                                       timeout: 40)
             let res = try decode(TorrentSearchResponse.self, from: data)
             if res.ok == false {
-                message = res.error ?? "поиск не ответил"
-                return []
+                return ([], res.sources ?? [:], res.error ?? "поиск не ответил")
             }
-            return res.results ?? []
+            return (res.results ?? [], res.sources ?? [:], nil)
         } catch {
-            message = NetworkErrorFilter.message(for: error) ?? "поиск недоступен"
-            return []
+            return ([], [:], NetworkErrorFilter.message(for: error) ?? "поиск недоступен")
+        }
+    }
+
+    /// Живой прогресс закачек для бейджей «Качается 35% · 15 МБ/с».
+    func torrentStatus(hashes: [String]) async -> [String: TorrentProgress] {
+        let list = hashes.filter { !$0.isEmpty }
+        guard !list.isEmpty else { return [:] }
+        let joined = list.joined(separator: ",")
+            .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        do {
+            let data = try await send("/cgi-bin/torrent?action=status&hashes=\(joined)", timeout: 20)
+            let res = try decode(TorrentStatusResponse.self, from: data)
+            return res.torrents ?? [:]
+        } catch {
+            return [:]
         }
     }
 

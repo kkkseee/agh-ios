@@ -130,6 +130,7 @@ struct SeekBar: View {
                         guard total > 0, geo.size.width > 0 else { dragValue = nil; return }
                         let part = max(0, min(1, drag.location.x / geo.size.width))
                         dragValue = nil
+                        Haptics.select()
                         onScrub(part * total)
                     }
             )
@@ -359,6 +360,7 @@ struct NowPlayingView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var panel: PlayerPanel = .lyrics
     @State private var artColor: UIColor?
+    @State private var showSettings = false
 
     private var tint: Color { theme.button ?? theme.accent ?? Color(red: 0.20, green: 0.66, blue: 0.72) }
 
@@ -395,6 +397,10 @@ struct NowPlayingView: View {
         }
         .onChange(of: player.current?.path) { _, _ in refreshPalette() }
         .onReceive(player.$artwork) { _ in refreshPalette() }
+        .sheet(isPresented: $showSettings) {
+            PlayerSettingsSheet()
+                .environmentObject(theme)
+        }
     }
 
     /// Смахнули вниз по верхней зоне (обложка + название) — плеер сразу сворачивается.
@@ -440,6 +446,19 @@ struct NowPlayingView: View {
             Spacer()
 
             Button {
+                Haptics.select()
+                showSettings = true
+            } label: {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .frame(width: 34, height: 34)
+                    .background(.white.opacity(0.14), in: Circle())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                Haptics.select()
                 if let item = player.current { library.toggleFavorite(item) }
             } label: {
                 Image(systemName: isFavorite ? "star.fill" : "star")
@@ -638,6 +657,10 @@ struct NowPlayingView: View {
                             library.saveOffline([item])
                         } label: { Label("Сохранить в офлайн", systemImage: "arrow.down.circle") }
                     }
+                    Button {
+                        Haptics.select()
+                        showSettings = true
+                    } label: { Label("Настройки воспроизведения", systemImage: "slider.horizontal.3") }
                     Button(role: .destructive) {
                         player.stop()
                         dismiss()

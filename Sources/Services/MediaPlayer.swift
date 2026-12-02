@@ -174,6 +174,39 @@ final class MediaPlayer: ObservableObject {
     @Published private(set) var sleepRemaining: Int?
     @Published private(set) var sleepAtEnd = false
 
+    // MARK: Настройки воспроизведения (v4.0)
+    // Хранятся в UserDefaults: экран настроек, плеер и мини-плеер читают одно и то же.
+    @Published var gapless: Bool = UserDefaults.standard.bool(forKey: "agh.gapless") {
+        didSet { UserDefaults.standard.set(gapless, forKey: "agh.gapless") }
+    }
+    @Published var automix: Bool = UserDefaults.standard.bool(forKey: "agh.automix") {
+        didSet { UserDefaults.standard.set(automix, forKey: "agh.automix") }
+    }
+    @Published var crossfadeSeconds: Int = UserDefaults.standard.integer(forKey: "agh.crossfade") {
+        didSet {
+            let clamped = max(0, min(12, crossfadeSeconds))
+            if clamped != crossfadeSeconds { crossfadeSeconds = clamped; return }
+            UserDefaults.standard.set(clamped, forKey: "agh.crossfade")
+        }
+    }
+    @Published var nonStop: Bool = UserDefaults.standard.bool(forKey: "agh.nonstop") {
+        didSet { UserDefaults.standard.set(nonStop, forKey: "agh.nonstop") }
+    }
+    @Published var soundFeedback: Bool = UserDefaults.standard.bool(forKey: "agh.soundfeedback") {
+        didSet { UserDefaults.standard.set(soundFeedback, forKey: "agh.soundfeedback") }
+    }
+
+    /// Кроссфейд: второй AVPlayer плавно вводит следующий трек и глушит текущий.
+    private var fadePlayer: AVPlayer?
+    private var fadeTimer: Timer?
+    private var fadeNextIndex: Int?
+    private var isCrossfading = false
+    private var crossfadeStartedFor: String?
+    /// Предзагрузка следующего трека для перехода без паузы.
+    private var preloadedItem: AVPlayerItem?
+    private var preloadedIndex: Int?
+    private var extendingQueue = false
+
     let player = AVPlayer()
     /// Адрес роутера без порта, например http://192.168.8.1.
     var baseURL: String = "http://192.168.8.1"
@@ -273,9 +306,17 @@ final class MediaPlayer: ObservableObject {
         if seconds > 1 { pendingSeek = seconds }
     }
 
-    private func startCurrent() {
+    private func startCurrent(prepared: AVPlayerItem? = nil) {
         guard index >= 0, index < queue.count else { return }
         let item = queue[index]
+        preloadedItem = nil
+        preloadedIndex = nil
+        crossfadeStartedFor = nil
+        isCrossfading = false
+        fadeTimer?.invalidate()
+        fadePlayer?.pause()
+        fadePlayer = nil
+        player.volume = 1
         if let old = current, old.isVideo, old.path != item.path {
             clearPosition(for: old.path)
         }
@@ -315,7 +356,7 @@ final class MediaPlayer: ObservableObject {
             isBuffering = false
             return
         }
-        let playerItem = AVPlayerItem(asset: asset)
+        let playerItem = prepared ?? AVPlayerItem(asset: asset)
         playerItem.preferredForwardBufferDuration = 6
         player.replaceCurrentItem(with: playerItem)
         observeStatus(of: playerItem, item: item)
@@ -330,6 +371,7 @@ final class MediaPlayer: ObservableObject {
         updateNowPlaying()
         Task { await probeQuality(item: item, asset: asset) }
         Task { await loadExtras(for: item) }
+        if item.isAudio, prepared == nil { playTrackChangeSound() }
     }
 
     /// Перевести текущее видео (даже MP4) на встроенный VLCKit: AVPlayer замолкает.
@@ -370,6 +412,7 @@ final class MediaPlayer: ObservableObject {
     }
 
     func pause() {
+        if isCrossfading { resetCrossfade() }
         player.pause()
         isPlaying = false
         updateNowPlaying()
@@ -397,11 +440,22 @@ final class MediaPlayer: ObservableObject {
             return
         }
         if index + 1 < queue.count {
+            let prepared = (preloadedIndex == index + 1) ? preloadedItem : nil
             index += 1
-            startCurrent()
+            startCurrent(prepared: prepared)
         } else if repeatMode == .all {
             index = 0
             startCurrent()
+        } else if nonStop {
+            // Музыка нон-стоп: папка кончилась — добираем похожие треки с SSD.
+            isPlaying = true
+            Task {
+                await extendQueueNonStop()
+                if index + 1 < queue.count {
+                    index += 1
+                    startCurrent()
+                }
+            }
         } else {
             player.pause()
             isPlaying = false
@@ -457,6 +511,7 @@ final class MediaPlayer: ObservableObject {
     }
 
     func stop() {
+        resetCrossfade()
         player.pause()
         player.replaceCurrentItem(with: nil)
         current = nil
@@ -905,6 +960,171 @@ final class MediaPlayer: ObservableObject {
         UserDefaults.standard.removeObject(forKey: resumeKey(path))
     }
 
+    // MARK: Переходы между треками (v4.0)
+
+    /// Итоговая длительность перехода: «Автомикс» даёт минимум 2 секунды.
+    var effectiveFade: Double {
+        let base = Double(max(0, min(12, crossfadeSeconds)))
+        return automix ? max(2, base) : base
+    }
+
+    private func maybeAdvanceSeam() {
+        guard current?.isAudio == true, isPlaying, !isVLCVideo, !isCrossfading else { return }
+        guard duration > 8, position.isFinite, position > 0 else { return }
+        let remaining = duration - position
+        guard remaining.isFinite, remaining > 0, remaining < 30 else { return }
+        let fade = effectiveFade
+        if fade > 0, remaining <= fade + 0.45, crossfadeStartedFor != current?.path {
+            startCrossfade(seconds: fade)
+        } else if fade == 0, gapless, remaining <= 2.0 {
+            preloadNextItem()
+        }
+    }
+
+    private func preloadNextItem() {
+        guard preloadedItem == nil, let next = nextIndex(nil), next != index else { return }
+        let item = queue[next]
+        guard item.isAudio, let asset = asset(for: item) else { return }
+        let prepared = AVPlayerItem(asset: asset)
+        prepared.preferredForwardBufferDuration = 8
+        preloadedItem = prepared
+        preloadedIndex = next
+    }
+
+    private func nextIndex(_ skip: Int?) -> Int? {
+        if shuffle, queue.count > 1 {
+            var pick = index
+            var guardCount = 0
+            while (pick == index || pick == skip) && guardCount < 12 {
+                pick = Int.random(in: 0..<queue.count)
+                guardCount += 1
+            }
+            return pick
+        }
+        if index + 1 < queue.count { return index + 1 }
+        if repeatMode == .all { return 0 }
+        return nil
+    }
+
+    /// Плавный переход: следующий трек стартует во втором плеере с нулевой громкостью.
+    private func startCrossfade(seconds: Double) {
+        guard let next = nextIndex(nil), next != index else { return }
+        let item = queue[next]
+        guard item.isAudio, let asset = asset(for: item) else { return }
+        crossfadeStartedFor = current?.path
+        isCrossfading = true
+        fadeNextIndex = next
+        let fade = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+        fade.volume = 0
+        fade.play()
+        fadePlayer = fade
+        let started = Date()
+        fadeTimer?.invalidate()
+        fadeTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] timer in
+            Task { @MainActor in
+                guard let self else { timer.invalidate(); return }
+                guard self.fadePlayer != nil else { timer.invalidate(); return }
+                let progress = min(1, Date().timeIntervalSince(started) / max(0.8, seconds))
+                self.fadePlayer?.volume = Float(progress)
+                self.player.volume = Float(1 - progress)
+                if progress >= 1 {
+                    timer.invalidate()
+                    self.finishCrossfade(offset: seconds)
+                }
+            }
+        }
+    }
+
+    /// Довели кроссфейд: следующий трек становится текущим с того же места.
+    private func finishCrossfade(offset: Double) {
+        guard let next = fadeNextIndex, next >= 0, next < queue.count else {
+            resetCrossfade()
+            return
+        }
+        let item = queue[next]
+        fadePlayer?.pause()
+        fadePlayer = nil
+        fadeNextIndex = nil
+        if let old = current, old.isAudio, duration > 600 {
+            savePosition(position, for: old.path)
+        }
+        guard let asset = asset(for: item) else { resetCrossfade(); return }
+        index = next
+        current = item
+        quality = nil
+        duration = 0
+        position = offset
+        errorText = nil
+        hasStartedPlayback = false
+        artwork = ArtworkCache.shared.image(for: Self.artKey(item))
+        lyrics = []
+        plainLyrics = nil
+        lyricIndex = -1
+        vlcSession = false
+        isVLCVideo = false
+        let playerItem = AVPlayerItem(asset: asset)
+        playerItem.preferredForwardBufferDuration = 8
+        player.replaceCurrentItem(with: playerItem)
+        observeStatus(of: playerItem, item: item)
+        player.volume = 1
+        player.play()
+        isPlaying = true
+        player.seek(to: CMTime(seconds: offset, preferredTimescale: 600),
+                    toleranceBefore: .zero,
+                    toleranceAfter: CMTime(seconds: 0.35, preferredTimescale: 600))
+        updateNowPlaying()
+        Task { await probeQuality(item: item, asset: asset) }
+        Task { await loadExtras(for: item) }
+        crossfadeStartedFor = nil
+        isCrossfading = false
+    }
+
+    private func resetCrossfade() {
+        fadeTimer?.invalidate()
+        fadePlayer?.pause()
+        fadePlayer = nil
+        fadeNextIndex = nil
+        player.volume = 1
+        isCrossfading = false
+        crossfadeStartedFor = nil
+    }
+
+    /// «Музыка нон-стоп»: подбираем ещё треки из других папок библиотеки SSD.
+    private func extendQueueNonStop() async {
+        guard nonStop, !extendingQueue else { return }
+        extendingQueue = true
+        defer { extendingQueue = false }
+        guard let root = await folderEntries("Music") else { return }
+        let folders = root.filter { $0.dir && !$0.name.hasPrefix(".") }.shuffled().prefix(4)
+        var fresh: [MediaItem] = []
+        let existing = Set(queue.map { $0.path })
+        for folder in folders {
+            guard let listing = await folderEntries(folder.path) else { continue }
+            let tracks = listing.filter { !$0.dir && MediaKind.isAudio($0.ext) }
+                .map { $0.media }
+                .filter { !existing.contains($0.path) }
+                .shuffled()
+                .prefix(6)
+            fresh.append(contentsOf: tracks)
+        }
+        if !fresh.isEmpty {
+            queue.append(contentsOf: fresh)
+        }
+    }
+
+    /// Мягкий сигнал при переключении трека — только когда надеты наушники.
+    private func playTrackChangeSound() {
+        guard soundFeedback, headphonesConnected else { return }
+        AudioServicesPlaySystemSound(1103)
+    }
+
+    private var headphonesConnected: Bool {
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        let wired: Set<AVAudioSession.Port> = [.headphones, .usbAudio, .bluetoothA2DP,
+                                               .bluetoothHFP, .bluetoothLE, .carAudio]
+        return outputs.contains { wired.contains($0.portType) }
+    }
+
     // MARK: Служебное
 
     private func wire() {
@@ -949,6 +1169,7 @@ final class MediaPlayer: ObservableObject {
                 }
                 self.tickSleep()
                 self.tickLyrics()
+                self.maybeAdvanceSeam()
                 // длинные аудиофайлы (> 10 минут) помнят место прослушивания
                 if let item = self.current, item.isAudio, self.duration > 600,
                    seconds.isFinite, Int(seconds) % 5 == 0, Int(seconds) > 30 {
@@ -964,6 +1185,7 @@ final class MediaPlayer: ObservableObject {
         ) { [weak self] note in
             Task { @MainActor in
                 guard let self, let item = self.current else { return }
+                if self.isCrossfading { return }
                 if self.player.currentItem !== (note.object as? AVPlayerItem) { return }
                 if item.isVideo { self.clearPosition(for: item.path) }
                 if item.isAudio, self.duration > 600 { self.clearPosition(for: item.path) }

@@ -423,6 +423,17 @@ final class ToolsClient: ObservableObject {
         }
     }
 
+    /// Полка «Недавно добавленные»: свежие файлы Music/Movies по mtime.
+    func recentFiles(days: Int = 14, limit: Int = 40) async -> [FileEntry] {
+        do {
+            let data = try await get(RecentFiles.self,
+                                     "/cgi-bin/files?action=recent&days=\(days)&limit=\(limit)")
+            return data.entries ?? []
+        } catch {
+            return []
+        }
+    }
+
     func downloadURL(_ entry: FileEntry) -> URL? {
         let enc = entry.path.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
         return url("/cgi-bin/files?action=download&path=\(enc)")
