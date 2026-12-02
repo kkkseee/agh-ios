@@ -401,6 +401,7 @@ struct FileManagerView: View {
                     .buttonStyle(.plain)
                 }
             }
+            if scope == .disk {
             HStack(spacing: 7) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 12, weight: .semibold))
@@ -429,6 +430,7 @@ struct FileManagerView: View {
                     }
                     .buttonStyle(.plain)
                 }
+            }
             }
         }
         .padding(.horizontal, 11)
