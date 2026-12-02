@@ -203,7 +203,8 @@ struct MiniPlayerBar: View {
                                         .font(.system(size: 9.5))
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
-                                    if let quality = player.quality, !quality.compactText.isEmpty {
+                                    if item.isAudio, let quality = player.quality,
+                                       !quality.compactText.isEmpty {
                                         Text(quality.compactText)
                                             .font(.system(size: 8.5, weight: .bold, design: .rounded))
                                             .foregroundStyle(tint)
@@ -551,8 +552,9 @@ struct NowPlayingView: View {
                 .foregroundStyle(.white.opacity(0.55))
                 .lineLimit(1)
             HStack(spacing: 6) {
-                QualityBadge(quality: player.quality, tint: .white)
-                if let quality = player.quality, !quality.detailText.isEmpty {
+                QualityBadge(quality: player.current?.isAudio == true ? player.quality : nil, tint: .white)
+                if let quality = player.current?.isAudio == true ? player.quality : nil,
+                   !quality.detailText.isEmpty {
                     Text(quality.detailText)
                         .font(.system(size: 10.5))
                         .foregroundStyle(.white.opacity(0.5))
