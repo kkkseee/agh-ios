@@ -287,9 +287,14 @@ final class AudioEqualizer: ObservableObject {
     private init() {
         enabled = UserDefaults.standard.bool(forKey: Keys.enabled)
         let storedPreset = UserDefaults.standard.string(forKey: Keys.preset) ?? Preset.flat.rawValue
-        preset = Preset(rawValue: storedPreset) ?? .flat
+        let restoredPreset = Preset(rawValue: storedPreset) ?? .flat
+        preset = restoredPreset
         let stored = UserDefaults.standard.array(forKey: Keys.gains) as? [Float]
-        gains = (stored?.count == 10) ? stored! : Self.values(for: preset)
+        if let stored, stored.count == 10 {
+            gains = stored
+        } else {
+            gains = Self.values(for: restoredPreset)
+        }
         normalize = UserDefaults.standard.bool(forKey: Keys.normalize)
         settings.update(gains: gains, normalize: normalize)
     }
