@@ -573,6 +573,6 @@ struct PCRemoteScreenView: View {
               let ip = answer.ip, !ip.isEmpty,
               let password = answer.password, !password.isEmpty
         else { return nil }
-        return (ip, UInt16(answer.port ?? 5900), password)
+        return (ip, UInt16(clamping: answer.port ?? 5900), password)
     }
 }

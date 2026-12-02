@@ -143,7 +143,7 @@ final class VNCSession: NSObject, ObservableObject, VNCConnectionDelegate {
         let (x, y) = point(normalized)
         cursor = CGPoint(x: CGFloat(x), y: CGFloat(y))
         connection.mouseMove(x: x, y: y)
-        connection.mouseWheel(up ? .up : .down, x: x, y: y, steps: UInt32(max(1, steps)))
+        connection.mouseWheel(up ? .up : .down, x: x, y: y, steps: UInt32(clamping: max(1, steps)))
     }
 
     /// Печатает текст как набор клавиш — так работает любой раскладкой на ПК.
