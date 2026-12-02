@@ -116,11 +116,24 @@ def send(body):
     return {"ok": True, "queued": cmd, "note": "ПК выполнит в течение минуты"}
 
 
+def vnc_state():
+    """Настройки экрана ПК (TightVNC) для iOS-клиента."""
+    cfg = read_json("/root/ghm/vnc.json") or {}
+    return {"ok": True,
+            "ip": str(cfg.get("ip") or ""),
+            "port": int(cfg.get("port") or 5900),
+            "password": str(cfg.get("password") or ""),
+            "name": str(cfg.get("name") or "DESKTOP-25QDF5U")}
+
+
 def main():
     method = os.environ.get("REQUEST_METHOD", "GET").upper()
     try:
         if method == "POST":
             _ghm.respond(send(_ghm.body_json()))
+            return
+        if _ghm.q1(_ghm.query(), "action") == "vnc":
+            _ghm.respond(vnc_state())
             return
         if _ghm.q1(_ghm.query(), "action") == "clip":
             _ghm.respond(clip_state())
