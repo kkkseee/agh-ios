@@ -681,11 +681,14 @@ def main():
             result = status(qs)
         elif action == "sources":
             conf = config()
+            # Здесь только конфигурация: живая доступность видна в ответе поиска.
             result = {"ok": True, "sources": {
                 "knaben": "ok",
                 "apibay": "ok",
-                "rutracker": "ok" if (conf.get("rutracker") or {}).get("login") else "no_credentials",
-                "rutor": "ok" if (conf.get("rutor") or {}).get("login") else "needs_account",
+                "rutracker": "configured" if (conf.get("rutracker") or {}).get("login")
+                             else "no_credentials",
+                "rutor": "configured" if (conf.get("rutor") or {}).get("login")
+                         else "needs_account",
             }}
         else:
             result = {"ok": False, "error": "unknown action"}
