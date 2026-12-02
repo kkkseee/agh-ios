@@ -321,6 +321,54 @@ public extension VNCFramebuffer {
 #endif
 }
 
+// MARK: - Diagnostics (чёрный экран)
+public extension VNCFramebuffer {
+    /// Пришёл ли уже хотя бы один реальный кадр от сервера.
+    @objc(hasBeenUpdatedAtLeastOnce)
+    var hasBeenUpdated: Bool { framebufferHasBeenUpdatedAtLeastOnce }
+
+    /// Формат пикселей, который прислал сервер (для лога чёрного экрана).
+    var pixelFormatSummary: String {
+        "bpp=\(sourcePixelFormat.bitsPerPixel) depth=\(sourcePixelFormat.depth) "
+            + "trueColor=\(sourcePixelFormat.trueColor) bigEndian=\(sourcePixelFormat.bigEndian) "
+            + "rMax=\(sourcePixelFormat.redMax)/\(sourcePixelFormat.redShift) "
+            + "gMax=\(sourcePixelFormat.greenMax)/\(sourcePixelFormat.greenShift) "
+            + "bMax=\(sourcePixelFormat.blueMax)/\(sourcePixelFormat.blueShift)"
+    }
+
+    /// Сколько байт в строке и в пикселе занимает наша поверхность (BGRA).
+    var destinationBytesPerRow: Int { destinationProperties.bytesPerRow }
+    var destinationBytesPerPixel: Int { destinationProperties.bytesPerPixel }
+
+    /// Сколько из `samples` равномерно разбросанных точек поверхности
+    /// содержат ненулевой RGB. Позволяет отличить «чёрный экран из-за нулей»
+    /// от «кадр пришёл, но не отрисовался».
+    func nonZeroRGBSamples(_ samples: Int = 500) -> Int {
+        guard samples > 0, destinationProperties.bytesPerPixel == 4,
+              surfaceByteCount >= 4 else { return 0 }
+
+        let bpp = 4
+        let maxOffset = surfaceByteCount - bpp
+        let step = max(bpp, (maxOffset / samples) - ((maxOffset / samples) % bpp))
+
+        lockSurfaceReadOnly()
+        defer { unlockSurfaceReadOnly() }
+
+        let bytes = surfaceAddress.assumingMemoryBound(to: UInt8.self)
+        var nonZero = 0
+        var offset = 0
+        for _ in 0..<samples {
+            if offset > maxOffset { offset = maxOffset }
+            // BGRA: сравниваем три цветовых байта, альфа всегда 255.
+            if bytes[offset] != 0 || bytes[offset + 1] != 0 || bytes[offset + 2] != 0 {
+                nonZero += 1
+            }
+            offset += step
+        }
+        return nonZero
+    }
+}
+
 // MARK: - Internal API
 extension VNCFramebuffer {
 	func update(region: VNCRegion,

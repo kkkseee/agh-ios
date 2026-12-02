@@ -106,7 +106,7 @@ struct PCRemoteScreenView: View {
     // MARK: Картинка
 
     private func liveFrame(_ frame: CGImage, in size: CGSize) -> some View {
-        let image = Image(decorative: frame, scale: 1)
+        let image = Image(uiImage: UIImage(cgImage: frame))
         let screen = session.screenSize.width > 1 ? session.screenSize : CGSize(width: frame.width, height: frame.height)
         let fitScale = min(size.width / max(1, screen.width), size.height / max(1, screen.height))
         return ZStack {
@@ -117,6 +117,10 @@ struct PCRemoteScreenView: View {
                 .frame(width: size.width, height: size.height)
                 .scaleEffect(scale)
                 .offset(offset)
+                // v4.1.2: SwiftUI иногда не перерисовывал `Image` с новым `CGImage`
+                // (оставался чёрный/старый кадр). Новый identity на каждый кадр
+                // гарантирует перерисовку; строка диагностики показывает, растёт ли счётчик.
+                .id(session.frameTick)
             // Точка под пальцем — видно, где сейчас курсор на ПК.
             if session.isConnected {
                 let point = cursorPoint(in: size, screen: screen, fitScale: fitScale)
@@ -207,6 +211,12 @@ struct PCRemoteScreenView: View {
                         .foregroundStyle(.white.opacity(0.75))
                         .lineLimit(1)
                 }
+                // v4.1.2: компактная диагностика чёрного экрана — видно прямо
+                // на скриншоте: размер кадра, номер кадра и ненулевые пиксели.
+                Text(session.diagText)
+                    .font(.system(size: 8, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.55))
+                    .lineLimit(1)
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 5)

@@ -145,6 +145,14 @@ struct MusicLibraryView: View {
             .background(AuroraBackground(accent: accent).opacity(0.55))
             .navigationTitle("Музыка")
             .navigationBarTitleDisplayMode(.inline)
+            // v4.1.2: «Музыка» открывается шторкой поверх ContentView, поэтому общий
+            // мини-плеер (он живёт в safeAreaInset у ContentView) под шторкой не виден.
+            // Добавляем свою плашку внутри шторки: тап открывает NowPlayingView,
+            // ✕ останавливает трек. Отступ у списков уже даёт .miniPlayerInset().
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                MiniPlayerBar(tabBarInset: 0)
+                    .environmentObject(theme)
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
