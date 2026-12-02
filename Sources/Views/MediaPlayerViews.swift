@@ -199,12 +199,16 @@ struct MiniPlayerBar: View {
                                             .font(.system(size: 8, weight: .bold))
                                             .foregroundStyle(tint)
                                     }
-                                    Text(player.sleepText ?? item.folder)
+                                    Text(player.sleepText ?? item.subtitleText)
                                         .font(.system(size: 9.5))
                                         .foregroundStyle(.secondary)
                                         .lineLimit(1)
-                                    if let quality = player.quality {
-                                        QualityBadge(quality: quality, tint: tint, compact: true)
+                                    if let quality = player.quality, !quality.compactText.isEmpty {
+                                        Text(quality.compactText)
+                                            .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                                            .foregroundStyle(tint)
+                                            .lineLimit(1)
+                                            .fixedSize(horizontal: true, vertical: false)
                                     }
                                 }
                             }
@@ -286,7 +290,9 @@ struct MiniPlayerBar: View {
                     .presentationDetents([.large])
                     .presentationDragIndicator(.visible)
                     .presentationCornerRadius(28)
-                    .presentationBackground { Color.clear }
+                    // Непрозрачный фон шторки: с `Color.clear` под нижней safe area
+                    // просвечивали кнопки экрана под плеером («Открытые порты»).
+                    .presentationBackground { Color.black }
             }
         }
     }
@@ -333,26 +339,31 @@ struct PlayerBackdrop: View {
     private var glow: Color { artColor.map { Color($0) } ?? tint }
 
     var body: some View {
-        GeometryReader { geo in
-            ZStack {
-                base
-                Circle()
-                    .fill(glow.opacity(0.55))
-                    .frame(width: geo.size.width * 1.1)
-                    .blur(radius: 120)
-                    .offset(x: -geo.size.width * 0.25, y: -geo.size.height * 0.22)
-                Circle()
-                    .fill((artColor.map { Color($0) } ?? tint).opacity(0.30))
-                    .frame(width: geo.size.width * 0.9)
-                    .blur(radius: 140)
-                    .offset(x: geo.size.width * 0.32, y: geo.size.height * 0.30)
-                LinearGradient(colors: [.clear, .black.opacity(0.55)],
-                               startPoint: .center, endPoint: .bottom)
+        // Сплошная непрозрачная основа — самый нижний слой, на всю площадь
+        // с safe area: ни один пиксель экрана под плеером не просвечивает.
+        base
+            .ignoresSafeArea()
+            .overlay {
+                GeometryReader { geo in
+                    ZStack {
+                        Circle()
+                            .fill(glow.opacity(0.55))
+                            .frame(width: geo.size.width * 1.1)
+                            .blur(radius: 120)
+                            .offset(x: -geo.size.width * 0.25, y: -geo.size.height * 0.22)
+                        Circle()
+                            .fill((artColor.map { Color($0) } ?? tint).opacity(0.30))
+                            .frame(width: geo.size.width * 0.9)
+                            .blur(radius: 140)
+                            .offset(x: geo.size.width * 0.32, y: geo.size.height * 0.30)
+                        LinearGradient(colors: [.clear, .black.opacity(0.55)],
+                                       startPoint: .center, endPoint: .bottom)
+                    }
+                }
             }
-        }
-        .ignoresSafeArea()
-        .drawingGroup()
-        .allowsHitTesting(false)
+            .ignoresSafeArea()
+            .drawingGroup()
+            .allowsHitTesting(false)
     }
 }
 
@@ -381,6 +392,9 @@ struct NowPlayingView: View {
 
     var body: some View {
         ZStack {
+            // Сплошная подложка на всю площадь: ни одна кнопка нижнего экрана
+            // не просвечивает через плеер, включая нижнюю safe area.
+            Color.black.ignoresSafeArea()
             PlayerBackdrop(artColor: artColor, tint: tint)
             ScrollView {
                 VStack(spacing: 16) {
@@ -410,6 +424,7 @@ struct NowPlayingView: View {
         .onAppear {
             refreshPalette()
         }
+        .presentationBackground(.black)
         .onChange(of: player.current?.path) { _, _ in refreshPalette() }
         .onReceive(player.$artwork) { _ in refreshPalette() }
         .sheet(isPresented: $showSettings) {
@@ -458,7 +473,7 @@ struct NowPlayingView: View {
 
             Spacer()
 
-            Text("Играет с SSD")
+            Text(player.current?.isVideo == true ? "Видео" : "Музыка")
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.6))
 
@@ -530,15 +545,18 @@ struct NowPlayingView: View {
                 .foregroundStyle(.white)
                 .multilineTextAlignment(.center)
                 .lineLimit(2)
-            Text(player.current?.folder ?? "")
+            // Артист, а не название сервера: на месте «Navidrome» — живой исполнитель.
+            Text(player.current?.subtitleText ?? "")
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.white.opacity(0.55))
+                .lineLimit(1)
             HStack(spacing: 6) {
                 QualityBadge(quality: player.quality, tint: .white)
                 if let quality = player.quality, !quality.detailText.isEmpty {
                     Text(quality.detailText)
                         .font(.system(size: 10.5))
                         .foregroundStyle(.white.opacity(0.5))
+                        .lineLimit(1)
                 }
             }
             .padding(.top, 2)
@@ -649,90 +667,102 @@ struct NowPlayingView: View {
     }
 
     private var extras: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 4) {
-                AirPlayButton(tint: .white, activeTint: .white)
-                    .frame(width: 22, height: 22)
-                Text("AirPlay")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.75))
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(.white.opacity(0.12), in: Capsule())
+        // v4.1.3: горизонтальная прокрутка вместо сжатия — пилюли никогда
+        // не переносятся на вторую строку («Эквалайзе/р» больше не бывает).
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                HStack(spacing: 4) {
+                    AirPlayButton(tint: .white, activeTint: .white)
+                        .frame(width: 22, height: 22)
+                    Text("AirPlay")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(.white.opacity(0.12), in: Capsule())
 
-            Menu {
-                Button("Выключить") { player.setSleep(nil) }
-                Divider()
-                Button("15 минут") { player.setSleep(.minutes(15)) }
-                Button("30 минут") { player.setSleep(.minutes(30)) }
-                Button("45 минут") { player.setSleep(.minutes(45)) }
-                Button("60 минут") { player.setSleep(.minutes(60)) }
-                Divider()
-                Button("До конца трека") { player.setSleep(.endOfTrack) }
-            } label: {
-                Label(player.sleepText ?? "Сон", systemImage: "moon.zzz.fill")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(player.sleepActive ? .white : .white.opacity(0.75))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(.white.opacity(player.sleepActive ? 0.22 : 0.12), in: Capsule())
-            }
-
-            if let item = player.current {
                 Menu {
-                    if library.isOffline(item) {
-                        Button(role: .destructive) {
-                            library.removeOffline(item)
-                        } label: { Label("Удалить из офлайна", systemImage: "trash") }
-                    } else {
-                        Button {
-                            library.saveOffline([item])
-                        } label: { Label("Сохранить в офлайн", systemImage: "arrow.down.circle") }
-                    }
-                    Button {
-                        Haptics.select()
-                        showSettings = true
-                    } label: { Label("Настройки воспроизведения", systemImage: "slider.horizontal.3") }
-                    Button(role: .destructive) {
-                        player.stop()
-                        dismiss()
-                    } label: { Label("Остановить", systemImage: "stop.fill") }
+                    Button("Выключить") { player.setSleep(nil) }
+                    Divider()
+                    Button("15 минут") { player.setSleep(.minutes(15)) }
+                    Button("30 минут") { player.setSleep(.minutes(30)) }
+                    Button("45 минут") { player.setSleep(.minutes(45)) }
+                    Button("60 минут") { player.setSleep(.minutes(60)) }
+                    Divider()
+                    Button("До конца трека") { player.setSleep(.endOfTrack) }
                 } label: {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 12, weight: .bold))
+                    Label(player.sleepText ?? "Сон", systemImage: "moon.zzz.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(player.sleepActive ? .white : .white.opacity(0.75))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(.white.opacity(player.sleepActive ? 0.22 : 0.12), in: Capsule())
+                }
+
+                if let item = player.current {
+                    Menu {
+                        if library.isOffline(item) {
+                            Button(role: .destructive) {
+                                library.removeOffline(item)
+                            } label: { Label("Удалить из офлайна", systemImage: "trash") }
+                        } else {
+                            Button {
+                                library.saveOffline([item])
+                            } label: { Label("Сохранить в офлайн", systemImage: "arrow.down.circle") }
+                        }
+                        Button {
+                            Haptics.select()
+                            showSettings = true
+                        } label: { Label("Настройки воспроизведения", systemImage: "slider.horizontal.3") }
+                        Button(role: .destructive) {
+                            player.stop()
+                            dismiss()
+                        } label: { Label("Остановить", systemImage: "stop.fill") }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.8))
+                            .frame(width: 34, height: 30)
+                            .background(.white.opacity(0.12), in: Capsule())
+                    }
+                }
+
+                Button {
+                    Haptics.select()
+                    showEqualizer = true
+                } label: {
+                    Label("Эквалайзер", systemImage: "slider.vertical.3")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(AudioEqualizer.shared.enabled ? .white : .white.opacity(0.75))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(.white.opacity(AudioEqualizer.shared.enabled ? 0.22 : 0.12), in: Capsule())
+                }
+
+                Button {
+                    Haptics.select()
+                    Task { await player.playRadio() }
+                } label: {
+                    Label("Радио", systemImage: "dot.radiowaves.left.and.right")
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.white.opacity(0.8))
-                        .frame(width: 34, height: 30)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
                         .background(.white.opacity(0.12), in: Capsule())
                 }
             }
-
-            Button {
-                Haptics.select()
-                showEqualizer = true
-            } label: {
-                Label("Эквалайзер", systemImage: "slider.vertical.3")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(AudioEqualizer.shared.enabled ? .white : .white.opacity(0.75))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(.white.opacity(AudioEqualizer.shared.enabled ? 0.22 : 0.12), in: Capsule())
-            }
-
-            Button {
-                Haptics.select()
-                Task { await player.playRadio() }
-            } label: {
-                Label("Радио", systemImage: "dot.radiowaves.left.and.right")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.8))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(.white.opacity(0.12), in: Capsule())
-            }
-
-            Spacer()
+            .padding(.vertical, 1)
         }
+        .scrollClipDisabled()
     }
 
     private var panelPicker: some View {
@@ -872,9 +902,11 @@ struct NowPlayingView: View {
                         }
                         .buttonStyle(.plain)
                         Spacer(minLength: 4)
-                        Text(item.ext.uppercased())
-                            .font(.system(size: 8, weight: .bold))
-                            .foregroundStyle(.white.opacity(0.35))
+                        Text(item.qualityTag?.compactText ?? item.ext.uppercased())
+                            .font(.system(size: 8, weight: .bold, design: .rounded))
+                            .foregroundStyle(.white.opacity(0.45))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                         Menu {
                             Button {
                                 player.play(at: position)

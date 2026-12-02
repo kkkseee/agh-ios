@@ -241,6 +241,9 @@ struct ToolSheetsHost: ViewModifier {
                 .environmentObject(tools)
                 .environmentObject(theme)
                 .environmentObject(client)
+                // v4.1.3: у всех модульных шторок явный непрозрачный фон — после
+                // закрытия вложенных листов iOS 27 не делает родителя прозрачным.
+                .presentationBackground(Color(.systemGroupedBackground))
             }
     }
 }

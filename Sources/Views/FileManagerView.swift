@@ -196,7 +196,14 @@ struct FileManagerView: View {
                 .padding(.bottom, 28)
             }
             .miniPlayerInset(extra: 28)
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .background {
+                ZStack {
+                    Color(.systemGroupedBackground)
+                    AuroraBackground(accent: accent).opacity(0.9)
+                }
+                .ignoresSafeArea()
+            }
+            .presentationBackground(Color(.systemGroupedBackground))
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 MiniPlayerBar()
                     .environmentObject(theme)

@@ -32,6 +32,9 @@ struct MediaItem: Identifiable, Hashable, Codable {
     var subtitle: String? = nil
     /// id трека в Navidrome: по нему строятся поток, обложка, текст и скробблинг.
     var navidromeID: String? = nil
+    /// Качество из метаданных Navidrome (suffix, битность, частота, битрейт):
+    /// бейдж «FLAC · 24 бит · 96 кГц» появляется сразу, без зонда потока.
+    var qualityTag: AudioQuality? = nil
 
     var id: String { path }
     /// «ABBA - Dancing Queen» — имя без расширения.
@@ -41,6 +44,14 @@ struct MediaItem: Identifiable, Hashable, Codable {
         if isNavidrome { return "Navidrome" }
         let last = (folderPath as NSString).lastPathComponent
         return last.isEmpty ? "SSD" : last
+    }
+    /// Подпись под названием в плеере: настоящий артист трека.
+    /// Название сервера («Navidrome») в плеере не показываем — на его месте качество.
+    var subtitleText: String {
+        if let subtitle, !subtitle.trimmingCharacters(in: .whitespaces).isEmpty {
+            return subtitle
+        }
+        return isNavidrome ? "Музыка" : folder
     }
     /// Полный путь папки внутри SSD: «Music/ABBA».
     var folderPath: String { (path as NSString).deletingLastPathComponent }
@@ -65,22 +76,61 @@ extension FileEntry {
     }
 }
 
-/// Бейдж качества: «FLAC · 24 бит · 96 кГц».
-struct AudioQuality: Equatable {
+/// Бейдж качества: «FLAC · 24 бит · 96 кГц» или «MP3 · 320 кбит/с».
+struct AudioQuality: Codable, Equatable, Hashable {
     var codec: String = ""
     var bits: Int?
     var sampleRate: Int?
     var channels: Int?
+    /// Битрейт в битах в секунду (Navidrome отдаёт кбит/с — переводим при разборе).
     var bitrate: Int?
 
     var isHiRes: Bool { (sampleRate ?? 0) > 48000 || (bits ?? 0) > 16 }
 
+    /// Lossless: важны битность и частота. У lossy главное — битрейт.
+    var isLossless: Bool {
+        ["FLAC", "ALAC", "WAV", "PCM", "AIFF", "AIF", "APE", "DSF", "DFF"]
+            .contains(codec.uppercased())
+    }
+
+    /// Битрейт для показа в кбит/с; значения ниже 15 000 считаем уже килобитами.
+    var bitrateKbps: Int? {
+        guard let bitrate, bitrate > 0 else { return nil }
+        return bitrate < 15_000 ? bitrate : (bitrate / 1000)
+    }
+
     var shortText: String {
         var parts: [String] = []
         if !codec.isEmpty { parts.append(codec) }
-        if let bits { parts.append("\(bits) бит") }
-        if let rate = sampleRate { parts.append(Self.rateText(rate)) }
+        if isLossless {
+            if let bits, bits > 0 { parts.append("\(bits) бит") }
+            if let rate = sampleRate, rate > 0 { parts.append(Self.rateText(rate)) }
+            if parts.count == 1, let kbps = bitrateKbps { parts.append("\(kbps) кбит/с") }
+        } else if let kbps = bitrateKbps {
+            parts.append("\(kbps) кбит/с")
+        } else if let rate = sampleRate, rate > 0 {
+            parts.append(Self.rateText(rate))
+        }
         return parts.joined(separator: " · ")
+    }
+
+    /// Короткая подпись для строки списка: «FLAC 24/96» или «MP3 320».
+    var compactText: String {
+        guard !codec.isEmpty else { return "" }
+        if isLossless, let bits, bits > 0, let rate = sampleRate, rate > 0 {
+            return "\(codec) \(bits)/\(Int((Double(rate) / 1000).rounded()))"
+        }
+        if let kbps = bitrateKbps { return "\(codec) \(kbps)" }
+        if isLossless, let bits, bits > 0 { return "\(codec) \(bits) бит" }
+        if let rate = sampleRate, rate > 0 { return "\(codec) \(Self.rateText(rate))" }
+        return codec
+    }
+
+    /// Достаточно ли данных для полноценного бейджа: либо битность + частота,
+    /// либо битрейт. Если нет — включается точный зонд потока.
+    var hasDetails: Bool {
+        if !codec.isEmpty, (bits ?? 0) > 0, (sampleRate ?? 0) > 0 { return true }
+        return bitrateKbps != nil
     }
 
     var detailText: String {
@@ -88,7 +138,10 @@ struct AudioQuality: Equatable {
         if let channels {
             parts.append(channels == 1 ? "моно" : (channels == 2 ? "стерео" : "\(channels) кан."))
         }
-        if let bitrate, bitrate > 0 { parts.append("\(bitrate / 1000) кбит/с") }
+        if !isLossless, let rate = sampleRate, rate > 0 {
+            parts.append(Self.rateText(rate))
+        }
+        if isLossless, let kbps = bitrateKbps { parts.append("\(kbps) кбит/с") }
         return parts.joined(separator: " · ")
     }
 
@@ -217,7 +270,9 @@ final class MediaPlayer: ObservableObject {
     private var countedPath: String?
     private var equalizerWired = false
 
-    let player = AVPlayer()
+    /// Основной плеер. При кроссфейде ссылка меняется на уже играющий новый
+    /// плеер — поэтому `var`, а не `let`.
+    private(set) var player = AVPlayer()
     /// Адрес роутера без порта, например http://192.168.8.1.
     var baseURL: String = "http://192.168.8.1"
 
@@ -343,7 +398,7 @@ final class MediaPlayer: ObservableObject {
             countedPath = item.path
             PlayStats.shared.note(item, artist: item.subtitle ?? (metaCache[item.path]?.artist ?? ""))
         }
-        quality = nil
+        quality = item.qualityTag
         duration = 0
         position = 0
         errorText = nil
@@ -396,7 +451,7 @@ final class MediaPlayer: ObservableObject {
             scrobbledPath = nil
             Task { await NavidromeClient.shared.scrobble(songID: id, submission: false) }
         }
-        if !item.isNavidrome {
+        if !item.isNavidrome || !(item.qualityTag?.hasDetails ?? false) {
             Task { await probeQuality(item: item, asset: asset) }
         }
         Task { await loadExtras(for: item) }
@@ -1090,10 +1145,24 @@ final class MediaPlayer: ObservableObject {
         crossfadeStartedFor = current?.path
         isCrossfading = true
         fadeNextIndex = next
-        let fade = AVPlayer(playerItem: AVPlayerItem(asset: asset))
+
+        // Следующий трек готовим так же, как основной: буфер и эквалайзер сразу,
+        // чтобы в конце перехода этот плеер стал главным без единой пересборки.
+        let incomingItem = AVPlayerItem(asset: asset)
+        incomingItem.preferredForwardBufferDuration = 8
+        if let mix = AudioEqualizer.shared.makeMix(asset: asset) {
+            incomingItem.audioMix = mix
+        }
+        let fade = AVPlayer(playerItem: incomingItem)
+        fade.actionAtItemEnd = .pause
+        fade.allowsExternalPlayback = true
+        fade.automaticallyWaitsToMinimizeStalling = true
         fade.volume = 0
         fade.play()
         fadePlayer = fade
+        // Экран блокировки показывает следующий трек уже в начале перехода,
+        // а не в момент, когда старый дозвучал.
+        pushUpcomingNowPlaying(item)
         let started = Date()
         fadeTimer?.invalidate()
         fadeTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] timer in
@@ -1111,54 +1180,98 @@ final class MediaPlayer: ObservableObject {
         }
     }
 
-    /// Довели кроссфейд: следующий трек становится текущим с того же места.
+    /// Довели кроссфейд: затухающий плеер уже играет следующий трек на полной
+    /// громкости — просто делаем его основным. Ни `replaceCurrentItem`, ни `seek`,
+    /// ни повторной настройки аудиосессии и эквалайзера: новый звук не прерывается
+    /// ни на кадр (раньше здесь была микропауза на 4-й секунде трека).
     private func finishCrossfade(offset: Double) {
-        guard let next = fadeNextIndex, next >= 0, next < queue.count else {
+        guard let next = fadeNextIndex, next >= 0, next < queue.count,
+              let incoming = fadePlayer else {
             resetCrossfade()
             return
         }
         let item = queue[next]
-        fadePlayer?.pause()
-        fadePlayer = nil
-        fadeNextIndex = nil
         if let old = current, old.isAudio, duration > 600 {
             savePosition(position, for: old.path)
         }
-        guard let asset = asset(for: item) else { resetCrossfade(); return }
+
+        // Старый трек гасим отдельно от нового: он уже на нулевой громкости.
+        let outgoing = player
+        outgoing.volume = 0
+        outgoing.pause()
+
+        detachTimeObserver()
+        player = incoming
+        player.volume = 1
+        attachTimeObserver(to: player)
+
+        fadeTimer?.invalidate()
+        fadeTimer = nil
+        fadePlayer = nil
+        fadeNextIndex = nil
+        isCrossfading = false
+        crossfadeStartedFor = nil
+
         index = next
         current = item
-        quality = nil
-        duration = 0
-        position = offset
+        quality = item.qualityTag
+        let actual = player.currentTime().seconds
+        position = actual.isFinite && actual > 0 ? actual : offset
+        let total = player.currentItem?.duration.seconds ?? 0
+        duration = total.isFinite && total > 0 ? total : 0
         errorText = nil
-        hasStartedPlayback = false
+        hasStartedPlayback = true
+        isBuffering = false
         artwork = ArtworkCache.shared.image(for: Self.artKey(item))
         lyrics = []
         plainLyrics = nil
         lyricIndex = -1
         embeddedSession = false
         isEmbeddedVideo = false
-        let playerItem = AVPlayerItem(asset: asset)
-        playerItem.preferredForwardBufferDuration = 8
-        player.replaceCurrentItem(with: playerItem)
-        observeStatus(of: playerItem, item: item)
-        player.volume = 1
-        player.play()
-        isPlaying = true
-        player.seek(to: CMTime(seconds: offset, preferredTimescale: 600),
-                    toleranceBefore: .zero,
-                    toleranceAfter: CMTime(seconds: 0.35, preferredTimescale: 600))
+        if let playerItem = player.currentItem {
+            observeStatus(of: playerItem, item: item)
+        }
         updateNowPlaying()
         if let id = item.navidromeID {
             scrobbledPath = nil
             Task { await NavidromeClient.shared.scrobble(songID: id, submission: false) }
         }
-        if !item.isNavidrome {
+        if !item.isNavidrome || !(item.qualityTag?.hasDetails ?? false),
+           let asset = player.currentItem?.asset as? AVURLAsset {
             Task { await probeQuality(item: item, asset: asset) }
         }
         Task { await loadExtras(for: item) }
-        crossfadeStartedFor = nil
-        isCrossfading = false
+
+        // Отпускаем старый плеер уже после перехода: его остановка и очистка
+        // не должны попадать в момент, когда зазвучал новый трек.
+        let stale = outgoing
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            stale.pause()
+            stale.replaceCurrentItem(with: nil)
+        }
+    }
+
+    /// Экран блокировки и пункт управления получают следующий трек в начале перехода.
+    private func pushUpcomingNowPlaying(_ item: MediaItem) {
+        let meta = metaCache[item.path]
+        let pair = identity(for: item, meta: meta)
+        let title = pair.title.isEmpty ? item.title : pair.title
+        let artist = pair.artist.isEmpty ? "SSD · Flint 4" : pair.artist
+        let album = item.isNavidrome
+            ? (item.qualityTag?.shortText ?? "")
+            : ((meta?.album.isEmpty == false) ? (meta?.album ?? "") : item.subtitleText)
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: title,
+            MPMediaItemPropertyAlbumTitle: album,
+            MPMediaItemPropertyArtist: artist,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: 0.0,
+            MPNowPlayingInfoPropertyPlaybackRate: 1.0,
+        ]
+        if let image = ArtworkCache.shared.image(for: Self.artKey(item)) {
+            info[MPMediaItemPropertyArtwork] = Self.artworkInfo(image, item: item)
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
     private func resetCrossfade() {
@@ -1169,6 +1282,8 @@ final class MediaPlayer: ObservableObject {
         player.volume = 1
         isCrossfading = false
         crossfadeStartedFor = nil
+        // Переход отменили — на экране блокировки снова играющий трек.
+        if current != nil { updateNowPlaying() }
     }
 
     /// «Музыка нон-стоп»: подбираем ещё треки из других папок библиотеки SSD.
@@ -1212,62 +1327,7 @@ final class MediaPlayer: ObservableObject {
     private func wire() {
         guard !wired else { return }
         wired = true
-        timeObserver = player.addPeriodicTimeObserver(
-            forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main
-        ) { [weak self] time in
-            Task { @MainActor in
-                guard let self else { return }
-                let seconds = time.seconds
-                if seconds.isFinite { self.position = seconds }
-                let total = self.player.currentItem?.duration.seconds ?? 0
-                if total.isFinite && total > 0 {
-                    self.duration = total
-                    // Длинная запись (> 10 минут) после загрузки получает ±15 секунд
-                    // на экране блокировки, пока не трогая звёздочку избранного.
-                    if self.current?.isAudio == true {
-                        let commands = MPRemoteCommandCenter.shared()
-                        let enabled = total > 600
-                        if commands.skipForwardCommand.isEnabled != enabled {
-                            commands.skipForwardCommand.isEnabled = enabled
-                            commands.skipBackwardCommand.isEnabled = enabled
-                        }
-                    }
-                }
-                // Спиннер — только пока не пошёл первый кадр. Дальше всегда чёткая кнопка.
-                let status = self.player.timeControlStatus
-                if status == .playing || (seconds.isFinite && seconds > 0.4) {
-                    self.hasStartedPlayback = true
-                }
-                if self.player.currentItem?.status == .failed {
-                    self.isBuffering = false
-                } else {
-                    self.isBuffering = (status == .waitingToPlayAtSpecifiedRate)
-                        && !self.hasStartedPlayback
-                }
-                if let target = self.pendingSeek, self.player.currentItem?.status == .readyToPlay {
-                    self.pendingSeek = nil
-                    self.player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
-                                     toleranceBefore: .zero, toleranceAfter: .zero)
-                }
-                if let item = self.current, let id = item.navidromeID,
-                   self.scrobbledPath != item.path, self.duration > 0,
-                   seconds >= min(self.duration / 2, 240) {
-                    self.scrobbledPath = item.path
-                    Task { await NavidromeClient.shared.scrobble(songID: id, submission: true) }
-                }
-                self.tickSleep()
-                self.tickLyrics()
-                self.maybeAdvanceSeam()
-                // длинные аудиофайлы (> 10 минут) помнят место прослушивания
-                if let item = self.current, item.isAudio, self.duration > 600,
-                   seconds.isFinite, Int(seconds) % 5 == 0, Int(seconds) > 30 {
-                    self.savePosition(seconds, for: item.path)
-                }
-                if let item = self.current, item.isVideo {
-                    self.savePosition(seconds, for: item.path)
-                }
-            }
-        }
+        attachTimeObserver(to: player)
         endObserver = NotificationCenter.default.addObserver(
             forName: .AVPlayerItemDidPlayToEndTime, object: nil, queue: .main
         ) { [weak self] note in
@@ -1329,6 +1389,72 @@ final class MediaPlayer: ObservableObject {
             }
         }
         configureRemoteCommands()
+    }
+
+    /// Наблюдатель позиции. Перевешивается на новый AVPlayer при кроссфейде:
+    private func attachTimeObserver(to target: AVPlayer) {
+        timeObserver = target.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main
+        ) { [weak self] time in
+            Task { @MainActor in
+                guard let self else { return }
+                let seconds = time.seconds
+                if seconds.isFinite { self.position = seconds }
+                let total = self.player.currentItem?.duration.seconds ?? 0
+                if total.isFinite && total > 0 {
+                    self.duration = total
+                    // Длинная запись (> 10 минут) после загрузки получает ±15 секунд
+                    // на экране блокировки, пока не трогая звёздочку избранного.
+                    if self.current?.isAudio == true {
+                        let commands = MPRemoteCommandCenter.shared()
+                        let enabled = total > 600
+                        if commands.skipForwardCommand.isEnabled != enabled {
+                            commands.skipForwardCommand.isEnabled = enabled
+                            commands.skipBackwardCommand.isEnabled = enabled
+                        }
+                    }
+                }
+                // Спиннер — только пока не пошёл первый кадр. Дальше всегда чёткая кнопка.
+                let status = self.player.timeControlStatus
+                if status == .playing || (seconds.isFinite && seconds > 0.4) {
+                    self.hasStartedPlayback = true
+                }
+                if self.player.currentItem?.status == .failed {
+                    self.isBuffering = false
+                } else {
+                    self.isBuffering = (status == .waitingToPlayAtSpecifiedRate)
+                        && !self.hasStartedPlayback
+                }
+                if let target = self.pendingSeek, self.player.currentItem?.status == .readyToPlay {
+                    self.pendingSeek = nil
+                    self.player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
+                                     toleranceBefore: .zero, toleranceAfter: .zero)
+                }
+                if let item = self.current, let id = item.navidromeID,
+                   self.scrobbledPath != item.path, self.duration > 0,
+                   seconds >= min(self.duration / 2, 240) {
+                    self.scrobbledPath = item.path
+                    Task { await NavidromeClient.shared.scrobble(songID: id, submission: true) }
+                }
+                self.tickSleep()
+                self.tickLyrics()
+                self.maybeAdvanceSeam()
+                // длинные аудиофайлы (> 10 минут) помнят место прослушивания
+                if let item = self.current, item.isAudio, self.duration > 600,
+                   seconds.isFinite, Int(seconds) % 5 == 0, Int(seconds) > 30 {
+                    self.savePosition(seconds, for: item.path)
+                }
+                if let item = self.current, item.isVideo {
+                    self.savePosition(seconds, for: item.path)
+                }
+            }
+        }
+    }
+
+    /// Снять наблюдатель с текущего плеера (перед подменой плеера на затухающий).
+    private func detachTimeObserver() {
+        if let timeObserver { player.removeTimeObserver(timeObserver) }
+        timeObserver = nil
     }
 
     /// Эквалайзер меняет звук на живом треке: перезапускаем элемент с новым миксом
@@ -1396,7 +1522,9 @@ final class MediaPlayer: ObservableObject {
         let pair = identity(for: item, meta: meta)
         let title = pair.title.isEmpty ? item.title : pair.title
         let artist = pair.artist.isEmpty ? "SSD · Flint 4" : pair.artist
-        let album = item.isNavidrome ? "Navidrome" : ((meta?.album.isEmpty == false) ? (meta?.album ?? "") : item.folder)
+        let album = item.isNavidrome
+            ? (item.qualityTag?.shortText ?? "")
+            : ((meta?.album.isEmpty == false) ? (meta?.album ?? "") : item.folder)
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: title,
             MPMediaItemPropertyAlbumTitle: album,

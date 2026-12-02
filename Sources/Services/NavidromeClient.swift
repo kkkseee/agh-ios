@@ -41,11 +41,36 @@ struct NDSong: Identifiable, Hashable {
     var starred: Bool
     /// Когда трек появился в медиатеке Navidrome (RFC3339 из OpenSubsonic).
     var created: Date? = nil
+    /// Битрейт из каталога Navidrome, кбит/с (`bitRate` в Subsonic JSON).
+    var bitRate: Int = 0
+    /// Битность FLAC/ALAC (`bitDepth`, 16/24).
+    var bitDepth: Int = 0
+    /// Частота дискретизации в Гц (`samplingRate`: 44100, 96000).
+    var samplingRate: Int = 0
+    /// Каналы (`channelCount`: 2).
+    var channelCount: Int = 0
 
     var albumLine: String {
         if artist.isEmpty { return album }
         return album.isEmpty ? artist : "\(artist) — \(album)"
     }
+
+    /// Качество из метаданных Navidrome: «FLAC · 24 бит · 96 кГц» / «MP3 · 320 кбит/с».
+    var quality: AudioQuality {
+        var value = AudioQuality(codec: suffix.uppercased())
+        if bitDepth > 0 { value.bits = bitDepth }
+        if samplingRate > 0 { value.sampleRate = samplingRate }
+        if channelCount > 0 { value.channels = channelCount }
+        // Subsonic отдаёт битрейт в кбит/с, в AudioQuality он хранится в бит/с.
+        if bitRate > 0 { value.bitrate = bitRate * 1000 }
+        return value
+    }
+
+    /// Готовая подпись качества для строки списка или мини-плеера.
+    var qualityText: String { hasQualityDetails ? quality.compactText : "" }
+
+    /// Есть ли в каталоге реальные данные о качестве (а не только суффикс).
+    var hasQualityDetails: Bool { bitDepth > 0 || samplingRate > 0 || bitRate > 0 }
 }
 
 struct NDPlaylist: Identifiable, Hashable {
@@ -716,7 +741,11 @@ final class NavidromeClient: ObservableObject {
                track: jInt(dict, "track"),
                year: jInt(dict, "year") == 0 ? nil : jInt(dict, "year"),
                starred: jBool(dict, "starred"),
-               created: jDate(dict, "created"))
+               created: jDate(dict, "created"),
+               bitRate: jInt(dict, "bitRate"),
+               bitDepth: jInt(dict, "bitDepth"),
+               samplingRate: jInt(dict, "samplingRate"),
+               channelCount: jInt(dict, "channelCount"))
     }
 }
 
@@ -731,7 +760,8 @@ extension NDSong {
                   size: size,
                   ext: suffix,
                   subtitle: artist,
-                  navidromeID: id)
+                  navidromeID: id,
+                  qualityTag: hasQualityDetails ? quality : nil)
     }
 }
 

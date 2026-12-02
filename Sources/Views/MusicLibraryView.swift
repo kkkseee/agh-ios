@@ -142,7 +142,17 @@ struct MusicLibraryView: View {
                     connectPrompt
                 }
             }
-            .background(AuroraBackground(accent: accent).opacity(0.55))
+            // v4.1.3: сплошная непрозрачная подложка (системный цвет — 100% непрозрачный)
+            // плюс аврора поверх. Без неё после закрытия вложенного плеера шторка
+            // становилась полупрозрачной и сквозь неё просвечивал «Роутер» (IMG_1164).
+            .background {
+                ZStack {
+                    Color(.systemGroupedBackground)
+                    AuroraBackground(accent: accent).opacity(0.55)
+                }
+                .ignoresSafeArea()
+            }
+            .presentationBackground(Color(.systemGroupedBackground))
             .navigationTitle("Музыка")
             .navigationBarTitleDisplayMode(.inline)
             // v4.1.2: «Музыка» открывается шторкой поверх ContentView, поэтому общий
@@ -1032,10 +1042,23 @@ struct SongRow: View {
                             .font(.system(size: 13, weight: highlight ? .bold : .semibold))
                             .foregroundStyle(highlight ? accent : Color.primary)
                             .lineLimit(1)
-                        Text(song.albumLine)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                        HStack(spacing: 5) {
+                            Text(song.albumLine)
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                            // Качество музыки прямо в списке: «FLAC 24/96», «MP3 320».
+                            if !song.qualityText.isEmpty {
+                                Text(song.qualityText)
+                                    .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                                    .foregroundStyle(accent.opacity(0.95))
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 1)
+                                    .background(accent.opacity(0.13), in: Capsule())
+                            }
+                        }
                     }
                     Spacer(minLength: 4)
                     Text(Self.clock(song.duration))
