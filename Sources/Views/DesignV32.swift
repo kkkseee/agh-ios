@@ -91,6 +91,49 @@ struct QuickToggle: View {
     }
 }
 
+/// Кнопка-шеврон для сворачивания секции — так же, как в карточках
+/// OpenClash и Xray; состояние помнит `@AppStorage` вызывающего экрана.
+struct CollapseChevron: View {
+    @Binding var collapsed: Bool
+
+    var body: some View {
+        Button {
+            Haptics.tap()
+            withAnimation(.easeInOut(duration: 0.22)) { collapsed.toggle() }
+        } label: {
+            Image(systemName: collapsed ? "chevron.down" : "chevron.up")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(.secondary)
+                .frame(width: 28, height: 26)
+                .background(Color.primary.opacity(0.07), in: Capsule())
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(collapsed ? "Развернуть" : "Свернуть")
+    }
+}
+
+/// Строка-подсказка свёрнутой секции: сколько всего внутри и что она закрыта.
+struct CollapsedHint: View {
+    let text: String
+    var tint: Color = .secondary
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "rectangle.compress.vertical")
+                .font(.system(size: 10, weight: .semibold))
+            Text(text)
+                .font(.system(size: 10.5, weight: .medium))
+            Spacer(minLength: 0)
+            Text("свёрнуто")
+                .font(.system(size: 9.5))
+                .foregroundStyle(.secondary)
+        }
+        .foregroundStyle(tint)
+        .padding(.vertical, 2)
+    }
+}
+
 /// Карточка-секция с заголовком и стеклянной подложкой — общий вид экранов v3.2.
 struct GlassSection<Content: View>: View {
     let title: String

@@ -121,6 +121,8 @@ struct ModulesHubCard: View {
     @EnvironmentObject var tools: ToolsClient
     @EnvironmentObject var theme: ThemeSettings
     @Binding var sheet: ToolSheet?
+    /// Свёрнутая сетка модулей: состояние помнится между запусками.
+    @AppStorage("router.modules.collapsed") private var collapsed = false
 
     private var accent: Color { theme.accent ?? Color(red: 0.62, green: 0.44, blue: 0.98) }
 
@@ -186,18 +188,25 @@ struct ModulesHubCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ToolSectionHeader(title: "Модули", icon: "square.grid.2x2", tint: accent)
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
-                      spacing: 8) {
-                ForEach(modules) { item in
-                    Button {
-                        Haptics.tap()
-                        sheet = item.id
-                    } label: {
-                        ModuleCard(title: item.title, subtitle: item.subtitle, icon: item.icon,
-                                   tint: item.tint, badge: item.badge)
+            HStack(spacing: 6) {
+                ToolSectionHeader(title: "Модули", icon: "square.grid.2x2", tint: accent)
+                CollapseChevron(collapsed: $collapsed)
+            }
+            if collapsed {
+                CollapsedHint(text: "Всего модулей — \(modules.count)", tint: accent)
+            } else {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)],
+                          spacing: 8) {
+                    ForEach(modules) { item in
+                        Button {
+                            Haptics.tap()
+                            sheet = item.id
+                        } label: {
+                            ModuleCard(title: item.title, subtitle: item.subtitle, icon: item.icon,
+                                       tint: item.tint, badge: item.badge)
+                        }
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
         }

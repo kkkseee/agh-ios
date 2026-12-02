@@ -69,6 +69,7 @@ struct RouterView: View {
     /// Длинные списки узлов: состояние «свернуть/развернуть» помнится между запусками.
     @AppStorage("router.openclash.collapsed") private var clashCollapsed = false
     @AppStorage("router.xray.collapsed") private var xrayCollapsed = true
+    @AppStorage("router.wifi.collapsed") private var wifiCollapsed = false
     @State private var section: RouterSection = .status
 
     // выбор времени для сервера OpenClash
@@ -1050,10 +1051,13 @@ struct RouterView: View {
                         .font(.system(size: 10, weight: .semibold, design: .rounded))
                         .foregroundStyle(.secondary)
                 }
+                collapseButton(collapsed: $wifiCollapsed)
             }
 
             let clients = router.wifi?.clients ?? []
-            if clients.isEmpty {
+            if wifiCollapsed {
+                collapsedHint("Устройства в сети — \(clients.count)", tint: .cyan)
+            } else if clients.isEmpty {
                 Text("Список пуст — обнови экран.")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
@@ -1334,34 +1338,11 @@ struct RouterView: View {
     /// Кнопка-шеврон в шапке карточки: прячет длинный список узлов,
     /// оставляя активный узел, пинги и подписку на виду.
     private func collapseButton(collapsed: Binding<Bool>) -> some View {
-        Button {
-            Haptics.tap()
-            withAnimation(.easeInOut(duration: 0.22)) { collapsed.wrappedValue.toggle() }
-        } label: {
-            Image(systemName: collapsed.wrappedValue ? "chevron.down" : "chevron.up")
-                .font(.system(size: 11, weight: .bold))
-                .foregroundStyle(.secondary)
-                .frame(width: 28, height: 26)
-                .background(Color.primary.opacity(0.07), in: Capsule())
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(collapsed.wrappedValue ? "Развернуть" : "Свернуть")
+        CollapseChevron(collapsed: collapsed)
     }
 
     private func collapsedHint(_ text: String, tint: Color) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: "rectangle.compress.vertical")
-                .font(.system(size: 10, weight: .semibold))
-            Text(text)
-                .font(.system(size: 10.5, weight: .medium))
-            Spacer(minLength: 0)
-            Text("свёрнуто")
-                .font(.system(size: 9.5))
-                .foregroundStyle(.secondary)
-        }
-        .foregroundStyle(tint)
-        .padding(.vertical, 2)
+        CollapsedHint(text: text, tint: tint)
     }
 
     // MARK: - Медиа: торренты, Navidrome, TorrServer
