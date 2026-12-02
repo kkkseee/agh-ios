@@ -39,6 +39,8 @@ struct NDSong: Identifiable, Hashable {
     let track: Int
     let year: Int?
     var starred: Bool
+    /// Когда трек появился в медиатеке Navidrome (RFC3339 из OpenSubsonic).
+    var created: Date? = nil
 
     var albumLine: String {
         if artist.isEmpty { return album }
@@ -95,11 +97,25 @@ func jBool(_ dict: J?, _ key: String) -> Bool {
 }
 func jDate(_ dict: J?, _ key: String) -> Date? {
     guard let raw = dict?[key] as? String, !raw.isEmpty else { return nil }
+    // Go пишет время в RFC3339Nano (до 9 знаков после запятой), а ISO8601DateFormatter
+    // надёжно понимает максимум 3 — обрезаем дробную часть.
+    var value = raw
+    if let dot = value.firstIndex(of: ".") {
+        let afterDot = value.index(after: dot)
+        var end = afterDot
+        while end < value.endIndex, value[end].isNumber { end = value.index(after: end) }
+        let digits = value[afterDot..<end]
+        if digits.count > 3 {
+            value = String(value[value.startIndex..<afterDot]) +
+                    String(digits.prefix(3)) +
+                    String(value[end...])
+        }
+    }
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    if let date = formatter.date(from: raw) { return date }
+    if let date = formatter.date(from: value) { return date }
     formatter.formatOptions = [.withInternetDateTime]
-    return formatter.date(from: raw)
+    return formatter.date(from: value)
 }
 
 // MARK: - Клиент Navidrome
@@ -137,6 +153,10 @@ final class NavidromeClient: ObservableObject {
     @Published private(set) var genres: [NDGenre] = []
     @Published private(set) var playlists: [NDPlaylist] = []
     @Published private(set) var starred: [NDSong] = []
+    /// Все треки медиатеки для вкладки «Треки» (грузятся один раз за запуск).
+    @Published private(set) var allSongs: [NDSong] = []
+    @Published private(set) var loadingTracks = false
+    @Published private(set) var tracksProgress = ""
     @Published private(set) var loadingHome = false
     @Published private(set) var loadingAlbums = false
 
@@ -157,6 +177,7 @@ final class NavidromeClient: ObservableObject {
     }
 
     var isConfigured: Bool { !username.isEmpty && !password.isEmpty }
+    private var allSongsLoaded = false
 
     // MARK: Keychain
 
@@ -204,6 +225,7 @@ final class NavidromeClient: ObservableObject {
         Self.savePassword("")
         newest = []; recent = []; frequent = []; random = []
         artists = []; albums = []; genres = []; playlists = []; starred = []
+        allSongs = []; allSongsLoaded = false
         UserDefaults.standard.removeObject(forKey: Keys.user)
     }
 
@@ -477,6 +499,68 @@ final class NavidromeClient: ObservableObject {
         }
     }
 
+    // MARK: Все треки («Треки»)
+
+    /// Загружает всю медиатеку одним списком.
+    ///
+    /// В Navidrome 0.64 `search3` с пустым `query` возвращает ВСЕ треки в естественном
+    /// порядке (см. `doSearch`: `q == "" → return all in natural order`), а у каждого
+    /// `child` есть поле `created` — по нему и работает сортировка «Добавлены недавно».
+    /// Если пустой поиск почему-то ничего не отдал, падаем на `getRandomSongs`.
+    func loadAllSongs(force: Bool = false) async {
+        guard isConfigured, !loadingTracks else { return }
+        if allSongsLoaded && !force { return }
+        loadingTracks = true
+        tracksProgress = "Загружаю треки…"
+        defer {
+            loadingTracks = false
+            tracksProgress = ""
+        }
+
+        var collected: [NDSong] = []
+        var seen = Set<String>()
+        var offset = 0
+        let page = 500
+
+        while offset < 20000 {
+            do {
+                let body = try await call("search3", [
+                    "query": "",
+                    "songCount": String(page),
+                    "songOffset": String(offset),
+                    "albumCount": "0",
+                    "artistCount": "0"
+                ], timeout: 30)
+                let result = jSub(body["searchResult3"])
+                let chunk = jList(result?["song"]).map(Self.song)
+                for song in chunk where !song.id.isEmpty && !seen.contains(song.id) {
+                    seen.insert(song.id)
+                    collected.append(song)
+                }
+                tracksProgress = "Загружено \(collected.count)…"
+                if chunk.count < page { break }
+                offset += page
+            } catch {
+                lastError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                break
+            }
+        }
+
+        if collected.isEmpty {
+            // Запасной путь: случайная выборка тоже несёт `created` у каждого трека.
+            if let body = try? await call("getRandomSongs", ["size": "500"], timeout: 30) {
+                let list = jSub(body["randomSongs"])
+                collected = jList(list?["song"]).map(Self.song)
+            }
+        }
+
+        if !collected.isEmpty {
+            allSongs = collected
+            allSongsLoaded = true
+            lastError = nil
+        }
+    }
+
     func album(id: String) async -> NDAlbum? {
         do {
             let body = try await call("getAlbum", ["id": id])
@@ -631,7 +715,8 @@ final class NavidromeClient: ObservableObject {
                size: jInt(dict, "size"),
                track: jInt(dict, "track"),
                year: jInt(dict, "year") == 0 ? nil : jInt(dict, "year"),
-               starred: jBool(dict, "starred"))
+               starred: jBool(dict, "starred"),
+               created: jDate(dict, "created"))
     }
 }
 

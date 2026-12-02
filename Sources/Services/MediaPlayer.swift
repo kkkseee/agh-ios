@@ -11,14 +11,14 @@ import UIKit
 enum MediaKind {
     static let audio: Set<String> = ["flac", "alac", "m4a", "mp3", "wav", "aac", "aif", "aiff", "ogg", "opus"]
     static let nativeVideo: Set<String> = ["mp4", "m4v", "mov"]
-    /// Всё, что AVPlayer не открывает, а встроенный движок VLCKit — открывает.
+    /// Всё, что AVPlayer не открывает, а встроенный движок KSPlayer (FFmpeg) — открывает.
     static let foreignVideo: Set<String> = ["mkv", "avi", "ts", "wmv", "webm", "flv", "m2ts", "mpg", "mpeg", "3gp", "ogv"]
 
     static func isAudio(_ ext: String) -> Bool { audio.contains(ext.lowercased()) }
     static func isNativeVideo(_ ext: String) -> Bool { nativeVideo.contains(ext.lowercased()) }
     static func isForeignVideo(_ ext: String) -> Bool { foreignVideo.contains(ext.lowercased()) }
     static func isVideo(_ ext: String) -> Bool { isNativeVideo(ext) || isForeignVideo(ext) }
-    /// С v3.3.1 в приложении есть VLCKit, поэтому играется любое видео.
+    /// С v4.1.1 в приложении есть KSPlayer (FFmpeg + VideoToolbox + Metal), поэтому играется любое видео.
     static func isPlayable(_ ext: String) -> Bool { isAudio(ext) || isVideo(ext) }
 }
 
@@ -150,8 +150,8 @@ final class MediaPlayer: ObservableObject {
         get { clock.duration }
         set { clock.duration = newValue }
     }
-    /// true, когда видео играет встроенный VLCKit, а не AVPlayer.
-    @Published private(set) var isVLCVideo = false
+    /// true, когда видео играет встроенный KSPlayer, а не AVPlayer.
+    @Published private(set) var isEmbeddedVideo = false
     @Published private(set) var quality: AudioQuality?
     @Published var shuffle = false
     @Published var repeatMode: RepeatMode = .off
@@ -168,9 +168,9 @@ final class MediaPlayer: ObservableObject {
     @Published private(set) var plainLyrics: String?
     @Published private(set) var lyricIndex = -1
     private var hasStartedPlayback = false
-    /// Начали смотреть через VLCKit — дальше вся очередь идёт там же (без двойного звука).
+    /// Начали смотреть через KSPlayer — дальше вся очередь идёт там же (без двойного звука).
     /// Действует только пока играет текущее видео: музыка всегда возвращается в AVPlayer.
-    private var vlcSession = false
+    private var embeddedSession = false
     /// Наблюдение за статусом элемента AVPlayer: ошибка сразу уходит в журнал.
     private var statusObservation: NSKeyValueObservation?
     /// Звёздочка на экране блокировки повторяет избранное приложения.
@@ -353,13 +353,13 @@ final class MediaPlayer: ObservableObject {
         lyrics = []
         plainLyrics = nil
         lyricIndex = -1
-        // VLCKit — только для текущей видео-сессии: MKV/AVI/TS и видео, которое уже
-        // смотрели через VLC. Музыка (и обычное видео без ручного переключения) всегда
-        // идёт через AVPlayer, иначе после фильма оставался захваченный VLC звук.
-        if item.isForeignVideo || (item.isVideo && vlcSession) {
-            // MKV/AVI/TS/WMV/FLV — встроенный VLCKit, AVPlayer трогать не нужно.
-            if item.isForeignVideo { vlcSession = true }
-            isVLCVideo = true
+        // KSPlayer — только для текущей видео-сессии: MKV/AVI/TS и видео, которое уже
+        // смотрели через KSPlayer. Музыка (и обычное видео без ручного переключения) всегда
+        // идёт через AVPlayer, иначе после фильма оставался захваченный KSPlayer звук.
+        if item.isForeignVideo || (item.isVideo && embeddedSession) {
+            // MKV/AVI/TS/WMV/FLV — встроенный KSPlayer, AVPlayer трогать не нужно.
+            if item.isForeignVideo { embeddedSession = true }
+            isEmbeddedVideo = true
             player.pause()
             player.replaceCurrentItem(with: nil)
             isPlaying = false
@@ -367,9 +367,9 @@ final class MediaPlayer: ObservableObject {
             Task { await loadExtras(for: item) }
             return
         }
-        // Запускается музыка или нативное видео — VLC-сессия закрывается полностью.
-        vlcSession = false
-        isVLCVideo = false
+        // Запускается музыка или нативное видео — KS-сессия закрывается полностью.
+        embeddedSession = false
+        isEmbeddedVideo = false
         guard let asset = asset(for: item) else {
             errorText = "Неверный адрес файла"
             isBuffering = false
@@ -403,11 +403,11 @@ final class MediaPlayer: ObservableObject {
         if item.isAudio, prepared == nil { playTrackChangeSound() }
     }
 
-    /// Перевести текущее видео (даже MP4) на встроенный VLCKit: AVPlayer замолкает.
-    func switchToVLC() {
+    /// Перевести текущее видео (даже MP4) на встроенный KSPlayer: AVPlayer замолкает.
+    func switchToEmbedded() {
         guard let item = current, item.isVideo else { return }
-        vlcSession = true
-        isVLCVideo = true
+        embeddedSession = true
+        isEmbeddedVideo = true
         player.pause()
         player.replaceCurrentItem(with: nil)
         isPlaying = false
@@ -415,11 +415,11 @@ final class MediaPlayer: ObservableObject {
         updateNowPlaying()
     }
 
-    /// Закрыли экран видео: гасим VLC-сессию и мёртвую плашку мини-плеера.
+    /// Закрыли экран видео: гасим KS-сессию и мёртвую плашку мини-плеера.
     /// После фильма музыка снова открывается в AVPlayer, как обычный трек.
     func endVideoSession() {
-        vlcSession = false
-        isVLCVideo = false
+        embeddedSession = false
+        isEmbeddedVideo = false
         if current?.isVideo == true {
             stop()
         }
@@ -427,7 +427,7 @@ final class MediaPlayer: ObservableObject {
 
     func toggle() {
         guard current != nil else { return }
-        if isVLCVideo { return }  // видео в VLCKit управляет свой экран
+        if isEmbeddedVideo { return }  // видео в KSPlayer управляет свой экран
         if isPlaying {
             player.pause()
             isPlaying = false
@@ -574,8 +574,8 @@ final class MediaPlayer: ObservableObject {
         index = 0
         isPlaying = false
         isBuffering = false
-        isVLCVideo = false
-        vlcSession = false
+        isEmbeddedVideo = false
+        embeddedSession = false
         statusObservation?.invalidate()
         statusObservation = nil
         position = 0
@@ -1045,7 +1045,7 @@ final class MediaPlayer: ObservableObject {
     }
 
     private func maybeAdvanceSeam() {
-        guard current?.isAudio == true, isPlaying, !isVLCVideo, !isCrossfading else { return }
+        guard current?.isAudio == true, isPlaying, !isEmbeddedVideo, !isCrossfading else { return }
         guard duration > 8, position.isFinite, position > 0 else { return }
         let remaining = duration - position
         guard remaining.isFinite, remaining > 0, remaining < 30 else { return }
@@ -1136,8 +1136,8 @@ final class MediaPlayer: ObservableObject {
         lyrics = []
         plainLyrics = nil
         lyricIndex = -1
-        vlcSession = false
-        isVLCVideo = false
+        embeddedSession = false
+        isEmbeddedVideo = false
         let playerItem = AVPlayerItem(asset: asset)
         playerItem.preferredForwardBufferDuration = 8
         player.replaceCurrentItem(with: playerItem)
@@ -1342,7 +1342,7 @@ final class MediaPlayer: ObservableObject {
     }
 
     private func restartForEqualizer() {
-        guard let item = current, item.isAudio, !isVLCVideo else { return }
+        guard let item = current, item.isAudio, !isEmbeddedVideo else { return }
         let resumeAt = position
         let wasPlaying = isPlaying
         startCurrent()
@@ -1353,7 +1353,7 @@ final class MediaPlayer: ObservableObject {
         }
     }
 
-    /// Забрать аудиоканал под музыку. После видео в VLCKit сессия оставалась
+    /// Забрать аудиоканал под музыку. После видео в KSPlayer сессия оставалась
     /// в режиме .moviePlayback и удерживала канал — поэтому сначала отпускаем её.
     private func activateAudioSession() {
         let session = AVAudioSession.sharedInstance()

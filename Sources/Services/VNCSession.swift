@@ -46,6 +46,18 @@ final class VNCSession: NSObject, ObservableObject, VNCConnectionDelegate {
     private var renderWork: DispatchWorkItem?
     private var lastRenderAt: CFTimeInterval = 0
     private var pendingFramebuffer: VNCFramebuffer?
+    private var latestFramebuffer: VNCFramebuffer?
+
+    /// Первый экран иногда приходит одним «полным» обновлением сразу после рукопожатия:
+    /// подстраховываемся и просим кадр ещё несколько раз, пока он не появится.
+    private func primeFrames() {
+        for delay in [0.5, 1.2, 2.5] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, self.frame == nil, let framebuffer = self.latestFramebuffer else { return }
+                self.scheduleRender(framebuffer)
+            }
+        }
+    }
     private let renderQueue = DispatchQueue(label: "vnc.render", qos: .userInitiated)
     private var hostedAt: Date?
 
@@ -75,7 +87,9 @@ final class VNCSession: NSObject, ObservableObject, VNCConnectionDelegate {
             port: port,
             isShared: true,
             isScalingEnabled: true,
-            useDisplayLink: true,
+            // У нас свой экран на SwiftUI: `VNCCAFramebufferView` (единственный потребитель
+            // display link) не используется, кадры забираем сами из `VNCFramebuffer`.
+            useDisplayLink: false,
             inputMode: .forwardKeyboardShortcutsEvenIfInUseLocally,
             isClipboardRedirectionEnabled: true,
             colorDepth: .depth24Bit,
@@ -203,12 +217,16 @@ final class VNCSession: NSObject, ObservableObject, VNCConnectionDelegate {
 
     func connection(_ connection: VNCConnection, didCreateFramebuffer framebuffer: VNCFramebuffer) {
         apply(size: framebuffer.cgSize, name: connection.settings.hostname)
+        latestFramebuffer = framebuffer
         scheduleRender(framebuffer)
+        primeFrames()
     }
 
     func connection(_ connection: VNCConnection, didResizeFramebuffer framebuffer: VNCFramebuffer) {
         apply(size: framebuffer.cgSize, name: connection.settings.hostname)
+        latestFramebuffer = framebuffer
         scheduleRender(framebuffer)
+        primeFrames()
     }
 
     func connection(_ connection: VNCConnection,
@@ -257,14 +275,23 @@ final class VNCSession: NSObject, ObservableObject, VNCConnectionDelegate {
         }
     }
 
-    private func render(_ framebuffer: VNCFramebuffer) {
+    private func render(_ framebuffer: VNCFramebuffer, attempt: Int = 0) {
         renderQueue.async { [weak self] in
-            guard let image = framebuffer.cgImage else { return }
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.frame = image
-                if self.screenSize.width < 2 {
-                    self.screenSize = CGSize(width: image.width, height: image.height)
+            guard let self else { return }
+            // `makeCGImage()` — копия BGRA из поверхности в обычный CGImage.
+            // Старый `cgImage` (IOSurface + Core Image) на iOS отдавал чёрный кадр.
+            if let image = framebuffer.makeCGImage() {
+                DispatchQueue.main.async {
+                    self.frame = image
+                    if self.screenSize.width < 2 {
+                        self.screenSize = CGSize(width: image.width, height: image.height)
+                    }
+                }
+            } else if attempt < 25 {
+                // Первый кадр ещё не пришёл (`framebufferHasBeenUpdatedAtLeastOnce == false`)
+                // — повторяем попытку вместо ожидания следующего обновления региона.
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                    self?.render(framebuffer, attempt: attempt + 1)
                 }
             }
         }

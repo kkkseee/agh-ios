@@ -926,37 +926,38 @@ struct NowPlayingView: View {
 // MARK: - Видео: один экран, два движка
 
 /// Любое видео открывается здесь: MP4/MOV/M4V — AVPlayer с AirPlay,
-/// MKV/AVI/TS/WMV/FLV — встроенный VLCKit. Если AVPlayer не справился, экран сам
-/// переключается на VLC, поэтому «не запускается» больше не бывает.
+/// MKV/AVI/TS/WMV/FLV — встроенный KSPlayer (FFmpeg + VideoToolbox + Metal).
+/// Если AVPlayer не справился, экран сам переключается на него, поэтому
+/// «не запускается» больше не бывает.
 struct VideoPlayerScreen: View {
     @ObservedObject private var player = MediaPlayer.shared
     @EnvironmentObject var theme: ThemeSettings
-    @State private var useVLC = false
+    @State private var useEmbedded = false
 
-    /// VLC — когда файл чужого контейнера, когда смотрели через VLC вручную
-    /// или когда экран сам переключился на VLC после ошибки AVPlayer.
-    private var usesVLC: Bool {
-        useVLC || player.isVLCVideo || (player.current?.isForeignVideo ?? false)
+    /// KSPlayer — когда файл чужого контейнера, когда смотрели через него вручную
+    /// или когда экран сам переключился на него после ошибки AVPlayer.
+    private var usesEmbedded: Bool {
+        useEmbedded || player.isEmbeddedVideo || (player.current?.isForeignVideo ?? false)
     }
 
     var body: some View {
         Group {
-            if usesVLC {
-                VLCPlayerScreen()
+            if usesEmbedded {
+                KSPlayerScreen()
                     .environmentObject(theme)
             } else {
-                NativeVideoScreen(switchToVLC: { useVLC = true })
+                NativeVideoScreen(switchToEmbedded: { useEmbedded = true })
                     .environmentObject(theme)
             }
         }
         .onChange(of: player.errorText) { _, value in
-            if value != nil { useVLC = true }
+            if value != nil { useEmbedded = true }
         }
-        .onChange(of: useVLC) { _, value in
-            if value { player.switchToVLC() }
+        .onChange(of: useEmbedded) { _, value in
+            if value { player.switchToEmbedded() }
         }
         .onDisappear {
-            // После закрытия фильма гасим VLC-сессию и мёртвую плашку мини-плеера,
+            // После закрытия фильма гасим KS-сессию и мёртвую плашку мини-плеера,
             // чтобы музыка потом шла через AVPlayer и звук не пропадал.
             player.endVideoSession()
         }
@@ -992,7 +993,7 @@ struct NativeVideoScreen: View {
     @Environment(\.dismiss) private var dismiss
     @State private var rate: Float = 1
 
-    var switchToVLC: () -> Void = {}
+    var switchToEmbedded: () -> Void = {}
 
     private var tint: Color { theme.button ?? theme.accent ?? Color(red: 0.20, green: 0.66, blue: 0.72) }
 
@@ -1034,9 +1035,9 @@ struct NativeVideoScreen: View {
                     Spacer(minLength: 2)
 
                     Button {
-                        switchToVLC()
+                        switchToEmbedded()
                     } label: {
-                        Text("VLC")
+                        Text("KS")
                             .font(.system(size: 11, weight: .bold))
                             .foregroundStyle(.white)
                             .frame(height: 30)
@@ -1138,14 +1139,14 @@ struct NativeVideoScreen: View {
     }
 }
 
-// MARK: - VLCKit: MKV / AVI / TS / WMV / FLV и всё остальное
+// MARK: - KSPlayer: MKV / AVI / TS / WMV / FLV, HDR и всё остальное
 
-struct VLCPlayerScreen: View {
+struct KSPlayerScreen: View {
     @ObservedObject private var player = MediaPlayer.shared
     @ObservedObject private var clock = MediaPlayer.shared.clock
     @EnvironmentObject var theme: ThemeSettings
     @Environment(\.dismiss) private var dismiss
-    @StateObject private var engine = VLCVideoEngine()
+    @StateObject private var engine = KSVideoEngine()
     @State private var rate: Float = 1
     @State private var loadedPath = ""
     @State private var showNext = false
@@ -1161,7 +1162,7 @@ struct VLCPlayerScreen: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            VLCVideoSurface(engine: engine)
+            KSVideoSurface(engine: engine)
                 .ignoresSafeArea()
 
             PlayerGestureLayer(position: engine.position,
@@ -1184,6 +1185,24 @@ struct VLCPlayerScreen: View {
                     .tint(.white)
             }
 
+            KSSubtitleOverlay(parts: engine.subtitleParts)
+                .ignoresSafeArea()
+
+            if let error = engine.errorText {
+                VStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 22, weight: .semibold))
+                    Text(error)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .foregroundStyle(.white)
+                .padding(16)
+                .background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .padding(.horizontal, 32)
+            }
+
             VStack {
                 topRow
                 Spacer()
@@ -1197,9 +1216,9 @@ struct VLCPlayerScreen: View {
                 dismiss()
                 return
             }
-            // Очередь перешла на музыку или нативное видео — экран VLC закрывается,
-            // иначе звук пошёл бы дважды (AVPlayer + VLC).
-            if !item.isForeignVideo && !player.isVLCVideo {
+            // Очередь перешла на музыку или нативное видео — экран KSPlayer закрывается,
+            // иначе звук пошёл бы дважды (AVPlayer + KSPlayer).
+            if !item.isForeignVideo && !player.isEmbeddedVideo {
                 engine.stop()
                 dismiss()
                 return
@@ -1242,7 +1261,7 @@ struct VLCPlayerScreen: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white)
                     .lineLimit(1)
-                Text("VLC · " + (player.current?.ext.uppercased() ?? ""))
+                Text("KS · " + (player.current?.ext.uppercased() ?? ""))
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.55))
             }
@@ -1251,6 +1270,19 @@ struct VLCPlayerScreen: View {
             .background(.black.opacity(0.45), in: Capsule())
 
             Spacer(minLength: 2)
+
+            Button {
+                Haptics.tap()
+                engine.togglePip()
+            } label: {
+                Image(systemName: engine.isPipActive ? "pip.exit" : "pip.enter")
+                    .font(.system(size: 12, weight: .bold))
+                    .frame(width: 32, height: 32)
+                    .foregroundStyle(.white)
+                    .background(.black.opacity(0.5), in: Circle())
+            }
+            .buttonStyle(.plain)
+            .disabled(!engine.canUsePiP)
 
             Button {
                 Haptics.tap()
