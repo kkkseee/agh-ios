@@ -75,14 +75,13 @@ struct PlayerGestureLayer: View {
                                 handleDoubleTap(value.location, in: geo.size)
                             }
                         )
-                        .simultaneousGesture(
-                            LongPressGesture(minimumDuration: 0.5)
-                                .onEnded { _ in
-                                    Haptics.select()
-                                    onHold(true)
-                                    flash("2× скорость")
-                                }
-                        )
+                        .onLongPressGesture(minimumDuration: 0.5, maximumDistance: 24) {
+                            Haptics.select()
+                            onHold(true)
+                            flash("2× скорость")
+                        } onPressingChanged: { pressing in
+                            if !pressing { onHold(false) }
+                        }
                 }
 
                 if let hud {

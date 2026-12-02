@@ -69,31 +69,31 @@ struct NDGenre: Identifiable, Hashable {
 
 // MARK: - Быстрый разбор JSON Subsonic
 
-private typealias J = [String: Any]
+typealias J = [String: Any]
 
-private func jSub(_ value: Any?) -> J? { value as? J }
-private func jList(_ value: Any?) -> [J] {
+func jSub(_ value: Any?) -> J? { value as? J }
+func jList(_ value: Any?) -> [J] {
     if let list = value as? [J] { return list }
     if let one = value as? J { return [one] }
     return []
 }
-private func jStr(_ dict: J?, _ key: String) -> String {
+func jStr(_ dict: J?, _ key: String) -> String {
     if let s = dict?[key] as? String { return s }
     if let n = dict?[key] as? NSNumber { return n.stringValue }
     return ""
 }
-private func jInt(_ dict: J?, _ key: String) -> Int {
+func jInt(_ dict: J?, _ key: String) -> Int {
     if let n = dict?[key] as? NSNumber { return n.intValue }
     if let s = dict?[key] as? String { return Int(s) ?? 0 }
     return 0
 }
-private func jBool(_ dict: J?, _ key: String) -> Bool {
+func jBool(_ dict: J?, _ key: String) -> Bool {
     if let b = dict?[key] as? Bool { return b }
     if let n = dict?[key] as? NSNumber { return n.boolValue }
     if let s = dict?[key] as? String { return s == "true" || s == "1" }
     return false
 }
-private func jDate(_ dict: J?, _ key: String) -> Date? {
+func jDate(_ dict: J?, _ key: String) -> Date? {
     guard let raw = dict?[key] as? String, !raw.isEmpty else { return nil }
     let formatter = ISO8601DateFormatter()
     formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]

@@ -1150,8 +1150,6 @@ struct VLCPlayerScreen: View {
     @State private var loadedPath = ""
     @State private var showNext = false
     @State private var locked = false
-    @State private var fillScreen = false
-    @State private var aspect: String? = nil
     @State private var subtitleDelay = 0
     @State private var audioDelay = 0
     @State private var holdRate: Float = 1
@@ -1266,7 +1264,6 @@ struct VLCPlayerScreen: View {
             }
             .buttonStyle(.plain)
 
-            pictureMenu
             tracksMenu
 
             Menu {
@@ -1290,53 +1287,6 @@ struct VLCPlayerScreen: View {
         }
         .padding(.horizontal, 12)
         .padding(.top, 6)
-    }
-
-    private var pictureMenu: some View {
-        Menu {
-            Button {
-                Haptics.tap()
-                fillScreen = false
-                engine.setFit(false)
-            } label: {
-                Label("Вписать целиком", systemImage: fillScreen ? "rectangle" : "checkmark")
-            }
-            Button {
-                Haptics.tap()
-                fillScreen = true
-                engine.setFit(true)
-            } label: {
-                Label("Заполнить экран", systemImage: fillScreen ? "checkmark" : "rectangle.fill")
-            }
-            Divider()
-            Button {
-                Haptics.tap()
-                aspect = nil
-                engine.setAspect(nil)
-            } label: {
-                Label("Как в файле", systemImage: aspect == nil ? "checkmark" : "aspectratio")
-            }
-            Button {
-                Haptics.tap()
-                aspect = "16:9"
-                engine.setAspect("16:9")
-            } label: {
-                Label("16:9", systemImage: aspect == "16:9" ? "checkmark" : "aspectratio")
-            }
-            Button {
-                Haptics.tap()
-                aspect = "4:3"
-                engine.setAspect("4:3")
-            } label: {
-                Label("4:3", systemImage: aspect == "4:3" ? "checkmark" : "aspectratio")
-            }
-        } label: {
-            Image(systemName: "rectangle.arrowtriangle.2.outward")
-                .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: 32, height: 30)
-                .background(.black.opacity(0.45), in: Capsule())
-        }
     }
 
     private var tracksMenu: some View {

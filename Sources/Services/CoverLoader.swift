@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import UIKit
 
 /// Обложки альбомов для списков: сжатые миниатюры в памяти (NSCache) и на диске.
@@ -34,12 +35,14 @@ final class CoverLoader {
         memory.object(forKey: key(url, side) as NSString)
     }
 
+
     /// Миниатюра обложки: память → диск → сеть. Всё тяжёлое — вне главного потока.
     func image(url: URL, side: Int) async -> UIImage? {
-        let cacheKey = key(url, side) as NSString
+        let rawKey = key(url, side)
+        let cacheKey = rawKey as NSString
         if let hit = memory.object(forKey: cacheKey) { return hit }
 
-        let diskURL = diskDirectory.appendingPathComponent(cacheKey).appendingPathExtension("img")
+        let diskURL = diskDirectory.appendingPathComponent(rawKey).appendingPathExtension("img")
         if let data = try? Data(contentsOf: diskURL), let image = UIImage(data: data) {
             memory.setObject(image, forKey: cacheKey)
             return image

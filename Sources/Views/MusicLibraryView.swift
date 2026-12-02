@@ -339,7 +339,7 @@ struct MusicLibraryView: View {
                     VStack(alignment: .leading, spacing: 5) {
                         CoverImage(url: nd.coverURL(id: album.coverArt, size: 300),
                                    side: 200, corner: 12, tint: accent)
-                            .aspectRatio(1, contentMode: .fit)
+                            .aspectRatio(1.0, contentMode: ContentMode.fit)
                         Text(album.name)
                             .font(.system(size: 12, weight: .semibold))
                             .lineLimit(1)
@@ -446,7 +446,7 @@ struct MusicLibraryView: View {
                         VStack(alignment: .leading, spacing: 5) {
                             CoverImage(url: nd.coverURL(id: album.coverArt, size: 300),
                                        side: 200, corner: 12, tint: accent)
-                                .aspectRatio(1, contentMode: .fit)
+                                .aspectRatio(1.0, contentMode: ContentMode.fit)
                             Text(album.name)
                                 .font(.system(size: 12, weight: .semibold))
                                 .lineLimit(1)
@@ -1055,26 +1055,7 @@ struct ArtistDetailView: View {
                         .foregroundStyle(.secondary)
                         .padding(.top, 40)
                 } else {
-                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
-                              spacing: 14) {
-                        ForEach(albums) { album in
-                            Button {
-                                Haptics.tap()
-                                openAlbum = album
-                            } label: {
-                                VStack(alignment: .leading, spacing: 5) {
-                                    CoverImage(url: nd.coverURL(id: album.coverArt, size: 300),
-                                               side: 200, corner: 12, tint: accent)
-                                        .aspectRatio(1, contentMode: .fit)
-                                    Text(album.name).font(.system(size: 12, weight: .semibold)).lineLimit(1)
-                                    Text(album.subtitle).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(16)
+                    albumGrid.padding(16)
                 }
             }
             .background(AuroraBackground(accent: accent).opacity(0.5))
@@ -1092,6 +1073,37 @@ struct ArtistDetailView: View {
             }
         }
         .miniPlayerInset()
+    }
+
+    private var albumGrid: some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
+                  spacing: 14) {
+            ForEach(albums) { album in
+                albumCell(album)
+            }
+        }
+    }
+
+    private func albumCell(_ album: NDAlbum) -> some View {
+        Button {
+            Haptics.tap()
+            openAlbum = album
+        } label: {
+            VStack(alignment: .leading, spacing: 5) {
+                CoverImage(url: nd.coverURL(id: album.coverArt, size: 300),
+                           side: 200, corner: 12, tint: accent)
+                    .aspectRatio(1.0, contentMode: ContentMode.fit)
+                Text(album.name)
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+                Text(album.subtitle)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 
