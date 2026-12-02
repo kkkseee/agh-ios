@@ -262,6 +262,47 @@ public extension VNCFramebuffer {
 	}
 #endif
 
+#if canImport(CoreGraphics)
+    /// Надёжный кадр рабочего стола для iOS.
+    ///
+    /// `cgImage` выше идёт через `IOSurface` + `CIContext.createCGImage(..., deferred: true)`,
+    /// и на iOS (в том числе в LiveContainer) такой `CGImage` выходит полностью чёрным
+    /// или прозрачным. Здесь пиксели BGRA копируются из поверхности в обычный `Data`,
+    /// и `CGImage` собирается напрямую из `CGDataProvider` — без Core Image и без IOSurface.
+    public func makeCGImage() -> CGImage? {
+        guard framebufferHasBeenUpdatedAtLeastOnce,
+              width > 0,
+              height > 0,
+              destinationProperties.bytesPerPixel == 4 else {
+            return nil
+        }
+
+        lockSurfaceReadOnly()
+        let data = Data(bytes: surfaceAddress, count: surfaceByteCount)
+        unlockSurfaceReadOnly()
+
+        guard data.count >= destinationProperties.bytesPerRow * height,
+              let provider = CGDataProvider(data: data as CFData) else {
+            return nil
+        }
+
+        let bitmapInfo = CGBitmapInfo(rawValue: CGBitmapInfo.byteOrder32Little.rawValue |
+                                             CGImageAlphaInfo.noneSkipFirst.rawValue)
+
+        return CGImage(width: width,
+                       height: height,
+                       bitsPerComponent: 8,
+                       bitsPerPixel: 32,
+                       bytesPerRow: destinationProperties.bytesPerRow,
+                       space: Self.rgbColorSpace,
+                       bitmapInfo: bitmapInfo,
+                       provider: provider,
+                       decode: nil,
+                       shouldInterpolate: false,
+                       intent: .defaultIntent)
+    }
+#endif
+
 #if os(macOS)
     /// An AppKit image representation of the framebuffer contents, for macOS.
     @objc

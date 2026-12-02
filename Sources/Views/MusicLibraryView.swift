@@ -75,6 +75,7 @@ struct MusicLibraryView: View {
 
     enum MusicTab: String, CaseIterable, Identifiable {
         case home = "Главная"
+        case tracks = "Треки"
         case artists = "Артисты"
         case albums = "Альбомы"
         case genres = "Жанры"
@@ -84,7 +85,36 @@ struct MusicLibraryView: View {
         var id: String { rawValue }
     }
 
+    /// Сортировка во вкладке «Треки».
+    enum TrackSort: String, CaseIterable, Identifiable {
+        case recent = "Добавлены недавно"
+        case title = "По названию (А–Я)"
+        case artist = "По артисту"
+        case duration = "По длительности"
+
+        var id: String { rawValue }
+
+        var short: String {
+            switch self {
+            case .recent: return "Недавние"
+            case .title: return "А–Я"
+            case .artist: return "Артист"
+            case .duration: return "Длительность"
+            }
+        }
+
+        var icon: String {
+            switch self {
+            case .recent: return "clock.arrow.circlepath"
+            case .title: return "textformat.abc"
+            case .artist: return "person.wave.2"
+            case .duration: return "timer"
+            }
+        }
+    }
+
     @AppStorage("music.tab") private var tabRaw: String = MusicTab.home.rawValue
+    @AppStorage("music.tracks.sort") private var trackSortRaw: String = TrackSort.recent.rawValue
     @State private var showConnect = false
     @State private var showStats = false
     @State private var query = ""
@@ -99,6 +129,7 @@ struct MusicLibraryView: View {
 
     private var accent: Color { theme.button ?? theme.accent ?? Color(red: 0.90, green: 0.30, blue: 0.45) }
     private var tab: MusicTab { MusicTab(rawValue: tabRaw) ?? .home }
+    private var trackSort: TrackSort { TrackSort(rawValue: trackSortRaw) ?? .recent }
 
     var body: some View {
         NavigationStack {
@@ -212,27 +243,34 @@ struct MusicLibraryView: View {
     // MARK: Вкладки
 
     private var tabRow: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 7) {
-                ForEach(MusicTab.allCases) { item in
-                    let active = (query.isEmpty ? tab : MusicTab.home) == item && (query.isEmpty || item == .home)
-                    Button {
-                        Haptics.tap()
-                        query = ""
-                        withAnimation(.easeInOut(duration: 0.18)) { tabRaw = item.rawValue }
-                    } label: {
-                        Text(item.rawValue)
-                            .font(.system(size: 12.5, weight: active ? .semibold : .regular))
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 7)
-                            .foregroundStyle(active ? accent : Color.primary.opacity(0.78))
-                            .glassPill(tint: accent, active: active)
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 7) {
+                    ForEach(MusicTab.allCases) { item in
+                        let active = (query.isEmpty ? tab : MusicTab.home) == item && (query.isEmpty || item == .home)
+                        Button {
+                            Haptics.tap()
+                            query = ""
+                            withAnimation(.easeInOut(duration: 0.18)) { tabRaw = item.rawValue }
+                        } label: {
+                            Text(item.rawValue)
+                                .font(.system(size: 12.5, weight: active ? .semibold : .regular))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .foregroundStyle(active ? accent : Color.primary.opacity(0.78))
+                                .glassPill(tint: accent, active: active)
+                        }
+                        .buttonStyle(.plain)
+                        .id(item)
                     }
-                    .buttonStyle(.plain)
                 }
+                .padding(.horizontal, 14)
+                .padding(.bottom, 8)
             }
-            .padding(.horizontal, 14)
-            .padding(.bottom, 8)
+            .onAppear { proxy.scrollTo(tab, anchor: .center) }
+            .onChange(of: tabRaw) { _, _ in
+                withAnimation(.easeInOut(duration: 0.22)) { proxy.scrollTo(tab, anchor: .center) }
+            }
         }
     }
 
@@ -243,6 +281,7 @@ struct MusicLibraryView: View {
         } else {
             switch tab {
             case .home: homeTab
+            case .tracks: tracksTab
             case .artists: artistsTab
             case .albums: albumsTab
             case .genres: genresTab
@@ -385,6 +424,167 @@ struct MusicLibraryView: View {
             .glassCard(corner: 16, padding: 0)
         }
         .buttonStyle(.plain)
+    }
+
+    // MARK: Треки
+
+    /// Все треки медиатеки, отсортированные выбранным способом.
+    private var sortedTracks: [NDSong] {
+        let songs = nd.allSongs
+        switch trackSort {
+        case .recent:
+            return songs.sorted {
+                let left = $0.created ?? .distantPast
+                let right = $1.created ?? .distantPast
+                if left == right { return $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+                return left > right
+            }
+        case .title:
+            return songs.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
+        case .artist:
+            return songs.sorted {
+                let left = $0.artist.isEmpty ? $0.album : $0.artist
+                let right = $1.artist.isEmpty ? $1.album : $1.artist
+                if left.localizedCaseInsensitiveCompare(right) == .orderedSame {
+                    return $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+                }
+                return left.localizedCaseInsensitiveCompare(right) == .orderedAscending
+            }
+        case .duration:
+            return songs.sorted { $0.duration > $1.duration }
+        }
+    }
+
+    private var tracksTotalDuration: String {
+        let total = nd.allSongs.reduce(0) { $0 + max(0, $1.duration) }
+        let hours = total / 3600
+        let minutes = (total % 3600) / 60
+        if hours > 0 { return "\(hours) ч \(minutes) мин" }
+        return "\(minutes) мин"
+    }
+
+    private var tracksTab: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 10) {
+                if let error = nd.lastError {
+                    banner(error)
+                }
+
+                tracksHeader
+
+                if nd.loadingTracks && nd.allSongs.isEmpty {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(nd.tracksProgress.isEmpty ? "Загружаю треки…" : nd.tracksProgress)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 10)
+                }
+
+                if !nd.allSongs.isEmpty {
+                    LazyVStack(spacing: 0) {
+                        ForEach(sortedTracks) { song in
+                            SongRow(song: song,
+                                    accent: accent,
+                                    highlight: player.current?.path == "nd:" + song.id) {
+                                play(sortedTracks, from: song)
+                            } onStar: {
+                                Task { await nd.setStar(songID: song.id, starred: !song.starred) }
+                            }
+                            Divider().opacity(0.22)
+                        }
+                    }
+                } else if !nd.loadingTracks {
+                    emptyHint("Треков нет", "Медиатека Navidrome пустая или ещё сканируется — потяни вниз, чтобы обновить.")
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.bottom, 28)
+        }
+        .refreshable { await nd.loadAllSongs(force: true) }
+        .task { await nd.loadAllSongs() }
+        .miniPlayerInset()
+    }
+
+    private var tracksHeader: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Text(nd.allSongs.isEmpty ? "— треков" : "\(nd.allSongs.count) треков")
+                    .font(.system(size: 12, weight: .semibold))
+                Text("·")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                Text(tracksTotalDuration)
+                    .font(.system(size: 11, design: .rounded))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                Menu {
+                    ForEach(TrackSort.allCases) { option in
+                        Button {
+                            Haptics.tap()
+                            trackSortRaw = option.rawValue
+                        } label: {
+                            Label(option.rawValue,
+                                  systemImage: trackSort == option ? "checkmark" : option.icon)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: trackSort.icon)
+                            .font(.system(size: 10, weight: .bold))
+                        Text(trackSort.short)
+                            .font(.system(size: 11, weight: .semibold))
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .bold))
+                    }
+                    .foregroundStyle(accent)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .glassPill(tint: accent, active: false)
+                }
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    Haptics.select()
+                    playAllTracks(shuffled: false)
+                } label: {
+                    Label("Воспроизвести все", systemImage: "play.fill")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                        .foregroundStyle(.white)
+                        .background(accent, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(nd.allSongs.isEmpty)
+
+                Button {
+                    Haptics.select()
+                    playAllTracks(shuffled: true)
+                } label: {
+                    Label("Перемешать все", systemImage: "shuffle")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .foregroundStyle(accent)
+                        .glassPill(tint: accent, active: false)
+                }
+                .buttonStyle(.plain)
+                .disabled(nd.allSongs.isEmpty)
+            }
+        }
+        .padding(.bottom, 2)
+    }
+
+    /// Запуск всей отсортированной ленты: в очередь идёт ровно тот порядок, что на экране.
+    private func playAllTracks(shuffled: Bool) {
+        var songs = sortedTracks
+        guard !songs.isEmpty else { return }
+        if shuffled { songs.shuffle() }
+        guard let first = songs.first else { return }
+        player.play(items: songs.map { $0.mediaItem }, startingAt: first.mediaItem)
     }
 
     // MARK: Артисты
