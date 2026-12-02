@@ -89,11 +89,17 @@ struct ContentView: View {
                 await client.refreshQueryLogOnly()
             case 2:
                 await tools.loadDevices()
+            case 3:
+                // «Управление»: динамических данных каждые 4 секунды нет.
+                // Обновление @Published filtering заставляло List перестраивать
+                // ячейки прямо во время прокрутки.
+                break
             default:
-                await client.refreshLive()
+                // «Обзор»: лёгкий статус и статистика без 500 строк журнала.
+                await client.refreshDashboardLive()
             }
             // тихая предзагрузка: к моменту перехода на «Устройства» список уже свежий
-            if client.selectedTab != 2,
+            if client.selectedTab == 0 || client.selectedTab == 1,
                Date().timeIntervalSince(tools.devicesLoadedAt) > 8 {
                 await tools.loadDevices()
             }
@@ -136,8 +142,11 @@ struct ContentView: View {
         .tint(theme.accent ?? sourceColor)
         .foregroundStyle(theme.text ?? Color.primary)
         // v3.3: мини-плеер живёт поверх всех вкладок — звук не прерывается.
+        // v3.3.3: на вкладках с системным TabView снизу добавляем 50 pt, чтобы
+        // плашка парила над кнопками «Обзор/Журнал/Устройства/Управление», а не
+        // перекрывала их. На «Роутере» TabView нет — отступ 4 pt.
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            MiniPlayerBar()
+            MiniPlayerBar(tabBarInset: source == .router ? 4 : 50)
                 .environmentObject(theme)
                 .animation(.easeInOut(duration: 0.2), value: MediaPlayer.shared.current?.path)
         }

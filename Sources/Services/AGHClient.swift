@@ -47,6 +47,8 @@ final class AGHClient: ObservableObject {
     /// Нужны для «Топ-5 устройств» и журнала, когда AdGuard Home знает только IP.
     @Published var routerDeviceNames: [String: String] = [:]
     private var lastTempPrune = Date.distantPast
+    /// Не чаще раза в 10 секунд пересчитываем статистику на «Обзоре».
+    private var lastDashboardStats = Date.distantPast
 
     private var glSid: String?
     private var standardCookie: String?
@@ -140,6 +142,31 @@ final class AGHClient: ObservableObject {
         }
         await refreshQueryLogOnly()
         await refreshOnlineDevices()
+        if Date().timeIntervalSince(lastTempPrune) > 30 {
+            lastTempPrune = Date()
+            await pruneTempRules()
+        }
+    }
+
+    /// Лёгкое обновление вкладки «Обзор»: статус, онлайн-устройства и (для периода
+    /// «За всё время») сводная статистика. 500 строк журнала не тянет — именно они
+    /// заставляли Dashboard и списки перестраиваться посреди прокрутки.
+    func refreshDashboardLive() async {
+        if let data = try? await request("/control/status"),
+           let decoded = try? JSONDecoder().decode(AGHStatus.self, from: data) {
+            self.status = decoded
+            syncPauseState()
+        }
+        await refreshOnlineDevices()
+        // Статистика за день считается из журнала (до 100 страниц) — в живом цикле
+        // её не трогаем, обновляем только общий счётчик /control/stats.
+        if statsPeriod == .allTime, Date().timeIntervalSince(lastDashboardStats) > 10 {
+            lastDashboardStats = Date()
+            if let data = try? await request("/control/stats"),
+               let decoded = try? JSONDecoder().decode(AGHStats.self, from: data) {
+                self.stats = decoded
+            }
+        }
         if Date().timeIntervalSince(lastTempPrune) > 30 {
             lastTempPrune = Date()
             await pruneTempRules()

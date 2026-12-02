@@ -140,29 +140,43 @@ struct SeekBar: View {
 
 // MARK: - Мини-плеер
 
+/// Тонкая полоска прогресса мини-плеера — ровно 2 px.
+/// У неё свой `@ObservedObject clock`, поэтому тик каждые 0.5 с перерисовывает
+/// только её, а не всю плашку с обложкой и кнопками.
+struct MiniProgressBar: View {
+    @ObservedObject var clock: PlaybackClock
+    var tint: Color
+
+    var body: some View {
+        GeometryReader { geo in
+            let fraction = clock.duration > 0
+                ? max(0, min(1, clock.position / clock.duration)) : 0
+            ZStack(alignment: .leading) {
+                Rectangle().fill(Color.primary.opacity(0.07))
+                Rectangle().fill(tint.opacity(0.9))
+                    .frame(width: geo.size.width * fraction)
+            }
+        }
+        .frame(height: 2)
+    }
+}
+
 /// Полоска под экраном: играет поверх всех вкладок и поверх списка файлов SSD.
 /// Прогресс берётся из отдельного `clock`, поэтому тик не перерисовывает списки.
 struct MiniPlayerBar: View {
     @ObservedObject private var player = MediaPlayer.shared
-    @ObservedObject private var clock = MediaPlayer.shared.clock
     @EnvironmentObject var theme: ThemeSettings
     @State private var showPlayer = false
+    /// Сколько отступить от низа экрана: 50 pt на вкладках с системным TabView,
+    /// 4 pt там, где TabView нет (вкладка «Роутер», файловый менеджер).
+    var tabBarInset: CGFloat = 4
 
     private var tint: Color { theme.button ?? theme.accent ?? Color(red: 0.20, green: 0.66, blue: 0.72) }
 
     var body: some View {
         if let item = player.current {
             VStack(spacing: 0) {
-                GeometryReader { geo in
-                    let fraction = clock.duration > 0
-                        ? max(0, min(1, clock.position / clock.duration)) : 0
-                    ZStack(alignment: .leading) {
-                        Rectangle().fill(Color.primary.opacity(0.07))
-                        Rectangle().fill(tint.opacity(0.9))
-                            .frame(width: geo.size.width * fraction)
-                    }
-                }
-                .frame(height: 2)
+                MiniProgressBar(clock: MediaPlayer.shared.clock, tint: tint)
 
                 HStack(spacing: 9) {
                     Button {
@@ -248,11 +262,17 @@ struct MiniPlayerBar: View {
                     .strokeBorder(tint.opacity(0.20), lineWidth: 0.8)
             )
             .padding(.horizontal, 10)
-            .padding(.bottom, 4)
+            .padding(.bottom, tabBarInset)
             .transition(.move(edge: .bottom).combined(with: .opacity))
-            .fullScreenCover(isPresented: $showPlayer) {
+            // v3.3.3: нативный sheet вместо fullScreenCover — смахивание вниз
+            // работает в любой точке экрана и с любой высоты прокрутки.
+            .sheet(isPresented: $showPlayer) {
                 NowPlayingView()
                     .environmentObject(theme)
+                    .presentationDetents([.large])
+                    .presentationDragIndicator(.visible)
+                    .presentationCornerRadius(28)
+                    .presentationBackground { Color.clear }
             }
         }
     }
@@ -339,8 +359,6 @@ struct NowPlayingView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var panel: PlayerPanel = .lyrics
     @State private var artColor: UIColor?
-    /// Сдвиг экрана вниз при смахивании — чтобы свернуть плеер одной рукой.
-    @State private var dragOffset: CGFloat = 0
 
     private var tint: Color { theme.button ?? theme.accent ?? Color(red: 0.20, green: 0.66, blue: 0.72) }
 
@@ -354,11 +372,9 @@ struct NowPlayingView: View {
                         titles
                     }
                     .contentShape(Rectangle())
-                    .gesture(collapseDrag)
+                    .simultaneousGesture(dismissDrag)
                     seek
                     controls
-                        .contentShape(Rectangle())
-                        .gesture(collapseDrag)
                     extras
                     panelPicker
                     panelBody
@@ -370,50 +386,28 @@ struct NowPlayingView: View {
             .scrollIndicators(.hidden)
 
             VStack(spacing: 0) {
-                grabber
                 topBar
                 Spacer()
             }
         }
-        .offset(y: max(0, dragOffset))
         .onAppear {
-            dragOffset = 0
             refreshPalette()
         }
         .onChange(of: player.current?.path) { _, _ in refreshPalette() }
         .onReceive(player.$artwork) { _ in refreshPalette() }
     }
 
-    /// Ручка сверху — видно, что экран тянется вниз, как в Apple Music.
-    private var grabber: some View {
-        Capsule()
-            .fill(.white.opacity(0.45))
-            .frame(width: 46, height: 5)
-            .frame(maxWidth: .infinity, minHeight: 16, alignment: .center)
-            .padding(.top, 6)
-            .contentShape(Rectangle())
-            .gesture(collapseDrag)
-    }
-
-    /// Смахнули вниз — свернули плеер. Работает в зоне ручки, обложки, названия
-    /// и управления: на текст песни и очередь жест не ставится, их листает ScrollView.
-    private var collapseDrag: some Gesture {
-        DragGesture(minimumDistance: 18, coordinateSpace: .local)
-            .onChanged { value in
-                let vertical = value.translation.height
-                guard vertical > 0, abs(vertical) > abs(value.translation.width) else { return }
-                dragOffset = vertical
-            }
+    /// Смахнули вниз по верхней зоне (обложка + название) — плеер сразу сворачивается.
+    /// Жест `simultaneous`, поэтому вертикальная прокрутка текста и очереди не ломается;
+    /// основное закрытие в нативном sheet делают индикатор и системный жест.
+    private var dismissDrag: some Gesture {
+        DragGesture(minimumDistance: 12, coordinateSpace: .local)
             .onEnded { value in
                 let vertical = value.translation.height
-                let verticalDrag = vertical > 0 && abs(vertical) > abs(value.translation.width)
-                if verticalDrag && (vertical > 110 || value.predictedEndTranslation.height > 180) {
+                guard vertical > 0, abs(vertical) > abs(value.translation.width) else { return }
+                if vertical > 70 || value.predictedEndTranslation.height > 140 {
                     Haptics.tap()
                     dismiss()
-                } else {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
-                        dragOffset = 0
-                    }
                 }
             }
     }

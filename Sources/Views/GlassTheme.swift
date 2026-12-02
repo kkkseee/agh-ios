@@ -36,35 +36,37 @@ struct AuroraBackground: View {
     @Environment(\.colorScheme) private var scheme
 
     var body: some View {
-        GeometryReader { geo in
-            ZStack {
-                LinearGradient(
-                    colors: scheme == .dark
-                        ? [Color(red: 0.05, green: 0.06, blue: 0.09),
-                           Color(red: 0.09, green: 0.10, blue: 0.14),
-                           Color(red: 0.04, green: 0.05, blue: 0.07)]
-                        : [Color(red: 0.96, green: 0.97, blue: 0.99),
-                           Color(red: 0.92, green: 0.95, blue: 0.98),
-                           Color(red: 0.97, green: 0.96, blue: 0.99)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
+        // v3.3.3: без GeometryReader. Фоновый градиент не должен зависеть от
+        // размера контейнера — иначе он пересчитывает блики на каждом изменении
+        // размера списка и экран дёргается при прокрутке.
+        ZStack {
+            LinearGradient(
+                colors: scheme == .dark
+                    ? [Color(red: 0.05, green: 0.06, blue: 0.09),
+                       Color(red: 0.09, green: 0.10, blue: 0.14),
+                       Color(red: 0.04, green: 0.05, blue: 0.07)]
+                    : [Color(red: 0.96, green: 0.97, blue: 0.99),
+                       Color(red: 0.92, green: 0.95, blue: 0.98),
+                       Color(red: 0.97, green: 0.96, blue: 0.99)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
 
-                Circle()
-                    .fill(accent.opacity(scheme == .dark ? 0.30 : 0.20))
-                    .frame(width: geo.size.width * 0.95)
-                    .blur(radius: 90)
-                    .offset(x: -geo.size.width * 0.22, y: -geo.size.height * 0.28)
+            Circle()
+                .fill(accent.opacity(scheme == .dark ? 0.30 : 0.20))
+                .frame(width: 420, height: 420)
+                .blur(radius: 90)
+                .offset(x: -110, y: -240)
 
-                Circle()
-                    .fill(Color(red: 0.36, green: 0.55, blue: 0.98)
-                        .opacity(scheme == .dark ? 0.22 : 0.16))
-                    .frame(width: geo.size.width * 0.85)
-                    .blur(radius: 100)
-                    .offset(x: geo.size.width * 0.28, y: geo.size.height * 0.30)
-            }
-            .ignoresSafeArea()
+            Circle()
+                .fill(Color(red: 0.36, green: 0.55, blue: 0.98)
+                    .opacity(scheme == .dark ? 0.22 : 0.16))
+                .frame(width: 380, height: 380)
+                .blur(radius: 100)
+                .offset(x: 130, y: 250)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .ignoresSafeArea()
         // Один раз растрируем свечение на GPU: блюры больше не пересчитываются каждый кадр.
         .drawingGroup()
         .allowsHitTesting(false)
