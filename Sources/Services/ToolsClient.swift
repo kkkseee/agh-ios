@@ -89,6 +89,9 @@ final class ToolsClient: ObservableObject {
     @Published var isLoadingRules = false
     @Published var tailscale: TailscaleInfo?
     @Published var isLoadingTailscale = false
+    /// v4.1.7: устройство, с которым сейчас идёт действие (одобрить / удалить)
+    @Published var tailscaleWorking: String?
+    @Published var isCreatingTailscaleKey = false
     @Published var sysInfo: SysInfo?
     @Published var cables: [CablePort] = []
     @Published var mac: WanMacInfo?

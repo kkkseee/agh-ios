@@ -225,6 +225,95 @@ struct TailscaleInfo: Decodable {
     var total: Int?
     var adminUrl: String?
     var error: String?
+    // v4.1.7: узлы из Tailscale Cloud API (включая ожидающих одобрения)
+    var devices: [TailscaleDevice]?
+    var pending: Int?
+    var apiOk: Bool?
+    var apiError: String?
+    var localOk: Bool?
+    var localError: String?
+    var tag: String?
+}
+
+/// Узел тайлнета из `GET /tailnet/-/devices` (CGI `/cgi-bin/tailscale`).
+struct TailscaleDevice: Decodable, Identifiable, Hashable {
+    var id: String = ""
+    var nodeId: String = ""
+    var name: String = ""
+    var hostname: String = ""
+    var dns: String = ""
+    var ip: String = ""
+    var ips: [String] = []
+    var os: String = ""
+    var authorized: Bool = true
+    var online: Bool = false
+    var connected: Bool = false
+    var lastSeen: String = ""
+    var created: String = ""
+    var expires: String = ""
+    var tags: [String] = []
+    var clientVersion: String = ""
+    var updateAvailable: Bool = false
+    var isSelf: Bool = false
+    var user: String = ""
+
+    var osIcon: String {
+        switch os.lowercased() {
+        case "ios": return "iphone"
+        case "macos": return "macbook"
+        case "windows": return "desktopcomputer"
+        case "linux": return "terminal"
+        case "android": return "candybarphone"
+        case "androidtv": return "appletv"
+        case "tvos": return "appletv"
+        default: return "network"
+        }
+    }
+
+    /// «2 дня назад» / «вчера в 21:40» — для офлайн-узлов.
+    var lastSeenText: String {
+        guard !lastSeen.isEmpty else { return online ? "в сети" : "неизвестно" }
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        let fractional = ISO8601DateFormatter()
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        guard let date = fractional.date(from: lastSeen) ?? plain.date(from: lastSeen) else {
+            return lastSeen
+        }
+        let relative = RelativeDateTimeFormatter()
+        relative.locale = Locale(identifier: "ru_RU")
+        relative.unitsStyle = .short
+        return relative.localizedString(for: date, relativeTo: Date())
+    }
+}
+
+/// Ответ на действия с Tailscale (`authorize`, `delete`, `create_key`).
+struct TailscaleAction: Decodable {
+    var ok: Bool?
+    var error: String?
+    var message: String?
+    var deviceId: String?
+    var key: String?
+    var id: String?
+    var expires: String?
+    var expirySeconds: Int?
+    var tags: [String]?
+    var command: String?
+}
+
+/// Одноразовый Auth Key, показанный пользователю.
+struct TailscaleAuthKey: Identifiable, Hashable {
+    let id: String
+    let key: String
+    let expires: String
+    let seconds: Int
+
+    var expiresText: String {
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        guard let date = plain.date(from: expires) else { return "\(seconds / 60) мин" }
+        return ToolFormat.dayTime(date)
+    }
 }
 
 // MARK: - Кабели, MAC, диск, пинг

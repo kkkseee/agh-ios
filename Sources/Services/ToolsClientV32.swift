@@ -191,19 +191,96 @@ extension ToolsClient {
         isLoadingTailscale = true
         defer { isLoadingTailscale = false }
         do {
-            let res = try await get(TailscaleInfo.self, "/cgi-bin/sysinfo?action=tailscale",
-                                    timeout: 25)
+            let res = try await get(TailscaleInfo.self, "/cgi-bin/tailscale?action=devices",
+                                    timeout: 30)
             if res.ok == false {
                 lastError = res.error ?? "Tailscale не ответил"
                 tailscale = res
                 return
             }
             tailscale = res
-        } catch { fail("tailscale", error) }
+            lastError = nil
+        } catch {
+            // Старый CGI без Cloud API — показываем хотя бы локальный статус
+            do {
+                let res = try await get(TailscaleInfo.self, "/cgi-bin/sysinfo?action=tailscale",
+                                        timeout: 25)
+                tailscale = res
+                if res.ok == false { lastError = res.error ?? "Tailscale не ответил" }
+            } catch { fail("tailscale", error) }
+        }
+    }
+
+    /// Одобрить устройство из списка ожидающих (`authorized == false`).
+    @discardableResult
+    func authorizeTailscaleDevice(_ device: TailscaleDevice) async -> Bool {
+        tailscaleWorking = device.id
+        defer { tailscaleWorking = nil }
+        do {
+            let res = try await post(TailscaleAction.self, "/cgi-bin/tailscale",
+                                     ["action": "authorize", "device_id": device.id],
+                                     timeout: 30)
+            guard res.ok != false else {
+                lastError = res.error ?? "Не удалось одобрить"
+                Haptics.error()
+                return false
+            }
+            message = "Устройство «\(device.name)» одобрено"
+            Haptics.success()
+            await loadTailscale()
+            return true
+        } catch {
+            fail("tailscale-authorize", error); Haptics.error(); return false
+        }
+    }
+
+    /// Удалить узел из тайлнета (тот же шаг, что и в админке Tailscale).
+    @discardableResult
+    func deleteTailscaleDevice(_ device: TailscaleDevice) async -> Bool {
+        tailscaleWorking = device.id
+        defer { tailscaleWorking = nil }
+        do {
+            let res = try await post(TailscaleAction.self, "/cgi-bin/tailscale",
+                                     ["action": "delete", "device_id": device.id],
+                                     timeout: 30)
+            guard res.ok != false else {
+                lastError = res.error ?? "Не удалось удалить устройство"
+                Haptics.error()
+                return false
+            }
+            message = "Устройство «\(device.name)» удалено из сети"
+            Haptics.success()
+            await loadTailscale()
+            return true
+        } catch {
+            fail("tailscale-delete", error); Haptics.error(); return false
+        }
+    }
+
+    /// Сгенерировать одноразовый Auth Key на роутере (ключ живёт только на нём).
+    func createTailscaleKey(seconds: Int) async -> TailscaleAuthKey? {
+        isCreatingTailscaleKey = true
+        defer { isCreatingTailscaleKey = false }
+        do {
+            let res = try await post(TailscaleAction.self, "/cgi-bin/tailscale",
+                                     ["action": "create_key", "expiry_seconds": seconds],
+                                     timeout: 30)
+            guard res.ok != false, let key = res.key, !key.isEmpty else {
+                lastError = res.error ?? "Не удалось создать ключ"
+                Haptics.error()
+                return nil
+            }
+            Haptics.success()
+            return TailscaleAuthKey(id: res.id ?? key, key: key,
+                                    expires: res.expires ?? "",
+                                    seconds: res.expirySeconds ?? seconds)
+        } catch {
+            fail("tailscale-key", error); Haptics.error(); return nil
+        }
     }
 
     var tailscaleAdminURL: URL? {
-        URL(string: "https://login.tailscale.com/admin/machines")
+        URL(string: tailscale?.adminUrl ?? "https://login.tailscale.com/admin/machines")
     }
 
     // MARK: Порты, MAC, диск, пинг
