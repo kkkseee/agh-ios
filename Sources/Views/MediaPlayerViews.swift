@@ -275,6 +275,13 @@ struct MiniPlayerBar: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
             }
+            // v4.1.4: тап по ЛЮБОЙ области плашки (обложка, название, пустое место
+            // справа) раскрывает полный плеер; кнопки ловят только свой тап.
+            .contentShape(Rectangle())
+            .onTapGesture {
+                Haptics.tap()
+                showPlayer = true
+            }
             .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -301,70 +308,192 @@ struct MiniPlayerBar: View {
 
 // MARK: - Палитра обложки (живой фон плеера)
 
+/// Три цвета текущей обложки: основа и акценты живого фона.
 enum ArtworkPalette {
-    /// Средний цвет обложки: из него собирается «дорогой» градиент фона.
-    static func average(_ image: UIImage?) -> UIColor? {
+    struct Palette: Equatable {
+        var primary: UIColor
+        var secondary: UIColor
+        var tertiary: UIColor
+    }
+
+    private static let lock = NSLock()
+    private static var cache: [String: Palette] = [:]
+    private static var order: [String] = []
+
+    /// Палитра обложки с кэшем по треку: разбор идёт один раз на трек,
+    /// повторное открытие плеера ничего не пересчитывает и не грузит 120 Гц.
+    static func palette(for image: UIImage?, key: String) -> Palette? {
         guard let image else { return nil }
-        let side: CGFloat = 8
-        let renderer = UIGraphicsImageRenderer(size: CGSize(width: side, height: side))
-        let small = renderer.image { _ in
-            image.draw(in: CGRect(x: 0, y: 0, width: side, height: side))
+        lock.lock()
+        let hit = cache[key]
+        lock.unlock()
+        if let hit { return hit }
+        guard let palette = extract(from: image) else { return nil }
+        lock.lock()
+        if cache.count > 160, let first = order.first {
+            cache.removeValue(forKey: first)
+            order.removeFirst()
         }
-        guard let cg = small.cgImage,
-              let data = cg.dataProvider?.data,
-              let bytes = CFDataGetBytePtr(data) else { return nil }
-        let length = CFDataGetLength(data)
-        let bpp = max(1, cg.bitsPerPixel / 8)
-        var r = 0.0, g = 0.0, b = 0.0, n = 0.0
-        var index = 0
-        while index + bpp <= length {
-            r += Double(bytes[index])
-            if bpp > 2 {
-                g += Double(bytes[index + 1])
-                b += Double(bytes[index + 2])
+        if cache[key] == nil { order.append(key) }
+        cache[key] = palette
+        lock.unlock()
+        return palette
+    }
+
+    /// Доминирующие цвета обложки: 24×24 пикселя, 12 секторов оттенка.
+    static func extract(from image: UIImage) -> Palette? {
+        guard let cg = image.cgImage else { return nil }
+        let side = 24
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: side, height: side,
+                                      bitsPerComponent: 8, bytesPerRow: side * 4, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let data = context.data else { return nil }
+        context.interpolationQuality = .low
+        context.draw(cg, in: CGRect(x: 0, y: 0, width: side, height: side))
+        let pixels = data.bindMemory(to: UInt8.self, capacity: side * side * 4)
+
+        var buckets = [(r: Double, g: Double, b: Double, weight: Double, hue: Double)?](
+            repeating: nil, count: 12
+        )
+        for index in stride(from: 0, to: side * side * 4, by: 4) {
+            let r = Double(pixels[index]) / 255
+            let g = Double(pixels[index + 1]) / 255
+            let b = Double(pixels[index + 2]) / 255
+            var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
+            UIColor(red: r, green: g, blue: b, alpha: 1)
+                .getHue(&hue, saturation: &saturation, brightness: &brightness, alpha: &alpha)
+            guard brightness > 0.08 else { continue }
+            let weight = Double(saturation) * Double(brightness) + 0.06
+            let slot = min(11, max(0, Int(Double(hue) * 12)))
+            if let old = buckets[slot] {
+                buckets[slot] = (old.r + r, old.g + g, old.b + b, old.weight + weight, old.hue)
+            } else {
+                buckets[slot] = (r, g, b, weight, Double(hue))
             }
-            n += 1
-            index += bpp
         }
-        guard n > 0 else { return nil }
-        return UIColor(red: r / n / 255, green: g / n / 255, blue: b / n / 255, alpha: 1)
+
+        var scored: [(color: UIColor, hue: Double, score: Double)] = []
+        for bucket in buckets {
+            guard let bucket, bucket.weight > 0.01 else { continue }
+            let color = UIColor(red: bucket.r / bucket.weight,
+                                green: bucket.g / bucket.weight,
+                                blue: bucket.b / bucket.weight,
+                                alpha: 1)
+            scored.append((color, bucket.hue, bucket.weight))
+        }
+        scored.sort { $0.score > $1.score }
+        guard let first = scored.first else { return nil }
+
+        // Второй и третий — другие оттенки (не ближе 18°), иначе поворот по кругу.
+        var picked: [Double] = [first.hue]
+        for candidate in scored.dropFirst() where picked.count < 3 {
+            if picked.allSatisfy({ hueDistance($0, candidate.hue) > 0.05 }) {
+                picked.append(candidate.hue)
+            }
+        }
+        let colors: [UIColor] = scored.prefix(3).map { $0.color }
+        while picked.count < 3 {
+            picked.append((picked.last ?? first.hue) + 0.11)
+        }
+        let base = colors.isEmpty ? [first.color] : colors
+        return Palette(primary: glow(base[0], brightness: 0.72),
+                       secondary: glow(base.count > 1 ? base[1] : base[0], brightness: 0.62, shift: picked[1]),
+                       tertiary: glow(base.count > 2 ? base[2] : base[0], brightness: 0.56, shift: picked[2]))
+    }
+
+    private static func hueDistance(_ a: Double, _ b: Double) -> Double {
+        let raw = abs(a - b).truncatingRemainder(dividingBy: 1)
+        return min(raw, 1 - raw)
+    }
+
+    /// Цвет для свечения: не чёрный и не серый, слегка приподнятая яркость.
+    private static func glow(_ color: UIColor, brightness: CGFloat, shift: Double? = nil) -> UIColor {
+        var hue: CGFloat = 0, saturation: CGFloat = 0, value: CGFloat = 0, alpha: CGFloat = 0
+        color.getHue(&hue, saturation: &saturation, brightness: &value, alpha: &alpha)
+        let finalHue = shift.map { CGFloat($0.truncatingRemainder(dividingBy: 1)) } ?? hue
+        return UIColor(hue: finalHue,
+                       saturation: min(0.92, max(0.42, saturation)),
+                       brightness: brightness,
+                       alpha: 1)
     }
 }
 
-/// Фон полноэкранного плеера: тёмная база и два мягких пятна цвета обложки.
+/// Живой переливающийся фон: тёмная база, MeshGradient из цветов обложки (iOS 18)
+/// и три медленно плывущих пятна. Меняется вместе с треком.
 struct PlayerBackdrop: View {
-    let artColor: UIColor?
+    let palette: ArtworkPalette.Palette?
     let tint: Color
+    @State private var drift = false
+    @State private var breathe = false
 
-    private var base: Color { Color(red: 0.05, green: 0.05, blue: 0.07) }
-    private var glow: Color { artColor.map { Color($0) } ?? tint }
+    private var base: Color { Color(red: 0.04, green: 0.045, blue: 0.06) }
+    private var primary: Color { palette.map { Color($0.primary) } ?? tint }
+    private var secondary: Color { palette.map { Color($0.secondary) } ?? tint.opacity(0.85) }
+    private var tertiary: Color {
+        palette.map { Color($0.tertiary) } ?? Color(red: 0.28, green: 0.20, blue: 0.52)
+    }
 
     var body: some View {
-        // Сплошная непрозрачная основа — самый нижний слой, на всю площадь
-        // с safe area: ни один пиксель экрана под плеером не просвечивает.
-        base
-            .ignoresSafeArea()
-            .overlay {
-                GeometryReader { geo in
-                    ZStack {
-                        Circle()
-                            .fill(glow.opacity(0.55))
-                            .frame(width: geo.size.width * 1.1)
-                            .blur(radius: 120)
-                            .offset(x: -geo.size.width * 0.25, y: -geo.size.height * 0.22)
-                        Circle()
-                            .fill((artColor.map { Color($0) } ?? tint).opacity(0.30))
-                            .frame(width: geo.size.width * 0.9)
-                            .blur(radius: 140)
-                            .offset(x: geo.size.width * 0.32, y: geo.size.height * 0.30)
-                        LinearGradient(colors: [.clear, .black.opacity(0.55)],
-                                       startPoint: .center, endPoint: .bottom)
+        ZStack {
+            // Сплошная непрозрачная основа: экран под плеером не просвечивает.
+            base
+            if #available(iOS 18.0, *) {
+                mesh
+            }
+            GeometryReader { geo in
+                ZStack {
+                    Circle()
+                        .fill(primary.opacity(0.52))
+                        .frame(width: geo.size.width * 1.15)
+                        .blur(radius: 105)
+                        .offset(x: geo.size.width * (drift ? -0.34 : -0.10),
+                                y: geo.size.height * (drift ? -0.26 : -0.04))
+                    Circle()
+                        .fill(secondary.opacity(0.40))
+                        .frame(width: geo.size.width * 0.95)
+                        .blur(radius: 115)
+                        .offset(x: geo.size.width * (drift ? 0.34 : 0.14),
+                                y: geo.size.height * (drift ? 0.22 : 0.40))
+                    Circle()
+                        .fill(tertiary.opacity(0.34))
+                        .frame(width: geo.size.width * 0.8)
+                        .blur(radius: 125)
+                        .offset(x: geo.size.width * (drift ? -0.18 : 0.28),
+                                y: geo.size.height * (drift ? 0.44 : 0.08))
+                    LinearGradient(colors: [.black.opacity(0.10), .black.opacity(0.55)],
+                                   startPoint: .top, endPoint: .bottom)
+                }
+                .opacity(breathe ? 1 : 0.78)
+                .animation(.easeInOut(duration: 7.5).repeatForever(autoreverses: true), value: breathe)
+                .onAppear {
+                    withAnimation(.easeInOut(duration: 16).repeatForever(autoreverses: true)) {
+                        drift = true
                     }
+                    breathe = true
                 }
             }
             .ignoresSafeArea()
-            .drawingGroup()
-            .allowsHitTesting(false)
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+    }
+
+    /// Многоцветная сетка из цветов обложки — половина «переливания». iOS 18+.
+    @available(iOS 18.0, *)
+    private var mesh: some View {
+        MeshGradient(width: 3, height: 3,
+                     points: [[0, 0], [0.5, 0], [1, 0],
+                              [0, 0.55], [0.5, 0.45], [1, 0.5],
+                              [0, 1], [0.5, 1], [1, 1]],
+                     colors: [primary, secondary, primary,
+                              tertiary, primary, secondary,
+                              tertiary, primary, secondary])
+            .opacity(breathe ? 0.42 : 0.28)
+            .blur(radius: 55)
+            .blendMode(.plusLighter)
+            .animation(.easeInOut(duration: 9).repeatForever(autoreverses: true), value: breathe)
+            .ignoresSafeArea()
     }
 }
 
@@ -384,7 +513,7 @@ struct NowPlayingView: View {
     @EnvironmentObject var theme: ThemeSettings
     @Environment(\.dismiss) private var dismiss
     @State private var panel: PlayerPanel = .lyrics
-    @State private var artColor: UIColor?
+    @State private var palette: ArtworkPalette.Palette?
     @State private var showSettings = false
     @State private var showEqualizer = false
     @State private var radioNote: String?
@@ -396,7 +525,7 @@ struct NowPlayingView: View {
             // Сплошная подложка на всю площадь: ни одна кнопка нижнего экрана
             // не просвечивает через плеер, включая нижнюю safe area.
             Color.black.ignoresSafeArea()
-            PlayerBackdrop(artColor: artColor, tint: tint)
+            PlayerBackdrop(palette: palette, tint: tint)
             ScrollView {
                 VStack(spacing: 16) {
                     VStack(spacing: 16) {
@@ -412,14 +541,14 @@ struct NowPlayingView: View {
                     panelBody
                 }
                 .padding(.horizontal, 22)
-                .padding(.top, 6)
-                .padding(.bottom, 30)
+                .padding(.top, 10)
+                .padding(.bottom, 34)
             }
             .scrollIndicators(.hidden)
-
-            VStack(spacing: 0) {
+            // v4.1.4: панель врезана в safe area сверху, а не висит поверх содержимого —
+            // обложка больше не уезжает под кнопки и статус-бар.
+            .safeAreaInset(edge: .top, spacing: 0) {
                 topBar
-                Spacer()
             }
         }
         .onAppear {
@@ -454,12 +583,16 @@ struct NowPlayingView: View {
     }
 
     private func refreshPalette() {
-        let color = ArtworkPalette.average(player.artwork)
-        withAnimation(.easeInOut(duration: 0.6)) { artColor = color }
+        guard let item = player.current else {
+            palette = nil
+            return
+        }
+        let next = ArtworkPalette.palette(for: player.artwork, key: MediaPlayer.artKey(item))
+        withAnimation(.easeInOut(duration: 0.7)) { palette = next }
     }
 
     private var topBar: some View {
-        HStack {
+        HStack(spacing: 10) {
             Button {
                 Haptics.tap()
                 dismiss()
@@ -472,13 +605,7 @@ struct NowPlayingView: View {
             }
             .buttonStyle(.plain)
 
-            Spacer()
-
-            Text(player.current?.isVideo == true ? "Видео" : "Музыка")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.6))
-
-            Spacer()
+            Spacer(minLength: 0)
 
             Button {
                 Haptics.select()
@@ -519,7 +646,15 @@ struct NowPlayingView: View {
             .buttonStyle(.plain)
         }
         .padding(.horizontal, 18)
-        .padding(.top, 8)
+        .padding(.top, 6)
+        .padding(.bottom, 6)
+        // v4.1.4: лишняя надпись «Музыка»/«Видео» убрана — в шапке только кнопки.
+        .background(
+            LinearGradient(colors: [.black.opacity(0.45), .black.opacity(0.0)],
+                           startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea(edges: .top)
+                .allowsHitTesting(false)
+        )
     }
 
     private var isFavorite: Bool {
@@ -529,14 +664,13 @@ struct NowPlayingView: View {
 
     /// Большая квадратная обложка 1:1 — как в Apple Music.
     private var artwork: some View {
-        ArtworkView(image: player.artwork, tint: tint, corner: 22,
+        ArtworkView(image: player.artwork, tint: palette.map { Color($0.primary) } ?? tint, corner: 22,
                     isVideo: player.current?.isVideo ?? false, playing: player.isPlaying)
             .aspectRatio(1, contentMode: .fit)
             .frame(maxWidth: .infinity)
-            .shadow(color: (artColor.map { Color($0) } ?? tint).opacity(0.55), radius: 30, y: 14)
+            .shadow(color: (palette.map { Color($0.primary) } ?? tint).opacity(0.55), radius: 30, y: 14)
             .scaleEffect(player.isPlaying ? 1 : 0.94)
             .animation(.spring(response: 0.45, dampingFraction: 0.8), value: player.isPlaying)
-            .padding(.top, 64)
     }
 
     private var titles: some View {
@@ -669,22 +803,27 @@ struct NowPlayingView: View {
     }
 
     private var extras: some View {
-        // v4.1.3: горизонтальная прокрутка вместо сжатия — пилюли никогда
-        // не переносятся на вторую строку («Эквалайзе/р» больше не бывает).
+        // v4.1.4: нижний ряд — стеклянные капсулы с иконкой, свечением активного
+        // состояния, группировкой и тактильным откликом. Прокручивается по горизонтали.
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                HStack(spacing: 4) {
+                HStack(spacing: 6) {
                     AirPlayButton(tint: .white, activeTint: .white)
                         .frame(width: 22, height: 22)
+                        .background(Color.white.opacity(0.10), in: Circle())
                     Text("AirPlay")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.75))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.82))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(.white.opacity(0.12), in: Capsule())
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(Color.white.opacity(0.08)))
+                .overlay(Capsule().strokeBorder(
+                    LinearGradient(colors: [.white.opacity(0.24), .white.opacity(0.05)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing),
+                    lineWidth: 0.8))
 
                 Menu {
                     Button("Выключить") { player.setSleep(nil) }
@@ -696,14 +835,9 @@ struct NowPlayingView: View {
                     Divider()
                     Button("До конца трека") { player.setSleep(.endOfTrack) }
                 } label: {
-                    Label(player.sleepText ?? "Сон", systemImage: "moon.zzz.fill")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(player.sleepActive ? .white : .white.opacity(0.75))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(.white.opacity(player.sleepActive ? 0.22 : 0.12), in: Capsule())
+                    PlayerPillLabel(icon: "moon.zzz.fill",
+                                    title: player.sleepText ?? "Сон",
+                                    active: player.sleepActive, tint: tint, showsChevron: true)
                 }
 
                 if let item = player.current {
@@ -726,43 +860,30 @@ struct NowPlayingView: View {
                             dismiss()
                         } label: { Label("Остановить", systemImage: "stop.fill") }
                     } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.white.opacity(0.8))
-                            .frame(width: 34, height: 30)
-                            .background(.white.opacity(0.12), in: Capsule())
+                        PlayerPillLabel(icon: "ellipsis", title: "Ещё", tint: tint, showsChevron: true)
                     }
                 }
 
-                Button {
-                    Haptics.select()
+                PlayerPill(icon: "slider.vertical.3", title: "Эквалайзер",
+                           active: AudioEqualizer.shared.enabled, tint: tint) {
                     showEqualizer = true
-                } label: {
-                    Label("Эквалайзер", systemImage: "slider.vertical.3")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(AudioEqualizer.shared.enabled ? .white : .white.opacity(0.75))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(.white.opacity(AudioEqualizer.shared.enabled ? 0.22 : 0.12), in: Capsule())
                 }
 
-                Button {
-                    Haptics.select()
+                PlayerPill(icon: "dot.radiowaves.left.and.right", title: "Радио", tint: tint) {
                     Task { await player.playRadio() }
-                } label: {
-                    Label("Радио", systemImage: "dot.radiowaves.left.and.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.8))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(.white.opacity(0.12), in: Capsule())
+                }
+
+                PlayerPill(icon: "text.alignleft", title: "Текст",
+                           active: panel == .lyrics, tint: tint) {
+                    panel = .lyrics
+                }
+
+                PlayerPill(icon: "list.bullet", title: "Очередь",
+                           active: panel == .queue, tint: tint) {
+                    panel = .queue
                 }
             }
-            .padding(.vertical, 1)
+            .padding(.vertical, 2)
         }
         .scrollClipDisabled()
     }
@@ -827,25 +948,39 @@ struct NowPlayingView: View {
         .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
-    /// Крупный читаемый текст: текущая строка подсвечена и сама едет в центр.
+    /// Крупный читаемый текст: активная строка заливается по словам, как в Apple Music.
+    /// Enhanced LRC (<mm:ss.xx>) даёт точное время каждого слова, обычный LRC —
+    /// равномерную заливку по буквам между текущим и следующим таймкодом.
     private var karaoke: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: 14) {
+                LazyVStack(spacing: 16) {
                     ForEach(Array(player.lyrics.enumerated()), id: \.element.id) { pair in
-                        let current = pair.offset == player.lyricIndex
-                        Text(pair.element.text.isEmpty ? "· · ·" : pair.element.text)
-                            .font(.system(size: current ? 20 : 15,
-                                          weight: current ? .bold : .medium))
-                            .foregroundStyle(current ? .white : .white.opacity(0.45))
-                            .multilineTextAlignment(.center)
-                            .frame(maxWidth: .infinity)
-                            .id(pair.offset)
-                            .contentShape(Rectangle())
-                            .onTapGesture {
-                                Haptics.select()
-                                player.seek(to: max(0, pair.element.time))
+                        let index = pair.offset
+                        let line = pair.element
+                        let nextTime = index + 1 < player.lyrics.count ? player.lyrics[index + 1].time : nil
+                        Group {
+                            if index == player.lyricIndex {
+                                TimelineView(.animation(minimumInterval: 1.0 / 60.0,
+                                                        paused: !player.isPlaying)) { context in
+                                    KaraokeLineView(line: line, nextTime: nextTime,
+                                                    position: player.smoothPosition(at: context.date),
+                                                    phase: .active, tint: tint)
+                                }
+                            } else {
+                                KaraokeLineView(line: line, nextTime: nextTime,
+                                                position: player.position,
+                                                phase: index < player.lyricIndex ? .past : .upcoming,
+                                                tint: tint)
                             }
+                        }
+                        .frame(maxWidth: .infinity)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            Haptics.select()
+                            player.seek(to: max(0, line.time))
+                        }
+                        .id(index)
                     }
                 }
                 .padding(.vertical, 110)
@@ -865,76 +1000,44 @@ struct NowPlayingView: View {
         }
     }
 
+    /// Очередь — ровно то, что реально заиграет дальше: строка 1 = следующий трек.
     private var queueCard: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack {
+            HStack(spacing: 6) {
                 Text("Далее · \(player.upNext.count)")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(.white.opacity(0.6))
+                if player.shuffle {
+                    Label("перемешано", systemImage: "shuffle")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(tint)
+                }
                 Spacer()
                 Text("Очередь \(player.index + 1)/\(player.queue.count)")
                     .font(.system(size: 9.5))
                     .foregroundStyle(.white.opacity(0.4))
             }
+
+            if let current = player.current {
+                queueRow(current, position: player.index, number: nil, isCurrent: true)
+            }
+
             LazyVStack(spacing: 2) {
-                ForEach(Array(player.queue.enumerated()), id: \.element.id) { pair in
-                    let position = pair.offset
-                    let item = pair.element
-                    HStack(spacing: 7) {
-                        if position == player.index {
-                            Image(systemName: "waveform")
-                                .font(.system(size: 10, weight: .bold))
-                                .foregroundStyle(.white)
-                                .symbolEffect(.variableColor.iterative, isActive: player.isPlaying)
-                                .frame(width: 14)
-                        } else {
-                            Text("\(position + 1)")
-                                .font(.system(size: 9.5, design: .monospaced))
-                                .foregroundStyle(.white.opacity(0.35))
-                                .frame(width: 14, alignment: .trailing)
-                        }
-                        Button {
-                            Haptics.select()
-                            player.play(at: position)
-                        } label: {
-                            Text(item.title)
-                                .font(.system(size: 11.5, weight: position == player.index ? .semibold : .regular))
-                                .foregroundStyle(position == player.index ? .white : .white.opacity(0.8))
-                                .lineLimit(1)
-                        }
-                        .buttonStyle(.plain)
-                        Spacer(minLength: 4)
-                        Text(item.qualityTag?.compactText ?? item.ext.uppercased())
-                            .font(.system(size: 8, weight: .bold, design: .rounded))
-                            .foregroundStyle(.white.opacity(0.45))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                        Menu {
-                            Button {
-                                player.play(at: position)
-                            } label: { Label("Играть сейчас", systemImage: "play.fill") }
-                            Button {
-                                player.moveQueue(from: position, to: max(0, position - 1))
-                            } label: { Label("Выше", systemImage: "arrow.up") }
-                            Button {
-                                player.moveQueue(from: position, to: min(player.queue.count, position + 2))
-                            } label: { Label("Ниже", systemImage: "arrow.down") }
-                            Button(role: .destructive) {
-                                player.removeFromQueue(at: position)
-                            } label: { Label("Убрать из очереди", systemImage: "minus.circle") }
-                        } label: {
-                            Image(systemName: "ellipsis")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(.white.opacity(0.4))
-                                .frame(width: 22, height: 22)
-                        }
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(position == player.index ? Color.white.opacity(0.12) : Color.clear,
-                                in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                ForEach(Array(player.upNext.enumerated()), id: \.offset) { pair in
+                    queueRow(pair.element,
+                             position: player.index + 1 + pair.offset,
+                             number: pair.offset + 1,
+                             isCurrent: false)
                 }
             }
+
+            if player.repeatMode == .one {
+                Label("Повтор текущего трека — он играет снова", systemImage: "repeat.1")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.5))
+                    .padding(.top, 2)
+            }
+
             if player.queue.isEmpty {
                 Text("Очередь пуста")
                     .font(.system(size: 11))
@@ -944,6 +1047,75 @@ struct NowPlayingView: View {
         }
         .padding(12)
         .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+    }
+
+    private func queueRow(_ item: MediaItem, position: Int, number: Int?, isCurrent: Bool) -> some View {
+        HStack(spacing: 7) {
+            if isCurrent {
+                Image(systemName: "waveform")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(tint)
+                    .symbolEffect(.variableColor.iterative, isActive: player.isPlaying)
+                    .frame(width: 16)
+            } else {
+                Text("\(number ?? 0)")
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.35))
+                    .frame(width: 16, alignment: .trailing)
+            }
+
+            Button {
+                Haptics.select()
+                player.play(at: position)
+            } label: {
+                Text(item.title)
+                    .font(.system(size: 11.5, weight: isCurrent ? .bold : .regular))
+                    .foregroundStyle(isCurrent ? .white : .white.opacity(0.82))
+                    .lineLimit(1)
+            }
+            .buttonStyle(.plain)
+
+            if isCurrent {
+                Text("играет")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(tint)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(tint.opacity(0.16), in: Capsule())
+            }
+
+            Spacer(minLength: 4)
+
+            Text(item.qualityTag?.compactText ?? item.ext.uppercased())
+                .font(.system(size: 8, weight: .bold, design: .rounded))
+                .foregroundStyle(.white.opacity(0.45))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+
+            Menu {
+                Button {
+                    player.play(at: position)
+                } label: { Label("Играть сейчас", systemImage: "play.fill") }
+                Button {
+                    player.moveQueue(from: position, to: max(0, position - 1))
+                } label: { Label("Выше", systemImage: "arrow.up") }
+                Button {
+                    player.moveQueue(from: position, to: min(player.queue.count, position + 2))
+                } label: { Label("Ниже", systemImage: "arrow.down") }
+                Button(role: .destructive) {
+                    player.removeFromQueue(at: position)
+                } label: { Label("Убрать из очереди", systemImage: "minus.circle") }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.4))
+                    .frame(width: 22, height: 22)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(isCurrent ? Color.white.opacity(0.12) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 9, style: .continuous))
     }
 
     static func clock(_ seconds: Double) -> String {
@@ -963,6 +1135,234 @@ struct NowPlayingView: View {
 /// MKV/AVI/TS/WMV/FLV — встроенный KSPlayer (FFmpeg + VideoToolbox + Metal).
 /// Если AVPlayer не справился, экран сам переключается на него, поэтому
 /// «не запускается» больше не бывает.
+// MARK: - Капсулы нижнего ряда плеера
+
+/// Подпись капсулы: иконка в мягком кружке + текст, активное состояние светится.
+struct PlayerPillLabel: View {
+    let icon: String
+    let title: String
+    var active = false
+    var tint: Color = .white
+    var showsChevron = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+                .font(.system(size: 10.5, weight: .bold))
+                .foregroundStyle(active ? tint : .white.opacity(0.85))
+                .frame(width: 22, height: 22)
+                .background((active ? tint : Color.white).opacity(active ? 0.22 : 0.10), in: Circle())
+            Text(title)
+                .font(.system(size: 11.5, weight: .semibold))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(active ? .white : .white.opacity(0.82))
+            if showsChevron {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 7, weight: .black))
+                    .foregroundStyle(.white.opacity(0.4))
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(Capsule().fill(Color.white.opacity(active ? 0.16 : 0.08)))
+        .overlay(
+            Capsule().strokeBorder(
+                LinearGradient(colors: [.white.opacity(active ? 0.55 : 0.24), .white.opacity(0.05)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing),
+                lineWidth: 0.8
+            )
+        )
+        .shadow(color: active ? tint.opacity(0.45) : .clear, radius: 9, y: 2)
+    }
+}
+
+/// Нажимаемая капсула с тактильным отккликом.
+struct PlayerPill: View {
+    let icon: String
+    let title: String
+    var active = false
+    var tint: Color = .white
+    let action: () -> Void
+
+    var body: some View {
+        Button {
+            Haptics.select()
+            action()
+        } label: {
+            PlayerPillLabel(icon: icon, title: title, active: active, tint: tint)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - Караоке по словам
+
+/// Раскладка слов с переносом строк. Каждая строка центрируется по ширине.
+struct WordFlowLayout: Layout {
+    var spacing: CGFloat = 5
+    var lineSpacing: CGFloat = 4
+
+    private struct Row {
+        var items: [(index: Int, size: CGSize)] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    private func rows(_ subviews: Subviews, width: CGFloat) -> [Row] {
+        var result: [Row] = []
+        var row = Row()
+        for index in subviews.indices {
+            let size = subviews[index].sizeThatFits(.unspecified)
+            if row.width > 0, row.width + spacing + size.width > width {
+                result.append(row)
+                row = Row()
+            }
+            row.width += (row.items.isEmpty ? 0 : spacing) + size.width
+            row.height = max(row.height, size.height)
+            row.items.append((index, size))
+        }
+        if !row.items.isEmpty { result.append(row) }
+        return result
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? .infinity
+        let built = rows(subviews, width: width.isFinite ? width : 10_000)
+        let height = built.reduce(0) { $0 + $1.height }
+            + CGFloat(max(0, built.count - 1)) * lineSpacing
+        let natural = built.map(\.width).max() ?? 0
+        return CGSize(width: width.isFinite ? width : natural, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize,
+                       subviews: Subviews, cache: inout ()) {
+        let built = rows(subviews, width: bounds.width)
+        var y = bounds.minY
+        for row in built {
+            var x = bounds.midX - row.width / 2
+            for item in row.items {
+                subviews[item.index].place(at: CGPoint(x: x, y: y + (row.height - item.size.height) / 2),
+                                           anchor: .topLeading,
+                                           proposal: ProposedViewSize(item.size))
+                x += item.size.width + spacing
+            }
+            y += row.height + lineSpacing
+        }
+    }
+}
+
+/// Одна строка караоке: слова заливаются слева направо — сначала яркий край,
+/// затем слово целиком; текущее слово светится цветом обложки.
+struct KaraokeLineView: View {
+    enum Phase { case past, active, upcoming }
+
+    let line: LyricLine
+    let nextTime: Double?
+    let position: Double
+    let phase: Phase
+    let tint: Color
+
+    private var words: [LyricWord] {
+        if !line.words.isEmpty { return line.words }
+        if line.text.isEmpty { return [LyricWord(text: "· · ·", time: nil)] }
+        return line.text.split(separator: " ").map { LyricWord(text: String($0), time: nil) }
+    }
+
+    /// Сколько всего секунд отводится строке (до следующего таймкода).
+    private var span: Double {
+        guard let nextTime, nextTime > line.time + 0.05 else {
+            return max(2.0, Double(max(6, line.text.count)) * 0.26)
+        }
+        return max(0.4, nextTime - line.time)
+    }
+
+    private var progress: Double {
+        switch phase {
+        case .past: return 1
+        case .upcoming: return 0
+        case .active: return min(1, max(0, (position - line.time) / span))
+        }
+    }
+
+    private var font: Font {
+        phase == .active ? .system(size: 21, weight: .bold) : .system(size: 15.5, weight: .medium)
+    }
+
+    private var baseColor: Color {
+        switch phase {
+        case .past: return .white.opacity(0.28)
+        case .upcoming: return .white.opacity(0.48)
+        case .active: return .white.opacity(0.45)
+        }
+    }
+
+    /// Доля заливки каждого слова: 0 — ещё не спето, 1 — спето целиком.
+    private var fractions: [Double] {
+        let p = progress
+        guard p > 0 else { return words.map { _ in 0 } }
+        if words.contains(where: { $0.time != nil }) {
+            return words.enumerated().map { index, word in
+                guard let start = word.time else { return p >= 1 ? 1 : 0 }
+                let end = wordEnd(index) ?? (start + 0.32)
+                return min(1, max(0, (position - start) / max(0.08, end - start)))
+            }
+        }
+        let total = words.reduce(0) { $0 + $1.weight }
+        guard total > 0 else { return words.map { _ in p } }
+        var cursor = 0.0
+        return words.map { word in
+            let start = cursor / total
+            cursor += word.weight
+            let end = cursor / total
+            return min(1, max(0, (p - start) / max(0.0001, end - start)))
+        }
+    }
+
+    private func wordEnd(_ index: Int) -> Double? {
+        if index + 1 < words.count, let next = words[index + 1].time { return next }
+        return nextTime
+    }
+
+    var body: some View {
+        let fills = fractions
+        WordFlowLayout(spacing: 5, lineSpacing: 4) {
+            ForEach(Array(words.enumerated()), id: \.offset) { pair in
+                wordView(pair.element.text, fill: fills[pair.offset])
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func wordView(_ text: String, fill: Double) -> some View {
+        ZStack(alignment: .leading) {
+            Text(text)
+                .font(font)
+                .foregroundStyle(baseColor)
+            if fill > 0.01 {
+                Text(text)
+                    .font(font)
+                    .foregroundStyle(phase == .active ? Color.white : Color.white.opacity(0.62))
+                    .mask(alignment: .leading) { fillMask(fill) }
+                    .shadow(color: phase == .active ? tint.opacity(0.55) : .clear, radius: 7)
+            }
+        }
+    }
+
+    private func fillMask(_ fill: Double) -> some View {
+        let edge = min(0.995, max(0.005, fill))
+        return LinearGradient(
+            stops: [
+                .init(color: .white, location: 0),
+                .init(color: .white, location: edge),
+                .init(color: .clear, location: min(1, edge + 0.004)),
+                .init(color: .clear, location: 1)
+            ],
+            startPoint: .leading, endPoint: .trailing
+        )
+    }
+}
+
 struct VideoPlayerScreen: View {
     @ObservedObject private var player = MediaPlayer.shared
     @EnvironmentObject var theme: ThemeSettings

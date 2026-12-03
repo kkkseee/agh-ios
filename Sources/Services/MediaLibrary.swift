@@ -4,14 +4,32 @@ import UIKit
 
 // MARK: - Текст песни
 
+/// Слово внутри строки текста.
+/// `time` заполняется только для enhanced LRC (`<mm:ss.xx>` перед словом) — тогда
+/// подсветка идёт по точным долям секунды, как в Apple Music.
+struct LyricWord: Hashable {
+    var text: String
+    var time: Double?
+    /// Сколько букв в слове — вес для равномерной подсветки обычного LRC.
+    var weight: Double { Double(max(1, text.trimmingCharacters(in: .whitespaces).count)) }
+}
+
 struct LyricLine: Identifiable, Hashable {
     let time: Double
     let text: String
-    var id: Double { time }
+    /// Слова с таймкодами (enhanced LRC) или просто разбивка строки на слова.
+    var words: [LyricWord] = []
+    var id: String { "\(time)|\(text)" }
 }
 
 enum LyricsParser {
-    /// Стандартный .lrc: [mm:ss.xx]строка, бывает несколько меток на строку.
+    /// Словесные метки enhanced LRC: <00:12.34> перед словом.
+    private static let wordPattern = try? NSRegularExpression(
+        pattern: "<(\\d{1,3}):(\\d{1,2})(?:[.:](\\d{1,3}))?>"
+    )
+
+    /// Обычный LRC: [mm:ss.xx]строка (несколько меток на одну строку — норма).
+    /// Внутри строки дополнительно разбираются словесные метки <mm:ss.xx>.
     static func parse(_ raw: String) -> [LyricLine] {
         var lines: [LyricLine] = []
         let pattern = try? NSRegularExpression(pattern: "\\[(\\d{1,3}):(\\d{1,2})(?:[.:](\\d{1,3}))?\\]")
@@ -34,10 +52,57 @@ enum LyricsParser {
                     let raw = ns.substring(with: match.range(at: 3))
                     fraction = (Double(raw) ?? 0) / pow(10, Double(raw.count))
                 }
-                lines.append(LyricLine(time: minutes * 60 + seconds + fraction, text: text))
+                let stamp = minutes * 60 + seconds + fraction
+                let parsed = splitWords(in: text, base: stamp)
+                lines.append(LyricLine(time: stamp, text: parsed.text, words: parsed.words))
             }
         }
         return lines.sorted { $0.time < $1.time }
+    }
+
+    /// Разбирает строку на слова: у enhanced LRC у каждого слова свой таймкод.
+    static func splitWords(in text: String, base: Double) -> (text: String, words: [LyricWord]) {
+        let plain = splitPlain(text)
+        guard let regex = wordPattern else { return (plain, []) }
+        let ns = text as NSString
+        let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else {
+            return (plain, plain.split(separator: " ").map { LyricWord(text: String($0), time: nil) })
+        }
+        var words: [LyricWord] = []
+        for (index, match) in matches.enumerated() {
+            let start = match.range.location + match.range.length
+            let end = index + 1 < matches.count ? matches[index + 1].range.location : ns.length
+            guard end > start else { continue }
+            let chunk = ns.substring(with: NSRange(location: start, length: end - start))
+            let time = seconds(of: match, in: ns) ?? base
+            let cleaned = chunk.trimmingCharacters(in: .whitespaces)
+            guard !cleaned.isEmpty else { continue }
+            words.append(LyricWord(text: cleaned, time: time))
+        }
+        let joined = words.map(\.text).joined(separator: " ")
+        return (joined.isEmpty ? plain : joined, words)
+    }
+
+    /// Текст без словесных меток — запасной вариант, если слов не нашлось.
+    private static func splitPlain(_ text: String) -> String {
+        guard let regex = wordPattern else { return text }
+        let range = NSRange(location: 0, length: (text as NSString).length)
+        return regex.stringByReplacingMatches(in: text, range: range, withTemplate: "")
+            .trimmingCharacters(in: .whitespaces)
+    }
+
+    private static func seconds(of match: NSTextCheckingResult, in ns: NSString) -> Double? {
+        guard match.range(at: 1).location != NSNotFound,
+              match.range(at: 2).location != NSNotFound else { return nil }
+        let minutes = Double(ns.substring(with: match.range(at: 1))) ?? 0
+        let seconds = Double(ns.substring(with: match.range(at: 2))) ?? 0
+        var fraction = 0.0
+        if match.range(at: 3).location != NSNotFound {
+            let rawFraction = ns.substring(with: match.range(at: 3))
+            fraction = (Double(rawFraction) ?? 0) / pow(10, Double(rawFraction.count))
+        }
+        return minutes * 60 + seconds + fraction
     }
 }
 

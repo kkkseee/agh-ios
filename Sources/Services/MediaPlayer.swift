@@ -174,8 +174,12 @@ enum RepeatMode: String {
 /// только полоски прогресса, а не весь экран со списком из 400 строк (120 Гц).
 @MainActor
 final class PlaybackClock: ObservableObject {
-    @Published var position: Double = 0
+    @Published var position: Double = 0 {
+        didSet { touchedAt = Date() }
+    }
     @Published var duration: Double = 0
+    /// Когда позиция обновилась в последний раз: караоке сглаживает между тиками (0.5 с).
+    var touchedAt = Date()
 }
 
 // MARK: - Плеер
@@ -209,6 +213,8 @@ final class MediaPlayer: ObservableObject {
     @Published var shuffle = false
     @Published var repeatMode: RepeatMode = .off
     @Published var errorText: String?
+    /// Прежний порядок очереди до включения shuffle — чтобы выключение вернуло его.
+    private var shuffleBackup: (queue: [MediaItem], index: Int)?
     /// Токен потоков, если на роутере заведён /root/ghm/media_token.
     @Published var mediaToken: String = UserDefaults.standard.string(forKey: "agh_media_token") ?? "" {
         didSet { UserDefaults.standard.set(mediaToken, forKey: "agh_media_token") }
@@ -356,6 +362,12 @@ final class MediaPlayer: ObservableObject {
         guard item.isPlayable else { return }
         queue = items.filter { $0.isPlayable }
         index = queue.firstIndex(of: item) ?? 0
+        // При включённом shuffle хвост очереди сразу перемешивается: список в плеере
+        // и реальное воспроизведение — один и тот же порядок.
+        if shuffle {
+            shuffleBackup = nil
+            reshuffleTail()
+        }
         startCurrent()
     }
 
@@ -538,23 +550,22 @@ final class MediaPlayer: ObservableObject {
 
     func next() {
         guard !queue.isEmpty else { return }
-        if shuffle, queue.count > 1 {
-            var pick = index
-            var guardCount = 0
-            while pick == index && guardCount < 12 {
-                pick = Int.random(in: 0..<queue.count)
-                guardCount += 1
-            }
-            index = pick
-            startCurrent()
-            return
-        }
         if index + 1 < queue.count {
             let prepared = (preloadedIndex == index + 1) ? preloadedItem : nil
             index += 1
             startCurrent(prepared: prepared)
         } else if repeatMode == .all {
-            index = 0
+            if shuffle {
+                // Круг закончился — новый случайный круг без текущего трека.
+                let playing = current
+                var rest = queue
+                if let playing { rest.removeAll { $0 == playing } }
+                rest.shuffle()
+                queue = playing.map { rest + [$0] } ?? rest
+                index = 0
+            } else {
+                index = 0
+            }
             startCurrent()
         } else if nonStop {
             // Музыка нон-стоп: папка кончилась — добираем похожие треки с SSD.
@@ -607,8 +618,32 @@ final class MediaPlayer: ObservableObject {
     }
 
     func toggleShuffle() {
-        shuffle.toggle()
+        if shuffle {
+            shuffle = false
+            // Выключили — очередь возвращается к исходному порядку трека.
+            if let backup = shuffleBackup, let item = current,
+               let restored = backup.queue.firstIndex(of: item) {
+                queue = backup.queue
+                index = restored
+            }
+            shuffleBackup = nil
+        } else {
+            shuffle = true
+            shuffleBackup = (queue, index)
+            reshuffleTail()
+        }
         Haptics.select()
+    }
+
+    /// Перемешивает только то, что ещё не сыграно: текущий трек остаётся на месте.
+    private func reshuffleTail() {
+        guard shuffle, queue.count > 1, index >= 0, index < queue.count else { return }
+        let head = Array(queue[..<index])
+        var tail = Array(queue[index...])
+        let currentItem = tail.removeFirst()
+        tail.shuffle()
+        queue = head + [currentItem] + tail
+        index = head.count
     }
 
     func cycleRepeat() {
@@ -627,6 +662,7 @@ final class MediaPlayer: ObservableObject {
         current = nil
         queue = []
         index = 0
+        shuffleBackup = nil
         isPlaying = false
         isBuffering = false
         isEmbeddedVideo = false
@@ -667,6 +703,16 @@ final class MediaPlayer: ObservableObject {
     var upNext: [MediaItem] {
         guard index + 1 < queue.count else { return [] }
         return Array(queue[(index + 1)...])
+    }
+
+    /// Позиция между тиками: караоке подсвечивает слова плавно, а не рывками раз в 0.5 с.
+    func smoothPosition(at date: Date) -> Double {
+        guard isPlaying, !isEmbeddedVideo else { return position }
+        let extra = date.timeIntervalSince(clock.touchedAt)
+        guard extra.isFinite, extra > 0 else { return position }
+        let value = position + min(0.6, extra)
+        if duration > 0 { return min(duration, value) }
+        return value
     }
 
     /// Следующая серия: следующее видео в папке, если текущее — видео.
@@ -1123,15 +1169,7 @@ final class MediaPlayer: ObservableObject {
     }
 
     private func nextIndex(_ skip: Int?) -> Int? {
-        if shuffle, queue.count > 1 {
-            var pick = index
-            var guardCount = 0
-            while (pick == index || pick == skip) && guardCount < 12 {
-                pick = Int.random(in: 0..<queue.count)
-                guardCount += 1
-            }
-            return pick
-        }
+        // Порядок очереди уже учитывает shuffle — следующий всегда index + 1.
         if index + 1 < queue.count { return index + 1 }
         if repeatMode == .all { return 0 }
         return nil
