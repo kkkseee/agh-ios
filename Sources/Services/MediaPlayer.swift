@@ -221,7 +221,16 @@ final class MediaPlayer: ObservableObject {
     }
 
     // v3.3: обложка, текст, таймер сна и очередь
-    @Published private(set) var artwork: UIImage?
+    @Published private(set) var artwork: UIImage? {
+        // v4.1.5: счётчик смен обложки — для вьюх, которым нужно узнать о приходе
+        // картинки уже после записи свойства (см. artworkRevision).
+        didSet { artworkRevision &+= 1 }
+    }
+    /// Сколько раз менялась обложка. `@Published` рассылает событие в willSet, то есть
+    /// до записи в `artwork`: читать `player.artwork` прямо в `.onReceive(player.$artwork)`
+    /// нельзя — там ещё старая картинка (чаще всего `nil` у трека, который только начал
+    /// грузить обложку). Плеер слушает этот счётчик и получает уже актуальное значение.
+    @Published private(set) var artworkRevision = 0
     @Published private(set) var lyrics: [LyricLine] = []
     /// Простой текст без таймкодов (из тегов или LRCLIB) — когда синхронного текста нет.
     @Published private(set) var plainLyrics: String?
@@ -843,13 +852,51 @@ final class MediaPlayer: ObservableObject {
 
     // MARK: - Обложка и текст песни
 
+    /// Насколько раньше таймкода делаем строку активной: звук доходит до уха позже
+    /// картинки, поэтому подсветку ведём чуть вперёд — иначе караоке отстаёт.
+    static let lyricLead = 0.18
+
     private func tickLyrics() {
         guard !lyrics.isEmpty else { return }
+        setLyricIndex(at: position)
+    }
+
+    /// Активная строка для позиции с опережением: одна и та же правда
+    /// и для 0.5-секундного наблюдателя, и для быстрого тика караоке.
+    private func setLyricIndex(at seconds: Double) {
         var current = -1
-        for (offset, line) in lyrics.enumerated() where line.time <= position + 0.2 {
+        for (offset, line) in lyrics.enumerated() where line.time <= seconds + Self.lyricLead {
             current = offset
         }
         if current != lyricIndex { lyricIndex = current }
+    }
+
+    // MARK: - Быстрый тик караоке (v4.1.5)
+
+    /// Позиция от AVPlayer приходит раз в 0.5 с — из-за этого активная строка
+    /// переключалась с задержкой до полусекунды, а караоке и так отстаёт от голоса.
+    /// Пока открыт плеер, считаем строку по сглаженной позиции 30 раз в секунду.
+    /// Меняем `lyricIndex` только когда он реально меняется, — перерисовок не больше,
+    /// чем раньше.
+    private var karaokeTimer: Timer?
+
+    func startKaraokeTicker() {
+        guard karaokeTimer == nil else { return }
+        let timer = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.karaokeTick() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        karaokeTimer = timer
+    }
+
+    func stopKaraokeTicker() {
+        karaokeTimer?.invalidate()
+        karaokeTimer = nil
+    }
+
+    private func karaokeTick() {
+        guard !lyrics.isEmpty, isPlaying, !isEmbeddedVideo else { return }
+        setLyricIndex(at: smoothPosition(at: Date()))
     }
 
     private func loadExtras(for item: MediaItem) async {
@@ -879,6 +926,9 @@ final class MediaPlayer: ObservableObject {
         if image == nil { image = await iTunesArtwork(for: item) }
         guard let image else {
             ArtworkCache.shared.markMissing(key)
+            // Сказать плееру, что обложки нет: иначе живой фон до конца трека
+            // оставался бы цветами прошлой песни.
+            if current?.path == item.path { artwork = nil }
             return
         }
         ArtworkCache.shared.store(image, for: key)

@@ -316,28 +316,13 @@ enum ArtworkPalette {
         var tertiary: UIColor
     }
 
-    private static let lock = NSLock()
-    private static var cache: [String: Palette] = [:]
-    private static var order: [String] = []
-
-    /// Палитра обложки с кэшем по треку: разбор идёт один раз на трек,
-    /// повторное открытие плеера ничего не пересчитывает и не грузит 120 Гц.
-    static func palette(for image: UIImage?, key: String) -> Palette? {
+    /// Палитра обложки. Кэша по ключу трека больше нет: палитра считалась от пустой
+    /// или ещё прошлой обложки и потом отдавалась как готовая, поэтому цвета не менялись.
+    /// Функция зовётся только на смену трека и на приход обложки (не каждый кадр),
+    /// так что 24×24 пикселя считаются заново без какой-либо заметной нагрузки.
+    static func palette(for image: UIImage?) -> Palette? {
         guard let image else { return nil }
-        lock.lock()
-        let hit = cache[key]
-        lock.unlock()
-        if let hit { return hit }
-        guard let palette = extract(from: image) else { return nil }
-        lock.lock()
-        if cache.count > 160, let first = order.first {
-            cache.removeValue(forKey: first)
-            order.removeFirst()
-        }
-        if cache[key] == nil { order.append(key) }
-        cache[key] = palette
-        lock.unlock()
-        return palette
+        return extract(from: image)
     }
 
     /// Доминирующие цвета обложки: 24×24 пикселя, 12 секторов оттенка.
@@ -477,6 +462,9 @@ struct PlayerBackdrop: View {
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)
+        // v4.1.5: смена палитры всегда плавно (0.8 с), даже если картинка пришла
+        // посреди трека или трек переключили в открытом плеере.
+        .animation(.easeInOut(duration: 0.8), value: palette)
     }
 
     /// Многоцветная сетка из цветов обложки — половина «переливания». iOS 18+.
@@ -514,6 +502,8 @@ struct NowPlayingView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var panel: PlayerPanel = .lyrics
     @State private var palette: ArtworkPalette.Palette?
+    /// Ключ, для которого посчитана текущая палитра (трек + размер обложки).
+    @State private var paletteKey: String?
     @State private var showSettings = false
     @State private var showEqualizer = false
     @State private var radioNote: String?
@@ -553,10 +543,19 @@ struct NowPlayingView: View {
         }
         .onAppear {
             refreshPalette()
+            player.startKaraokeTicker()
+        }
+        .onDisappear {
+            player.stopKaraokeTicker()
         }
         .presentationBackground(.black)
         .onChange(of: player.current?.path) { _, _ in refreshPalette() }
-        .onReceive(player.$artwork) { _ in refreshPalette() }
+        // v4.1.5: обложка приходит из сети позже трека, и @Published сообщает о ней
+        // ещё до записи в свойство — картинку берём из аргумента, а не из player.artwork.
+        .onReceive(player.$artwork) { image in applyPalette(with: image) }
+        // И страховка на случай, если событие публикатора пришло раньше самой записи:
+        // onChange срабатывает уже после обновления, когда player.artwork актуален.
+        .onChange(of: player.artworkRevision) { _, _ in refreshPalette() }
         .sheet(isPresented: $showSettings) {
             PlayerSettingsSheet()
                 .environmentObject(theme)
@@ -582,13 +581,43 @@ struct NowPlayingView: View {
             }
     }
 
+    /// Палитра по текущему состоянию плеера (смена трека, возврат в плеер).
     private func refreshPalette() {
+        applyPalette(with: player.artwork)
+    }
+
+    /// Палитра живого фона. Кроме смены трека её обязательно надо пересчитывать
+    /// по приходу обложки: раньше палитра считалась один раз в момент смены трека,
+    /// когда картинки ещё не было в кэше, оставалась пустой и менялась только
+    /// после переоткрытия плеера.
+    private func applyPalette(with image: UIImage?) {
         guard let item = player.current else {
-            palette = nil
+            paletteKey = nil
+            setPalette(nil)
             return
         }
-        let next = ArtworkPalette.palette(for: player.artwork, key: MediaPlayer.artKey(item))
-        withAnimation(.easeInOut(duration: 0.7)) { palette = next }
+        let key = MediaPlayer.artKey(item)
+        guard let image else {
+            // Обложки ещё нет: пока она грузится в сети — оставляем цвета прошлой
+            // песни, чтобы фон не мигал цветом темы; если обложки нет вовсе —
+            // нейтральный фон цвета темы.
+            if ArtworkCache.shared.isMissing(key) {
+                paletteKey = nil
+                setPalette(nil)
+            }
+            return
+        }
+        // Обложка в ключе: палитра всегда посчитана ровно от этой картинки.
+        let cacheKey = "\(key):\(Int(image.size.width))x\(Int(image.size.height))"
+        guard cacheKey != paletteKey || palette == nil else { return }
+        paletteKey = cacheKey
+        setPalette(ArtworkPalette.palette(for: image))
+    }
+
+    /// Смена цвета — всегда плавно, даже когда картинка пришла посреди трека.
+    private func setPalette(_ next: ArtworkPalette.Palette?) {
+        guard next != palette else { return }
+        withAnimation(.easeInOut(duration: 0.8)) { palette = next }
     }
 
     private var topBar: some View {
@@ -961,7 +990,9 @@ struct NowPlayingView: View {
                         let nextTime = index + 1 < player.lyrics.count ? player.lyrics[index + 1].time : nil
                         Group {
                             if index == player.lyricIndex {
-                                TimelineView(.animation(minimumInterval: 1.0 / 60.0,
+                                // v4.1.5: 120 Гц на ProMotion (на 60 Гц всё равно 60),
+                                // а раскладка слов кэшируется — на кадре меняется только заливка.
+                                TimelineView(.animation(minimumInterval: 1.0 / 120.0,
                                                         paused: !player.isPlaying)) { context in
                                     KaraokeLineView(line: line, nextTime: nextTime,
                                                     position: player.smoothPosition(at: context.date),
@@ -1202,11 +1233,33 @@ struct PlayerPill: View {
 struct WordFlowLayout: Layout {
     var spacing: CGFloat = 5
     var lineSpacing: CGFloat = 4
+    /// Размер шрифта — часть ключа кэша: активная строка крупнее остальных.
+    var fontSize: CGFloat = 15.5
 
-    private struct Row {
+    struct Row {
         var items: [(index: Int, size: CGSize)] = []
         var width: CGFloat = 0
         var height: CGFloat = 0
+    }
+
+    /// Кэш раскладки: между кадрами меняется только заливка слов, а размеры
+    /// и переносы те же. Без кэша каждое слово мерилось заново 60–120 раз в секунду.
+    struct Cache {
+        var width: CGFloat = .nan
+        var count = -1
+        var font: CGFloat = .nan
+        var rows: [Row] = []
+    }
+
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) {
+        if cache.count != subviews.count || cache.font != fontSize || cache.rows.isEmpty {
+            cache.width = .nan
+            cache.count = subviews.count
+            cache.font = fontSize
+            cache.rows = []
+        }
     }
 
     private func rows(_ subviews: Subviews, width: CGFloat) -> [Row] {
@@ -1226,9 +1279,20 @@ struct WordFlowLayout: Layout {
         return result
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    private func cachedRows(_ subviews: Subviews, width: CGFloat, cache: inout Cache) -> [Row] {
+        if cache.width != width || cache.count != subviews.count
+            || cache.font != fontSize || cache.rows.isEmpty {
+            cache.rows = rows(subviews, width: width)
+            cache.width = width
+            cache.count = subviews.count
+            cache.font = fontSize
+        }
+        return cache.rows
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         let width = proposal.width ?? .infinity
-        let built = rows(subviews, width: width.isFinite ? width : 10_000)
+        let built = cachedRows(subviews, width: width.isFinite ? width : 10_000, cache: &cache)
         let height = built.reduce(0) { $0 + $1.height }
             + CGFloat(max(0, built.count - 1)) * lineSpacing
         let natural = built.map(\.width).max() ?? 0
@@ -1236,8 +1300,8 @@ struct WordFlowLayout: Layout {
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize,
-                       subviews: Subviews, cache: inout ()) {
-        let built = rows(subviews, width: bounds.width)
+                       subviews: Subviews, cache: inout Cache) {
+        let built = cachedRows(subviews, width: bounds.width, cache: &cache)
         var y = bounds.minY
         for row in built {
             var x = bounds.midX - row.width / 2
@@ -1263,27 +1327,51 @@ struct KaraokeLineView: View {
     let phase: Phase
     let tint: Color
 
+    /// Опережение подсветки: LRC отмечает начало фразы, а звук доходит до уха
+    /// позже картинки — поэтому заливку ведём чуть раньше таймкода.
+    static let lead = 0.18
+
     private var words: [LyricWord] {
         if !line.words.isEmpty { return line.words }
         if line.text.isEmpty { return [LyricWord(text: "· · ·", time: nil)] }
         return line.text.split(separator: " ").map { LyricWord(text: String($0), time: nil) }
     }
 
-    /// Сколько всего секунд отводится строке (до следующего таймкода).
-    private var span: Double {
-        guard let nextTime, nextTime > line.time + 0.05 else {
-            return max(2.0, Double(max(6, line.text.count)) * 0.26)
+    /// Интервал до следующей строки — верхняя граница, дольше которой строка не поётся.
+    private var interval: Double? {
+        guard let nextTime, nextTime > line.time + 0.05 else { return nil }
+        return nextTime - line.time
+    }
+
+    /// Сколько реально длится пение строки. В обычном LRC между строками часто
+    /// проигрыш, а раньше заливка растягивалась на весь интервал t[i+1] − t[i]:
+    /// слова ползли по паузе и отставали от голоса. Теперь оценка по словам и буквам
+    /// (~0.33 с на слово, ~0.068 с на символ, среднее из двух), не больше 4.5 с
+    /// и не больше ~85% интервала до следующей строки (у коротких строк — 92%).
+    private var singingSpan: Double {
+        let wordCount = Double(max(1, words.count))
+        let charCount = Double(max(1, line.text.trimmingCharacters(in: .whitespaces).count))
+        let estimate = (wordCount * 0.33 + charCount * 0.068) / 2
+        var span = min(4.5, max(0.9, estimate))
+        if let interval {
+            let share = interval < 3 ? 0.92 : 0.82
+            span = min(span, max(0.45, interval * share))
         }
-        return max(0.4, nextTime - line.time)
+        return span
     }
 
     private var progress: Double {
         switch phase {
         case .past: return 1
         case .upcoming: return 0
-        case .active: return min(1, max(0, (position - line.time) / span))
+        case .active:
+            // Старт на `lead` раньше таймкода, конец — ровно t[i] + singingSpan.
+            let span = max(0.2, singingSpan + Self.lead)
+            return min(1, max(0, (position + Self.lead - line.time) / span))
         }
     }
+
+    private var fontSize: CGFloat { phase == .active ? 21 : 15.5 }
 
     private var font: Font {
         phase == .active ? .system(size: 21, weight: .bold) : .system(size: 15.5, weight: .medium)
@@ -1305,7 +1393,7 @@ struct KaraokeLineView: View {
             return words.enumerated().map { index, word in
                 guard let start = word.time else { return p >= 1 ? 1 : 0 }
                 let end = wordEnd(index) ?? (start + 0.32)
-                return min(1, max(0, (position - start) / max(0.08, end - start)))
+                return min(1, max(0, (position + Self.lead - start) / max(0.08, end - start)))
             }
         }
         let total = words.reduce(0) { $0 + $1.weight }
@@ -1319,14 +1407,19 @@ struct KaraokeLineView: View {
         }
     }
 
+    /// Конец слова. Последнее слово не тянем до следующей строки через проигрыш:
+    /// максимум ~0.075 с на букву, но не больше интервала до следующей строки.
     private func wordEnd(_ index: Int) -> Double? {
         if index + 1 < words.count, let next = words[index + 1].time { return next }
-        return nextTime
+        guard let start = words[index].time else { return nil }
+        let natural = start + min(1.6, max(0.35, Double(words[index].text.count) * 0.075))
+        if let nextTime, nextTime > start { return min(natural, nextTime) }
+        return natural
     }
 
     var body: some View {
         let fills = fractions
-        WordFlowLayout(spacing: 5, lineSpacing: 4) {
+        WordFlowLayout(spacing: 5, lineSpacing: 4, fontSize: fontSize) {
             ForEach(Array(words.enumerated()), id: \.offset) { pair in
                 wordView(pair.element.text, fill: fills[pair.offset])
             }
