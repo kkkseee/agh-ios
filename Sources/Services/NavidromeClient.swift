@@ -761,7 +761,8 @@ extension NDSong {
                   ext: suffix,
                   subtitle: artist,
                   navidromeID: id,
-                  qualityTag: hasQualityDetails ? quality : nil)
+                  qualityTag: hasQualityDetails ? quality : nil,
+                  duration: duration > 0 ? duration : nil)
     }
 }
 

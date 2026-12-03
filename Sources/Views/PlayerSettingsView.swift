@@ -19,6 +19,7 @@ struct PlayerSettingsSheet: View {
                         header
                         transitionsCard
                         playbackCard
+                        lyricsSyncCard
                         footer
                     }
                     .padding(.horizontal, 16)
@@ -132,6 +133,100 @@ struct PlayerSettingsSheet: View {
         }
         .padding(13)
         .glassCard(corner: 16, padding: 0)
+    }
+
+    /// v4.1.6: «Синхронизация текста» — единственное честное место подстройки.
+    /// Шаг 0,1 с, диапазон −3…+3 с, значение сохраняется в UserDefaults.
+    private var lyricsSyncCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            sectionTitle("Синхронизация текста", icon: "text.alignleft")
+
+            HStack(spacing: 8) {
+                stepButton("−0,1 с", icon: "minus") { player.nudgeLyrics(by: -0.1) }
+                Spacer(minLength: 4)
+                VStack(spacing: 1) {
+                    Text(offsetText)
+                        .font(.system(size: 19, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(isNeutralOffset ? Color.primary : tint)
+                        .contentTransition(.numericText())
+                    Text(isNeutralOffset ? "строго по таймкодам" : "сдвиг текста")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+                stepButton("+0,1 с", icon: "plus") { player.nudgeLyrics(by: 0.1) }
+            }
+
+            Slider(value: Binding(
+                get: { player.lyricsOffset },
+                set: { player.lyricsOffset = ($0 * 10).rounded() / 10 }
+            ), in: -3...3, step: 0.1)
+            .tint(tint)
+
+            HStack {
+                Text("−3 с").font(.system(size: 9)).foregroundStyle(.tertiary)
+                Spacer()
+                Text("текст спешит ←  →  текст отстаёт")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.tertiary)
+                Spacer()
+                Text("+3 с").font(.system(size: 9)).foregroundStyle(.tertiary)
+            }
+
+            HStack(alignment: .top, spacing: 8) {
+                Text("Если слова убегают вперёд голоса — сдвигай вправо, если отстают — влево. Сдвиг действует на все песни.")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                Button {
+                    player.resetLyricsOffset()
+                    Haptics.select()
+                } label: {
+                    Text("Сброс")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(isNeutralOffset ? Color.secondary : tint)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(tint.opacity(isNeutralOffset ? 0 : 0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(isNeutralOffset)
+            }
+        }
+        .padding(13)
+        .glassCard(corner: 16, padding: 0)
+    }
+
+    private var isNeutralOffset: Bool { abs(player.lyricsOffset) < 0.05 }
+
+    /// «0,0 с» / «+0,3 с» / «−1,2 с» — с запятой, как принято в русском.
+    private var offsetText: String {
+        let value = player.lyricsOffset
+        if abs(value) < 0.05 { return "0,0 с" }
+        return String(format: "%+.1f с", value).replacingOccurrences(of: ".", with: ",")
+    }
+
+    private func stepButton(_ title: String, icon: String,
+                            action: @escaping () -> Void) -> some View {
+        Button {
+            action()
+            Haptics.select()
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 9, weight: .bold))
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+            }
+            .foregroundStyle(tint)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 7)
+            .background(tint.opacity(0.14), in: Capsule())
+        }
+        .buttonStyle(.plain)
     }
 
     private var footer: some View {

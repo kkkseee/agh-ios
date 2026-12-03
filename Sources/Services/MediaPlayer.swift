@@ -5,6 +5,10 @@ import MediaPlayer
 import SwiftUI
 import UIKit
 
+/// Ключ UserDefaults для сдвига текста: вынесен на уровень файла, чтобы читаться
+/// в инициализаторе @Published-свойства без обращений к @MainActor-статике класса.
+private let lyricsOffsetDefaultsKey = "agh.lyricsOffset"
+
 // MARK: - Модели медиа
 
 /// Расширения, которые AVPlayer проигрывает нативно (без внешнего плеера).
@@ -35,6 +39,10 @@ struct MediaItem: Identifiable, Hashable, Codable {
     /// Качество из метаданных Navidrome (suffix, битность, частота, битрейт):
     /// бейдж «FLAC · 24 бит · 96 кГц» появляется сразу, без зонда потока.
     var qualityTag: AudioQuality? = nil
+    /// Длительность трека в секундах, если её знает источник (каталог Navidrome).
+    /// v4.1.6: уходит параметром `duration` в LRCLIB — так подтягивается текст именно
+    /// этой версии песни, а не Radio Edit / live с другим временем.
+    var duration: Int? = nil
 
     var id: String { path }
     /// «ABBA - Dancing Queen» — имя без расширения.
@@ -852,20 +860,43 @@ final class MediaPlayer: ObservableObject {
 
     // MARK: - Обложка и текст песни
 
-    /// Насколько раньше таймкода делаем строку активной: звук доходит до уха позже
-    /// картинки, поэтому подсветку ведём чуть вперёд — иначе караоке отстаёт.
-    static let lyricLead = 0.18
+    /// v4.1.6: ручная подстройка синхронизации текста в секундах.
+    /// `0` — строго по таймкодам `.lrc`; `+` — текст звучит позже (когда файл спешит),
+    /// `−` — раньше (когда отстаёт). Хранится в UserDefaults и применяется и к выбору
+    /// активной строки, и к пословной заливке enhanced LRC.
+    @Published var lyricsOffset: Double = UserDefaults.standard.double(forKey: lyricsOffsetDefaultsKey) {
+        didSet {
+            let clamped = max(-3, min(3, (lyricsOffset * 10).rounded() / 10))
+            if abs(clamped - lyricsOffset) > 0.0001 {
+                lyricsOffset = clamped
+                return
+            }
+            UserDefaults.standard.set(clamped, forKey: lyricsOffsetDefaultsKey)
+            setLyricIndex(at: position)
+        }
+    }
+
+    /// Шаг подстройки 0,1 с в пределах −3…+3 с.
+    func nudgeLyrics(by delta: Double) {
+        lyricsOffset = (max(-3, min(3, lyricsOffset + delta)) * 10).rounded() / 10
+    }
+
+    func resetLyricsOffset() {
+        lyricsOffset = 0
+    }
 
     private func tickLyrics() {
         guard !lyrics.isEmpty else { return }
         setLyricIndex(at: position)
     }
 
-    /// Активная строка для позиции с опережением: одна и та же правда
-    /// и для 0.5-секундного наблюдателя, и для быстрого тика караоке.
+    /// Активная строка для позиции: одна и та же правда и для 0.5-секундного
+    /// наблюдателя AVPlayer, и для быстрого тика караоке. Искусственного опережения
+    /// больше нет (v4.1.6) — сдвиг задаёт только пользователь через `lyricsOffset`.
     private func setLyricIndex(at seconds: Double) {
         var current = -1
-        for (offset, line) in lyrics.enumerated() where line.time <= seconds + Self.lyricLead {
+        let moment = seconds + lyricsOffset
+        for (offset, line) in lyrics.enumerated() where line.time <= moment {
             current = offset
         }
         if current != lyricIndex { lyricIndex = current }
@@ -980,6 +1011,8 @@ final class MediaPlayer: ObservableObject {
         var album = ""
         var lyrics = ""
         var hasCover = false
+        /// Длительность из тегов файла, если медиа-сервер её отдаёт (необязательно).
+        var duration: Int? = nil
     }
 
     /// GET /meta/<путь>: title, artist, album, lyrics из тегов самого файла.
@@ -1002,6 +1035,9 @@ final class MediaPlayer: ObservableObject {
         meta.album = (object["album"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         meta.lyrics = object["lyrics"] as? String ?? ""
         meta.hasCover = object["has_cover"] as? Bool ?? false
+        if let value = object["duration"] as? NSNumber, value.intValue > 0 {
+            meta.duration = value.intValue
+        }
         metaCache[item.path] = meta
         if current?.path == item.path { updateNowPlaying() }
         return meta
@@ -1116,33 +1152,125 @@ final class MediaPlayer: ObservableObject {
         return String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1)
     }
 
+    /// Сколько длится трек, если это можно узнать без угадывания: каталог Navidrome
+    /// (`item.duration`), теги с роутера (`meta.duration`), уже известная длительность
+    /// текущего трека или заголовок потока AVAsset. Нужно для параметра `duration`
+    /// в LRCLIB: сервер ищет текст только при совпадении длительности (допуск ±2 с).
+    private func trackSeconds(for item: MediaItem) async -> Double {
+        if let known = item.duration, known > 0 { return Double(known) }
+        if let known = metaCache[item.path]?.duration, known > 0 { return Double(known) }
+        if current?.path == item.path, duration.isFinite, duration > 1 { return duration }
+        if let asset = asset(for: item), let value = try? await asset.load(.duration) {
+            let seconds = value.seconds
+            if seconds.isFinite, seconds > 1 { return seconds }
+        }
+        return 0
+    }
+
+    private struct LrclibRecord {
+        var synced: String
+        var plain: String?
+        var duration: Double
+    }
+
     /// LRCLIB: syncedLyrics в формате LRC, plainLyrics как обычный текст.
+    /// v4.1.6: сначала ищем по сигнатуре с `duration` — иначе LRCLIB мог отдать текст
+    /// другой версии (Radio Edit / live) со сдвигом на несколько секунд. Если точного
+    /// совпадения нет — безопасный фолбэк: без `duration` с проверкой длительности,
+    /// затем `/api/search` с выбором записи с ближайшей длительностью.
     private func lrclib(for item: MediaItem) async -> (synced: String, plain: String?)? {
         guard lrclibMisses[item.path] == nil else { return nil }
         let meta = await remoteMeta(for: item)
         let pair = identity(for: item, meta: meta)
         guard !pair.title.isEmpty else { return nil }
-        var components = URLComponents(string: "https://lrclib.net/api/get")
-        components?.queryItems = [
-            URLQueryItem(name: "artist_name", value: pair.artist),
-            URLQueryItem(name: "track_name", value: pair.title)
-        ]
-        guard let url = components?.url,
-              let (data, response) = try? await URLSession.shared.data(from: url)
-        else { return nil }
-        guard (response as? HTTPURLResponse)?.statusCode == 200,
-              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-        else {
-            lrclibMisses[item.path] = true
-            return nil
+        let seconds = await trackSeconds(for: item)
+        let rounded = (seconds >= 1 && seconds <= 3600) ? Int(seconds.rounded()) : nil
+
+        // 1. Точное совпадение: артист, название и длительность.
+        if rounded != nil, !pair.artist.isEmpty,
+           let found = await lrclibGet(artist: pair.artist, title: pair.title, duration: rounded) {
+            return (found.synced, found.plain)
         }
+        // 2. Без duration — только если длительность записи совпадает с нашей.
+        if !pair.artist.isEmpty,
+           let found = await lrclibGet(artist: pair.artist, title: pair.title, duration: nil),
+           isClose(found.duration, seconds) {
+            return (found.synced, found.plain)
+        }
+        // 3. Поиск по названию: ближайшая по длительности запись с синхронным текстом.
+        if let found = await lrclibSearch(artist: pair.artist, title: pair.title, seconds: seconds) {
+            return (found.synced, found.plain)
+        }
+        lrclibMisses[item.path] = true
+        return nil
+    }
+
+    /// ±3 с — запас на округление длительности в каталогах и разбег в тегах.
+    private func isClose(_ record: Double, _ seconds: Double) -> Bool {
+        guard seconds > 1, record > 1 else { return false }
+        return abs(record - seconds) <= 3
+    }
+
+    /// Запрос к LRCLIB с представлением клиента: в документации сервис просит
+    /// указывать User-Agent — иначе ниже лимит и грубее подбор.
+    private func lrclibJSON(_ components: URLComponents) async -> Any? {
+        guard let url = components.url else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 12
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "4.1.6"
+        request.setValue("AdGuardHomeManager/\(version) (https://github.com/kkkseee/agh-ios)",
+                         forHTTPHeaderField: "User-Agent")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let object = try? JSONSerialization.jsonObject(with: data)
+        else { return nil }
+        return object
+    }
+
+    private func lrclibRecord(from object: Any) -> LrclibRecord? {
+        guard let root = object as? [String: Any] else { return nil }
         let synced = root["syncedLyrics"] as? String ?? ""
         let plain = root["plainLyrics"] as? String
-        if synced.isEmpty && (plain ?? "").isEmpty {
-            lrclibMisses[item.path] = true
-            return nil
+        if synced.isEmpty && (plain ?? "").isEmpty { return nil }
+        return LrclibRecord(synced: synced, plain: plain,
+                            duration: (root["duration"] as? NSNumber)?.doubleValue ?? 0)
+    }
+
+    private func lrclibGet(artist: String, title: String, duration: Int?) async -> LrclibRecord? {
+        var components = URLComponents(string: "https://lrclib.net/api/get")
+        var items = [
+            URLQueryItem(name: "artist_name", value: artist),
+            URLQueryItem(name: "track_name", value: title)
+        ]
+        if let duration {
+            items.append(URLQueryItem(name: "duration", value: String(max(1, min(3600, duration)))))
         }
-        return (synced, plain)
+        components?.queryItems = items
+        guard let components, let object = await lrclibJSON(components) else { return nil }
+        return lrclibRecord(from: object)
+    }
+
+    private func lrclibSearch(artist: String, title: String, seconds: Double) async -> LrclibRecord? {
+        var components = URLComponents(string: "https://lrclib.net/api/search")
+        if artist.isEmpty {
+            components?.queryItems = [URLQueryItem(name: "q", value: title)]
+        } else {
+            components?.queryItems = [
+                URLQueryItem(name: "track_name", value: title),
+                URLQueryItem(name: "artist_name", value: artist)
+            ]
+        }
+        guard let components, let object = await lrclibJSON(components),
+              let list = object as? [[String: Any]] else { return nil }
+        // Без таймкодов караоке не построить — берём только записи с синхронным текстом.
+        let synced = list.compactMap { lrclibRecord(from: $0) }.filter { !$0.synced.isEmpty }
+        guard !synced.isEmpty else { return nil }
+        if seconds > 1 {
+            let close = synced.filter { abs($0.duration - seconds) <= 5 }
+            guard !close.isEmpty else { return nil }
+            return close.min { abs($0.duration - seconds) < abs($1.duration - seconds) }
+        }
+        return synced.first
     }
 
     private func folderEntries(_ folder: String) async -> [FileEntry]? {

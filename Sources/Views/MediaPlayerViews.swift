@@ -977,9 +977,12 @@ struct NowPlayingView: View {
         .background(.white.opacity(0.07), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
     }
 
-    /// Крупный читаемый текст: активная строка заливается по словам, как в Apple Music.
-    /// Enhanced LRC (<mm:ss.xx>) даёт точное время каждого слова, обычный LRC —
-    /// равномерную заливку по буквам между текущим и следующим таймкодом.
+    /// Крупный читаемый текст. Два честных режима (v4.1.6):
+    /// • enhanced LRC с `<mm:ss.xx>` у слов — активная строка заливается по словам
+    ///   ровно по своим таймкодам;
+    /// • обычный построчный `.lrc` — подсветка только по реальному таймкоду строки:
+    ///   активная строка целиком становится крупной, белой и со свечением, прошедшие
+    ///   приглушены, будущие — тусклее. Слов внутри строки больше не угадываем.
     private var karaoke: some View {
         ScrollViewReader { proxy in
             ScrollView {
@@ -989,19 +992,22 @@ struct NowPlayingView: View {
                         let line = pair.element
                         let nextTime = index + 1 < player.lyrics.count ? player.lyrics[index + 1].time : nil
                         Group {
-                            if index == player.lyricIndex {
-                                // v4.1.5: 120 Гц на ProMotion (на 60 Гц всё равно 60),
-                                // а раскладка слов кэшируется — на кадре меняется только заливка.
+                            if index == player.lyricIndex,
+                               line.words.contains(where: { $0.time != nil }) {
+                                // Пословные таймкоды: 120 Гц на ProMotion (на 60 Гц — 60),
+                                // раскладка слов кэшируется — на кадре меняется только заливка.
                                 TimelineView(.animation(minimumInterval: 1.0 / 120.0,
                                                         paused: !player.isPlaying)) { context in
                                     KaraokeLineView(line: line, nextTime: nextTime,
-                                                    position: player.smoothPosition(at: context.date),
+                                                    position: player.smoothPosition(at: context.date) + player.lyricsOffset,
                                                     phase: .active, tint: tint)
                                 }
                             } else {
+                                // Обычный LRC: вид строки задаёт только фаза по таймкоду.
                                 KaraokeLineView(line: line, nextTime: nextTime,
                                                 position: player.position,
-                                                phase: index < player.lyricIndex ? .past : .upcoming,
+                                                phase: index < player.lyricIndex ? .past
+                                                    : (index == player.lyricIndex ? .active : .upcoming),
                                                 tint: tint)
                             }
                         }
@@ -1316,10 +1322,13 @@ struct WordFlowLayout: Layout {
     }
 }
 
-/// Одна строка караоке: слова заливаются слева направо — сначала яркий край,
-/// затем слово целиком; текущее слово светится цветом обложки.
+/// Одна строка караоке. Два честных режима (v4.1.6):
+/// • enhanced LRC (`<mm:ss.xx>` у слов) — заливка по точным таймкодам каждого слова;
+/// • обычный `.lrc` — подсветка только по реальному таймкоду строки: активная строка
+///   целиком крупнее, белее и со свечением, прошедшие приглушены, будущие тусклее.
+/// Угадывания слов по количеству букв больше нет.
 struct KaraokeLineView: View {
-    enum Phase { case past, active, upcoming }
+    enum Phase: Equatable { case past, active, upcoming }
 
     let line: LyricLine
     let nextTime: Double?
@@ -1327,48 +1336,17 @@ struct KaraokeLineView: View {
     let phase: Phase
     let tint: Color
 
-    /// Опережение подсветки: LRC отмечает начало фразы, а звук доходит до уха
-    /// позже картинки — поэтому заливку ведём чуть раньше таймкода.
-    static let lead = 0.18
+    /// Реальные пословные тайминги есть только в enhanced LRC.
+    private var hasWordTiming: Bool { line.words.contains { $0.time != nil } }
 
     private var words: [LyricWord] {
         if !line.words.isEmpty { return line.words }
-        if line.text.isEmpty { return [LyricWord(text: "· · ·", time: nil)] }
         return line.text.split(separator: " ").map { LyricWord(text: String($0), time: nil) }
     }
 
-    /// Интервал до следующей строки — верхняя граница, дольше которой строка не поётся.
-    private var interval: Double? {
-        guard let nextTime, nextTime > line.time + 0.05 else { return nil }
-        return nextTime - line.time
-    }
-
-    /// Сколько реально длится пение строки. В обычном LRC между строками часто
-    /// проигрыш, а раньше заливка растягивалась на весь интервал t[i+1] − t[i]:
-    /// слова ползли по паузе и отставали от голоса. Теперь оценка по словам и буквам
-    /// (~0.33 с на слово, ~0.068 с на символ, среднее из двух), не больше 4.5 с
-    /// и не больше ~85% интервала до следующей строки (у коротких строк — 92%).
-    private var singingSpan: Double {
-        let wordCount = Double(max(1, words.count))
-        let charCount = Double(max(1, line.text.trimmingCharacters(in: .whitespaces).count))
-        let estimate = (wordCount * 0.33 + charCount * 0.068) / 2
-        var span = min(4.5, max(0.9, estimate))
-        if let interval {
-            let share = interval < 3 ? 0.92 : 0.82
-            span = min(span, max(0.45, interval * share))
-        }
-        return span
-    }
-
-    private var progress: Double {
-        switch phase {
-        case .past: return 1
-        case .upcoming: return 0
-        case .active:
-            // Старт на `lead` раньше таймкода, конец — ровно t[i] + singingSpan.
-            let span = max(0.2, singingSpan + Self.lead)
-            return min(1, max(0, (position + Self.lead - line.time) / span))
-        }
+    private var visibleText: String {
+        let trimmed = line.text.trimmingCharacters(in: .whitespaces)
+        return trimmed.isEmpty ? "· · ·" : trimmed
     }
 
     private var fontSize: CGFloat { phase == .active ? 21 : 15.5 }
@@ -1379,36 +1357,52 @@ struct KaraokeLineView: View {
 
     private var baseColor: Color {
         switch phase {
-        case .past: return .white.opacity(0.28)
-        case .upcoming: return .white.opacity(0.48)
-        case .active: return .white.opacity(0.45)
+        case .past: return .white.opacity(0.26)
+        case .upcoming: return .white.opacity(0.42)
+        case .active: return .white
         }
+    }
+
+    var body: some View {
+        Group {
+            if phase == .active && hasWordTiming {
+                wordFlow
+            } else {
+                Text(visibleText)
+                    .font(font)
+                    .foregroundStyle(baseColor)
+                    .multilineTextAlignment(.center)
+                    .shadow(color: phase == .active ? tint.opacity(0.55) : .clear,
+                            radius: phase == .active ? 9 : 0)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .animation(.easeInOut(duration: 0.22), value: phase)
+    }
+
+    /// Пословная заливка — только когда у слов есть настоящие таймкоды.
+    private var wordFlow: some View {
+        let fills = fractions
+        return WordFlowLayout(spacing: 5, lineSpacing: 4, fontSize: fontSize) {
+            ForEach(Array(words.enumerated()), id: \.offset) { pair in
+                wordView(pair.element.text, fill: fills[pair.offset])
+            }
+        }
+        .frame(maxWidth: .infinity)
     }
 
     /// Доля заливки каждого слова: 0 — ещё не спето, 1 — спето целиком.
     private var fractions: [Double] {
-        let p = progress
-        guard p > 0 else { return words.map { _ in 0 } }
-        if words.contains(where: { $0.time != nil }) {
-            return words.enumerated().map { index, word in
-                guard let start = word.time else { return p >= 1 ? 1 : 0 }
-                let end = wordEnd(index) ?? (start + 0.32)
-                return min(1, max(0, (position + Self.lead - start) / max(0.08, end - start)))
-            }
-        }
-        let total = words.reduce(0) { $0 + $1.weight }
-        guard total > 0 else { return words.map { _ in p } }
-        var cursor = 0.0
-        return words.map { word in
-            let start = cursor / total
-            cursor += word.weight
-            let end = cursor / total
-            return min(1, max(0, (p - start) / max(0.0001, end - start)))
+        words.enumerated().map { index, word in
+            guard let start = word.time else { return 0 }
+            let end = wordEnd(index) ?? (start + 0.32)
+            return min(1, max(0, (position - start) / max(0.08, end - start)))
         }
     }
 
-    /// Конец слова. Последнее слово не тянем до следующей строки через проигрыш:
-    /// максимум ~0.075 с на букву, но не больше интервала до следующей строки.
+    /// Конец слова: начало следующего, иначе ~0.075 с на букву, но не больше интервала
+    /// до следующей строки — так последнее слово не тянется через проигрыш.
     private func wordEnd(_ index: Int) -> Double? {
         if index + 1 < words.count, let next = words[index + 1].time { return next }
         guard let start = words[index].time else { return nil }
@@ -1417,27 +1411,17 @@ struct KaraokeLineView: View {
         return natural
     }
 
-    var body: some View {
-        let fills = fractions
-        WordFlowLayout(spacing: 5, lineSpacing: 4, fontSize: fontSize) {
-            ForEach(Array(words.enumerated()), id: \.offset) { pair in
-                wordView(pair.element.text, fill: fills[pair.offset])
-            }
-        }
-        .frame(maxWidth: .infinity)
-    }
-
     private func wordView(_ text: String, fill: Double) -> some View {
         ZStack(alignment: .leading) {
             Text(text)
                 .font(font)
-                .foregroundStyle(baseColor)
+                .foregroundStyle(.white.opacity(0.45))
             if fill > 0.01 {
                 Text(text)
                     .font(font)
-                    .foregroundStyle(phase == .active ? Color.white : Color.white.opacity(0.62))
+                    .foregroundStyle(.white)
                     .mask(alignment: .leading) { fillMask(fill) }
-                    .shadow(color: phase == .active ? tint.opacity(0.55) : .clear, radius: 7)
+                    .shadow(color: tint.opacity(0.55), radius: 7)
             }
         }
     }
