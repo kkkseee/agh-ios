@@ -47,7 +47,16 @@ AGH_LIGHT_OUT = ROOT / "extra_missing_light.txt"
 NEXTDNS_OUT = ROOT / "extra_nextdns_native.txt"
 STATS_OUT = ROOT / "stats.json"
 
-ADGUARD_RULE = re.compile(r"^\|\|([a-z0-9._-]+)\^")
+# Только «чистое» правило блокировки домена целиком: `||domain^` (допускается
+# якорь конца адреса `||domain^|`). Правила с модификаторами после `^`
+# (`$domain=…`, `$replace=…`, `$badfilter`, `$~script`, `$important`, `^*…`)
+# НЕ подходят: у них другой смысл (например `||youtube.com^$domain=kinotochka.club`
+# блокирует youtube только как встраиваемый плеер на чужом сайте), и превращать их
+# в голую блокировку всего домена нельзя — иначе уезжает весь YouTube, mail.ru,
+# drive.google.com, cloudfront.net.
+ADGUARD_RULE = re.compile(r"^\|\|([a-z0-9._-]+)\^\|?$")
+# Строка похожа на правило домена, но с модификатором — считаем такие, чтобы они были видны в stats.
+ADGUARD_RULE_WITH_MODIFIERS = re.compile(r"^\|\|[a-z0-9._-]+\^.+")
 HOSTS_LINE = re.compile(r"^(?:0\.0\.0\.0|127\.0\.0\.1|::1?|::)\s+([a-z0-9._-]+)$", re.I)
 BARE_DOMAIN = re.compile(r"^[a-z0-9]([a-z0-9._-]*[a-z0-9])?$", re.I)
 
@@ -98,8 +107,15 @@ def prune_redundant(domains: set[str]) -> tuple[set[str], int]:
     return kept, len(domains) - len(kept)
 
 
-def parse_adguard(text: str) -> set[str]:
+def parse_adguard(text: str) -> tuple[set[str], int]:
+    """Домены из правил вида `||domain^` и число пропущенных правил с модификаторами.
+
+    Правила с модификаторами после `^` (`$domain=`, `$replace=`, `$badfilter`,
+    `$~script`, `$important`, `^*…` и т.п.) строго пропускаются: у них условный
+    смысл, и как голая блокировка домена они ломают сайты.
+    """
     out: set[str] = set()
+    skipped = 0
     for line in text.splitlines():
         line = line.strip()
         if not line or line[0] in "!#":
@@ -109,7 +125,9 @@ def parse_adguard(text: str) -> set[str]:
             d = clean_domain(m.group(1))
             if d:
                 out.add(d)
-    return out
+        elif ADGUARD_RULE_WITH_MODIFIERS.match(line):
+            skipped += 1
+    return out, skipped
 
 
 def parse_domains(text: str) -> set[str]:
@@ -148,7 +166,7 @@ def parse_exclusions(text: str) -> set[str]:
 def main() -> int:
     print("Загружаю My🩷…", file=sys.stderr)
     my_text = fetch(MY_URL).decode("utf-8", "replace")
-    my_set = parse_adguard(my_text)
+    my_set, _ = parse_adguard(my_text)
 
     try:
         muse_script = fetch(MUSE_SCRIPT_URL).decode("utf-8", "replace")
@@ -175,10 +193,16 @@ def main() -> int:
     for sid, title, url, fmt in SOURCES:
         print(f"Загружаю {title}…", file=sys.stderr)
         raw = fetch(url).decode("utf-8", "replace")
-        found = parse_adguard(raw) if fmt == "adguard" else parse_domains(raw)
+        skipped = 0
+        if fmt == "adguard":
+            found, skipped = parse_adguard(raw)
+        else:
+            found = parse_domains(raw)
         fresh = {d for d in found if not covered(d) and not excluded(d)}
         per_source[sid] = {"title": title, "url": url, "in_source": len(found),
                            "already_in_my": len(found) - len(fresh), "new": len(fresh)}
+        if skipped:
+            per_source[sid]["modifier_rules_skipped"] = skipped
         agh_rules.update(fresh)
         if sid != "hagezi-tif":
             light_rules.update(fresh)
@@ -196,6 +220,8 @@ def main() -> int:
         f"! Generated: {generated}",
         "! Источники: HaGeZi Native Apple/LG webOS/Windows/Xiaomi, HaGeZi TIF,",
         "!   AdGuard DNS filter, AdGuard Russian, Phishing Army, NoCoin (криптомайнеры).",
+        "! Берутся только правила `||domain^`; правила с $модификаторами ($domain=,",
+        "!   $replace=, $badfilter, $~script, $important и др.) пропускаются целиком.",
         "! Из каждого источника вычтены домены (и поддомены), уже покрытые",
         "!   My🩷 (wewwwr/AdblockMuse/my_custom_blocklist_agh.txt), и EXCLUSIONS.",
         "! Сборка: https://github.com/kkkseee/agh-ios/blob/main/blocklist/build_extra.py",
@@ -211,6 +237,8 @@ def main() -> int:
         "! Источники: HaGeZi Native Apple/LG webOS/Windows/Xiaomi, AdGuard DNS filter,",
         "!   AdGuard Russian, Phishing Army, NoCoin. Без HaGeZi TIF — он добавляет сотни тысяч",
         "!   правил и заметно ест RAM на Flint 4.",
+        "! Берутся только правила `||domain^`; правила с $модификаторами ($domain=,",
+        "!   $replace=, $badfilter, $~script, $important и др.) пропускаются целиком.",
         "! Из каждого источника вычтены домены (и поддомены), уже покрытые My🩷,",
         "!   и EXCLUSIONS.",
         "! Сборка: https://github.com/kkkseee/agh-ios/blob/main/blocklist/build_extra.py",

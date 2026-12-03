@@ -1,12 +1,14 @@
 ! Title: agh-ios — умный доп-список, лёгкий (без TIF, без дублей с My🩷)
-! Generated: 2026-12-03 14:35 UTC
+! Generated: 2026-12-03 15:19 UTC
 ! Источники: HaGeZi Native Apple/LG webOS/Windows/Xiaomi, AdGuard DNS filter,
 !   AdGuard Russian, Phishing Army, NoCoin. Без HaGeZi TIF — он добавляет сотни тысяч
 !   правил и заметно ест RAM на Flint 4.
+! Берутся только правила `||domain^`; правила с $модификаторами ($domain=,
+!   $replace=, $badfilter, $~script, $important и др.) пропускаются целиком.
 ! Из каждого источника вычтены домены (и поддомены), уже покрытые My🩷,
 !   и EXCLUSIONS.
 ! Сборка: https://github.com/kkkseee/agh-ios/blob/main/blocklist/build_extra.py
-! Rules: 2019
+! Rules: 1923
 ||02fcw-9ws-qzkz-e3nea-02122026-aa.pages.dev^
 ||06edr-jro-v3uf-f6ur0-02122026-aa.pages.dev^
 ||08626436372522.weebly.com^
@@ -72,7 +74,6 @@
 ||31.14.252.148^
 ||344n1h.konto-393so2.pl^
 ||37.1.213.100^
-||37.1.217.113^
 ||37.220.26.135^
 ||37.220.26.136^
 ||37.220.26.137^
@@ -87,7 +88,6 @@
 ||4z6d2u4uu.com^
 ||5.61.55.143^
 ||506dex.com^
-||52.210.16.150^
 ||54.222.186.106^
 ||57.128.71.215^
 ||57812.sbs^
@@ -130,7 +130,6 @@
 ||9ieal-s2o-o6x5-d8m6v-02122026-aa.pages.dev^
 ||9m209-7xv-kdeq-m29od-02122026-aa.pages.dev^
 ||a-ppre-ciationvinth4-dpnacodbo2u6.edgeone.dev^
-||a.thealloha.club^
 ||a1-e27.pages.dev^
 ||aaaa-dpgodbdatwe4.edgeone.dev^
 ||aar2axdd3.com^
@@ -162,7 +161,6 @@
 ||adobeshareonline.icu^
 ||adstkvz.icu^
 ||adsyndication.msn.com.nsatc.net^
-||adultswim.com^
 ||adverse-green-ysrra3ne-dppbii4fol9s.edgeone.dev^
 ||afternoonseat.com^
 ||agajnkcspilqz.space^
@@ -201,7 +199,6 @@
 ||alertmanager.k8s.garwan.io^
 ||alevvdcepehbm.space^
 ||alfobet-net.pages.dev^
-||alicdn.com^
 ||alijoya.com^
 ||allegro-lokalnie.52gao3828f.cc^
 ||allegro-lokalnie.its77.cfd^
@@ -229,11 +226,9 @@
 ||aminaodenthal.com^
 ||ammar-profit-roas-calc-dpv6x3lmbum2.edgeone.dev^
 ||amullainvised.com^
-||analnoe.tv^
 ||anchor-tn.com^
 ||ancient-magenta-raahb6ks-dp7k2anuwxyb.edgeone.dev^
 ||angry-yellow-mjkbk18e-dpbj2dg6wkxu.edgeone.dev^
-||animebox.com.ua^
 ||anjoubyliner.rest^
 ||anonymous-pink-dyhznsul-dpj9o4qz089t.edgeone.dev^
 ||apeffwzvzqpks.online^
@@ -257,7 +252,6 @@
 ||atualizacaoempresarial.app^
 ||ausr3-nux-na2x-gjukk-02122026-aa.pages.dev^
 ||ava-trade.top^
-||aviasales.ru^
 ||awake-ivory-ac7qed8p-dp32eqqufklv.edgeone.dev^
 ||aware-amethyst-chjpnzfu-dpw6dqyyy4ji.edgeone.dev^
 ||aware-gray-hk1npodm-dp2ng5r2nwfo.edgeone.dev^
@@ -270,7 +264,6 @@
 ||axumchain-dpsxkj35pmjb.edgeone.dev^
 ||ayralo.click^
 ||b-0auth.com^
-||b.penzainform.ru^
 ||babeannex.work^
 ||bacanix-ai.net^
 ||back-chocolate-usiby7ql-dp0ovqbyd70o.edgeone.dev^
@@ -278,7 +271,6 @@
 ||balboadighted.cfd^
 ||baliroyale.com^
 ||banatentheos.com^
-||banggood.com^
 ||bauuabwbwb-dpu8th9h7p56.edgeone.dev^
 ||bbb0b3491e.com^
 ||bbl1j-ly5-9li5-0hpnj-02122026-aa.pages.dev^
@@ -291,7 +283,6 @@
 ||belontex.com^
 ||beneficios.solicitatucredionline.click^
 ||benevoracare.com^
-||beseed.ru^
 ||bestowner-dpmkd8ocnafm.edgeone.dev^
 ||better-lime-jsrfdw6g-dpfhd93ofq33.edgeone.dev^
 ||bewildered-orange-c16cuelr-dp7mzjnuvbjf.edgeone.dev^
@@ -304,7 +295,6 @@
 ||biological-plum-d7zoaczi-dp9vhxle38ma.edgeone.dev^
 ||birdskeeper.com^
 ||bitrinoka.net^
-||biz.ua^
 ||bizarre-apricot-n2wkwpli-dpnst2k346gt.edgeone.dev^
 ||black7104.github.io^
 ||blackladderhoodie-dpd1syv6844m.edgeone.dev^
@@ -314,7 +304,6 @@
 ||boisterous-torte-1e9e60.netlify.app^
 ||bomboclaaat-dp8tpc5cvjfk.edgeone.dev^
 ||bored-harlequin-wcwz2ln9-dpts4g52qsjh.edgeone.dev^
-||bp.blogspot.com^
 ||bpbriictmvhdk.site^
 ||bradesco.atualizarnetempresa.app^
 ||brandings.kanobu.ru^
@@ -351,7 +340,6 @@
 ||capable-paletas-24b0a5.netlify.app^
 ||capitalist-rose-jm43rf80-dpsw36w3exqj.edgeone.dev^
 ||car-auction-dp5l1udghido.edgeone.dev^
-||car.ru^
 ||carlistcoiners.cyou^
 ||carpv2.pages.dev^
 ||casual-coral-srdagofs-dp5rmyp551k5.edgeone.dev^
@@ -360,7 +348,6 @@
 ||cclzdxkstjtej.site^
 ||ccotss.pages.dev^
 ||ccuxlvjdzexas.space^
-||cdn.lottielab.com^
 ||cdnbea.cc^
 ||celestialtechdev.surf^
 ||central-yellow-xjloltjb-dpps3mmfe36e.edgeone.dev^
@@ -378,7 +365,6 @@
 ||cheerful-turquoise-f4j5tp7i-dp8k589sez4o.edgeone.dev^
 ||chicken-road-game2.pages.dev^
 ||chimerical-kleicha-344a12.netlify.app^
-||china.com^
 ||chosen-turquoise-adbvrjac-dppv6zlcd807.edgeone.dev^
 ||chouqian-dpmazfijchzk.edgeone.dev^
 ||cidersnanga.com^
@@ -397,7 +383,6 @@
 ||cloud-itrust-access.square.site^
 ||cloud-renew-aaa7.atl1.digitaloceanspaces.com^
 ||cloud-speicher-team.storage.googleapis.com^
-||cloudfront.net^
 ||club-finder-dpt0icknplht.edgeone.dev^
 ||clumsy-chocolate-w7fuita6-dp6v580wj8hi.edgeone.dev^
 ||cmomssc.co^
@@ -411,7 +396,6 @@
 ||colorful-salmon-xt67onou-dpqfmyquqkpw.edgeone.dev^
 ||coloured-coral-ee7ufiey-dpdqvlnzifm4.edgeone.dev^
 ||combative-coffee-3qflng6j-dpwp48djrrmw.edgeone.dev^
-||comedy-radio.ru^
 ||coming-lime-jarwldu5-dp31r2sn6wc2.edgeone.dev^
 ||compact-coral-ncokx0wq-dpqus10j7xow.edgeone.dev^
 ||comparable-tan-dxsxaygz-dp4r28x6h3og.edgeone.dev^
@@ -470,10 +454,8 @@
 ||cwltsvl.com^
 ||cy461-tep-lo94-7uszg-02122026-aa.pages.dev^
 ||cycczbqottqck.online^
-||d.drive.ru^
 ||d44087341-rgb.github.io^
 ||dailybeauty.sbs^
-||dailymotion.com^
 ||daqzelo-mpt-felvuri-r9x6me75.pages.dev^
 ||dashboard.coinbase-secured.com^
 ||dau7u-kdy-fwme-350im-02122026-aa.pages.dev^
@@ -492,7 +474,6 @@
 ||dentgridora.pro^
 ||desirable-olive-df1snzf7-dp0ljg0p49ct.edgeone.dev^
 ||desxvg.elr.workers.dev^
-||detaly.co.il^
 ||determined-indigo-sw27sipu-dp3kcqc3577r.edgeone.dev^
 ||developed-amber-xrkvapyg-dpvn3uvmia7r.edgeone.dev^
 ||devoted-amaranth-ywridevb-dp8cw9b6sxwy.edgeone.dev^
@@ -561,7 +542,6 @@
 ||dreadful-tomato-2xeddxsu-dpdgittquiov.edgeone.dev^
 ||dreamy-raindrop-9178d7.netlify.app^
 ||drimvost-biz-trandbash-yuleli.pages.dev^
-||drive.google.com^
 ||driving-lavender-yzjxaokz-dpniv69w94xj.edgeone.dev^
 ||drulzen.vip^
 ||drvaishalijagtappune-dpmgnluleo2l.edgeone.dev^
@@ -581,20 +561,17 @@
 ||dymdnyeyjejte-dpeyv6bkxd4j.edgeone.dev^
 ||dyunako-dpeddxnkdvjt.edgeone.dev^
 ||e-archive.pages.matrix-test.swedwise.se^
-||e1.ru^
 ||e4yq6-c2o-ihew-vd59s-02122026-aa.pages.dev^
 ||eager-green-hqgz7fs2-dpc61iighmiq.edgeone.dev^
 ||eastern-silver-pvj9yy89-dpp269doik6u.edgeone.dev^
 ||ebayreviewa.com^
 ||ebisutofu.com^
-||echo.msk.ru^
 ||ecloud.e-tabs.com^
 ||ecocideclypeibryony.cyou^
 ||ecofly-flight-dealsmn.pages.dev^
 ||economia-em-grafos-dp1lwwsr3k0u.edgeone.dev^
 ||ecoraitalia.com^
 ||effins.space^
-||ekabu.ru^
 ||eldest-chocolate-1sneunco-dpa2oopza1mc.edgeone.dev^
 ||eldorado-dp16zfmmn5b6.edgeone.dev^
 ||electoral-emerald-lhnfmcgr-dp7w0ysukbsw.edgeone.dev^
@@ -602,7 +579,6 @@
 ||eligible-blue-mefgbqsv-dpci16degc0t.edgeone.dev^
 ||elvuron.click^
 ||embarrassing-amaranth-o9hu2leg-dpnnpl7t7y4s.edgeone.dev^
-||embed-cdn.gettyimages.com^
 ||emf-sodec.com^
 ||empire-market-dpf15xpee6jj.edgeone.dev^
 ||empty-apricot-zdq6o4up-dpjqavuy9ns5.edgeone.dev^
@@ -653,15 +629,12 @@
 ||facebook-login-web.github.io^
 ||facebook-password-verify-user-watch3.ph^
 ||facemaxx-dpzz14mht4f2.edgeone.dev^
-||fairfax.com.au^
 ||faithful-yellow-dfsvn1ks-dpnnj18aow0q.edgeone.dev^
 ||faizanecom-dp4k4gkrtvxs.edgeone.dev^
 ||falenaro.com^
 ||famous-tan-kdjs4qu5-dp6tew3030um.edgeone.dev^
 ||far-amaranth-urpndgsz-dpho8r19hrha.edgeone.dev^
 ||far-red-gzg4yjez-dpisvdw9oqmn.edgeone.dev^
-||fastpic.ru^
-||fastpicc.ru^
 ||fat-olive-u5scv0l3-dphys7quy1fi.edgeone.dev^
 ||faveolioutcant.click^
 ||favourite-fuchsia-stzrindh-dpyz7xcvyg0t.edgeone.dev^
@@ -680,7 +653,6 @@
 ||financeexpeditestudio.com^
 ||financiando.org^
 ||findsgallah.cfd^
-||firepic.org^
 ||fitmeshary.top^
 ||fitotcinci.casa^
 ||fixed-maroon-4wjz9a74-dp7smi120qex.edgeone.dev^
@@ -697,7 +669,6 @@
 ||fmky6p.com^
 ||fnqgnklixaojr.website^
 ||fond-pink-yuvkwwyi-dprszc8t5ec1.edgeone.dev^
-||footbolka.ru^
 ||foramrussian.cyou^
 ||formal-red-lklfjhdf-dpwz0bctswqz.edgeone.dev^
 ||formartens.com^
@@ -706,8 +677,6 @@
 ||forthcoming-white-f28fp4rd-dpfly1tsef7k.edgeone.dev^
 ||fortunate-ivory-4x07bclt-dpayrh7yg6p9.edgeone.dev^
 ||forward-sapphire-9ttjk9v7-dpcheuo675jd.edgeone.dev^
-||fotkidepo.ru^
-||fotos.ua^
 ||foxglovesinrio.com^
 ||fpiizbxejagwk.site^
 ||frail-crimson-sf2mesby-dpp30lkh9u5f.edgeone.dev^
@@ -731,12 +700,10 @@
 ||g7inu-vou-r96q-i72y3-02122026-aa.pages.dev^
 ||galanasrenne.cfd^
 ||galrder.elr.workers.dev^
-||gamedl.ru^
 ||gamerx-dp38dmnmwsvf.edgeone.dev^
 ||ganobet.uno^
 ||garramen.com^
 ||gayniedg.com^
-||gba.guru^
 ||gentle-fire-e81c.njnfeeendivolka.workers.dev^
 ||gentle-lily-30733e.netlify.app^
 ||geos.boutique^
@@ -746,7 +713,6 @@
 ||ghiscausae.com^
 ||ghjlpclugjg.com^
 ||giant-lavender-qu0t6bp7-dpnomfmrfxe0.edgeone.dev^
-||gig-games.net^
 ||gigantic-crimson-ilo7c4xj-dpo34txm72c6.edgeone.dev^
 ||giggastroisgeil-dprpkhuovveu.edgeone.dev^
 ||gimbripangaraspeil.cfd^
@@ -764,8 +730,6 @@
 ||goldladderhoddie-dpd5aeuf6yko.edgeone.dev^
 ||goljrhzbcyngy.site^
 ||gomitprolu.casa^
-||goo.gl^
-||goodshop.com.ua^
 ||google-drive-jp.com^
 ||google-zpnoyy.onyxcaotings.com^
 ||gorgeous-gray-n42fr6l0-dp5nmxgjgf6i.edgeone.dev^
@@ -808,7 +772,6 @@
 ||healthy-orange-wy5sj4zx-dpz13nvkdk8v.edgeone.dev^
 ||heatherocean.info^
 ||hejaxuhi.com^
-||hellywood.ru^
 ||help-lgerr-start.pages.dev^
 ||helpcenteraple.tempurl.host^
 ||helpful-coral-ks0oj6lg-dpqstnzkd5gf.edgeone.dev^
@@ -837,7 +800,6 @@
 ||howlstrompslocals.cyou^
 ||hqhvvaymh.com^
 ||hrnpnvg.com^
-||hronika.info^
 ||hstbvyn.com^
 ||https-filtering-check.adtidy.org^
 ||hu68w-9q8-99od-p73y0-02122026-aa.pages.dev^
@@ -857,8 +819,6 @@
 ||hyth.io^
 ||hzbet-n31-vlfs-5ss88-02122026-aa.pages.dev^
 ||hzcyzyqhwsxbr.website^
-||i.ibb.co^
-||i.imgur.com^
 ||icloud-a-in.com^
 ||icloud-p.com^
 ||icompute.pages.dev^
@@ -872,7 +832,6 @@
 ||iirgds.ucsdachstol.pl^
 ||ikeaoutletdiscounts.com^
 ||illegal-amaranth-ezr7sua7-dphjyj5pnf7x.edgeone.dev^
-||image.dhgate.com^
 ||imbralacta.casa^
 ||imerchantdirect.com^
 ||impressed-black-kpddyi6x-dpbxb8ec7nkq.edgeone.dev^
@@ -968,13 +927,11 @@
 ||kervumo-vazlori-damzelo.pages.dev^
 ||kfjnnbipaiwzt.space^
 ||kind-blush-7zbghmik-dpdpg7nu0r4z.edgeone.dev^
-||kinoglobus.at.ua^
 ||kira-hk-dp6ixo6rpotl.edgeone.dev^
 ||klanledge.com^
 ||knowledgeable-begin-108144.framer.app^
 ||known-apricot-ubcmqrln-dpkptpzuoef7.edgeone.dev^
 ||known-olive-eke6jy7a-dpeksk64idyj.edgeone.dev^
-||kodik.info^
 ||kolbaop.top^
 ||kopigrj-dps18qja6qbx.edgeone.dev^
 ||koreanarcade.com^
@@ -985,9 +942,7 @@
 ||kstc.systems^
 ||ktmkpxh.com^
 ||ktn1ye2ky-bcbqjzi21y-10928486146-77gbiomkusg9-85g4zh3.pages.dev^
-||kufar.by^
 ||kumquatniter.click^
-||kursovik.kz^
 ||kuzmero-vemlavi-zorkelo.pages.dev^
 ||kynqe-nii-kjbr-6ktyd-02122026-aa.pages.dev^
 ||kzkwlixvlpczm.website^
@@ -1006,7 +961,6 @@
 ||larp44-dpjjku451z3w.edgeone.dev^
 ||lastdiamond.pro^
 ||late-purple-2dgflbb2-dpjhsfm6yi9b.edgeone.dev^
-||layer-in-image.prom.app.sberdevices.ru^
 ||lazkavi-dormelo-vemzari.pages.dev^
 ||lbjgrjxrcfzgm8b.rest^
 ||ld75e-ow8-e0dx-kgot1-02122026-aa.pages.dev^
@@ -1055,13 +1009,10 @@
 ||m-b.systems^
 ||m.2258abc.com^
 ||m.ifitrun.com^
-||m.kinolot.com^
 ||m2zpf-o4p-wjr3-nd7jx-22-11-2026-aa.pages.dev^
-||magaz.global^
 ||magic-black-zslwvyk9-dpujz7jojxn1.edgeone.dev^
 ||magnetic-crimson-kkdg7erz-dp4eiu6cf38f.edgeone.dev^
 ||mail-google.support^
-||mail.ru^
 ||makobooking.com^
 ||mali-samaj-bhinmal-edgeone-2-dp8gsrg3v98u.edgeone.dev^
 ||managing-white-chcuakfc-dpk061d03tbv.edgeone.dev^
@@ -1104,7 +1055,6 @@
 ||maxis-yes.biz.id^
 ||maxis-yes.web.id^
 ||maxodeloraki.life^
-||maxpark.com^
 ||maxtopupz-dpetxt9vkvv6.edgeone.dev^
 ||mbolfmybpcgrj.space^
 ||mcallenexcavation.com^
@@ -1153,12 +1103,10 @@
 ||mnxmyozesdeuy.website^
 ||moderate-gold-t7gftjmg-dp5of3g3ew0j.edgeone.dev^
 ||modest-purple-1xmsalss-dp5aiqi05lfl.edgeone.dev^
-||moevideo.net^
 ||mohdk.pages.dev^
 ||mohitdebta.github.io^
 ||monacotobi.com^
 ||monetary-emerald-hkcdretj-dpuekl4ch9nd.edgeone.dev^
-||monna2.top^
 ||monsitevtc.org^
 ||morbravzunquendrix-xelqelplavath-nexorith.pages.dev^
 ||morplavexanthorium-zunqeldrath-bravquendrix-xelor.pages.dev^
@@ -1171,7 +1119,6 @@
 ||mute-plum-o2of053t-dpl2gl2pq7o3.edgeone.dev^
 ||my.domain^
 ||mybelook.com^
-||mydirtyhobby.com^
 ||mydpd.eqeum.top^
 ||mydpd.zpdfr.help^
 ||mymaxis-i.my.id^
@@ -1201,7 +1148,6 @@
 ||native-purple-c8j7h2u0-dpn8zqxbpr90.edgeone.dev^
 ||natural-amaranth-rbqcbwlg-dp55odq3wuxh.edgeone.dev^
 ||naughty-aqua-venhg1hw-dpze0zymwr9r.edgeone.dev^
-||naydex.net^
 ||near-emerald-kux1soa6-dp1ctfoak2b1.edgeone.dev^
 ||neat-coffee-xf5cmvow-dpvx49x2f8sd.edgeone.dev^
 ||nebackdextrinjarsful.cyou^
@@ -1213,7 +1159,6 @@
 ||netflix-clone-zeta-swart.vercel.app^
 ||netflixsupport.help^
 ||new-amaranth-ulgab5kt-dpx2lgi1rtvv.edgeone.dev^
-||newsland.com^
 ||newsletter-transaction-share.xyz^
 ||newteamchat-dp30k6ei0xpr.edgeone.dev^
 ||nexbrundralenthis-qelzavolix-morquazex-plathor.pages.dev^
@@ -1279,7 +1224,6 @@
 ||olonadeabiodun44-glitch.github.io^
 ||olympic-indigo-vhvdbiu2-dpz0bi363gh6.edgeone.dev^
 ||om-rgb-hub.github.io^
-||on-line.spb.ru^
 ||online-cloud-user-organic.xyz^
 ||online-signin.github.io^
 ||online.2024kn.workers.dev^
@@ -1316,7 +1260,6 @@
 ||parental-olive-euddeq89-dpui575zi7oy.edgeone.dev^
 ||parentlinkportal.com^
 ||parmartoppers-dpq3cmc72mns.edgeone.dev^
-||partners.walla.co.il^
 ||passing-indigo-t44hkucg-dptb04qwpaxn.edgeone.dev^
 ||patricemikiosteamwo41b7a.myclickfunnels.com^
 ||paymentpop.com^
@@ -1324,7 +1267,6 @@
 ||paypal.com-support-cgi-bin-account-helpweb-help.old.prodrivers.eu^
 ||paypal.com-us.cgi-bin.webscr.cmd-login-submitdispatch.5885d80a13c0db1f5d8063d3faee8d0b7d80a13c0db1f5d8063d3f.qubetracker.com^
 ||paypal.com.cgi-bin.cmd.login-submit.dispatch.5885d80a13c0db1f8e263663d3faee8db2b24fervtvtb45n7b84f.rodjagalli.com^
-||pc-software.ru^
 ||pduslwkmxvrkb.website^
 ||pdzh8-l9x-0jr3-ol31c-02122026-aa.pages.dev^
 ||pembatalan-pinjaman-paylater.netlify.app^
@@ -1345,14 +1287,10 @@
 ||pjchatempresa.com^
 ||pl-oferta492017.sbs^
 ||pl-rozwiazaniacyfrowe.com^
-||pl.ua^
-||pladform.ru^
 ||plan-lekcji-dpqsrdualie4.edgeone.dev^
 ||planned-aqua-ldurdv9h-dp8ktkozbkjt.edgeone.dev^
 ||plantcoveika.info^
 ||plantedschism.cyou^
-||player.twitch.tv^
-||playreplay.me^
 ||playstore-google.click^
 ||playstore-google.info^
 ||plazbrundravix-xelmorquenthis-zunqelath-nexdral.pages.dev^
@@ -1445,7 +1383,6 @@
 ||rare-rose-sbcimzq6-dpb85oq08v0b.edgeone.dev^
 ||ratty-maroon-tekmo2kd-dp39eljy3rjd.edgeone.dev^
 ||ravkumo-kelvori-zadmelo.pages.dev^
-||razlozhi.ru^
 ||rbgwddhjmkygd.online^
 ||rbikfhwmrwwyg.site^
 ||re-eldorado-dpinq2ju1ljx.edgeone.dev^
@@ -1457,7 +1394,6 @@
 ||recipepathora.pro^
 ||redrockarchitectureusa.com^
 ||refeelflavedo.com^
-||region.dfs.ivi.ru^
 ||related-coffee-kt4e0sms-dpxa2rzj0hee.edgeone.dev^
 ||relative-silver-clwsim77-dpodevwzubz6.edgeone.dev^
 ||relative-turquoise-dgsmz2ey-dpgi4a1yytk3.edgeone.dev^
@@ -1469,7 +1405,6 @@
 ||renewed-gold-j2nvdfdo-dpeq26jtj1pu.edgeone.dev^
 ||renninascotspulicid.cyou^
 ||renovaecopecas.vercel.app^
-||rentalcars.com^
 ||rep-x-dprj30kehylp.edgeone.dev^
 ||repulsive-apricot-djwqif2s-dpa0xohcjifl.edgeone.dev^
 ||reserd.space^
@@ -1511,7 +1446,6 @@
 ||rtmyrhdfbzsmk.com^
 ||rtyfghb.cfd^
 ||rubber-orange-jscqoe0a-dplbxnons689.edgeone.dev^
-||rublacklist.net^
 ||rude-fuchsia-10d6e8vw-dpmjkeiiiw3x.edgeone.dev^
 ||rural-bronze-rskktqw1-dpvb2mcpqmfe.edgeone.dev^
 ||rusliyi.space^
@@ -1540,14 +1474,10 @@
 ||select-amber-qua2jv9c-dpnd5spg7ew7.edgeone.dev^
 ||selective-turquoise-8p7wligm-dpolrz6fwtbd.edgeone.dev^
 ||selfish-tan-wmcqsatr-dpift0bwmdst.edgeone.dev^
-||semmi.ru^
 ||sensible-lavender-rv8b7g3v-dpvidsae8skq.edgeone.dev^
 ||seowithibrar1-dp39ebcr85wp.edgeone.dev^
-||serialo.net^
-||serpens.nl^
 ||sevensacraments-dpqb04bm41ot.edgeone.dev^
 ||severe-white-3vwht10n-dpj0xidyb14q.edgeone.dev^
-||sez.vporno.video^
 ||sfbz8-n71-8o2k-rijqg-02122026-aa.pages.dev^
 ||sfjackets.com^
 ||sfsefg44-dphyz1g2v0k0.edgeone.dev^
@@ -1562,7 +1492,6 @@
 ||shopee7734.blogspot.com^
 ||shopee9987.blogspot.com^
 ||shunsthulia.com^
-||sibmama.ru^
 ||sick-azure-vob6tvqu-dpr0krch6dk6.edgeone.dev^
 ||sierralter.casa^
 ||silent-moccasin-ss3mvfrc-dpxj8gfmgnpb.edgeone.dev^
@@ -1570,7 +1499,6 @@
 ||similar-aqua-zhem1gvx-dprtl8h305pf.edgeone.dev^
 ||similar-lime-rc1dthv2-dpp58l0oq1ia.edgeone.dev^
 ||single-copper-4cy7xrga-dpmn3ttord3v.edgeone.dev^
-||sinoptik.ua^
 ||sistemsaktibanget.pages.dev^
 ||skeypika.rest^
 ||skii24.live^
@@ -1619,8 +1547,6 @@
 ||sp5ct12-lomkari-biz.pages.dev^
 ||sp5ct12-vemkaro-biz-fwt.pages.dev^
 ||spatial-salmon-q9ser3jh-dp8l3sa108xm.edgeone.dev^
-||spdmpgcdn.com^
-||spec.pitomec.ru^
 ||spectacular-purple-2p3eitq8-dpgvofsbcayo.edgeone.dev^
 ||spicywithsayo92q.pages.dev^
 ||spiegreleg.casa^
@@ -1642,7 +1568,6 @@
 ||stale-lime-iaolnskj-dp2gt56skag8.edgeone.dev^
 ||stasimajacket.cfd^
 ||static-ivory-etnladja-dpfxc9emjr0y.edgeone.dev^
-||staticflickr.com^
 ||statutory-bronze-q6es9zqj-dpieispv8hmt.edgeone.dev^
 ||steabgua.shop^
 ||steep-green-y1vdcd1k-dpoxtufunbrh.edgeone.dev^
@@ -1652,8 +1577,6 @@
 ||stemation-dpfwhx03ny86.edgeone.dev^
 ||stemation-dpnistj5tp0t.edgeone.dev^
 ||stingy-blush-lpw3sdth-dp8pxbri9ib3.edgeone.dev^
-||strichka.com^
-||studio7.com.ua^
 ||studiodesigner.pro^
 ||stupid-crimson-p9wlnnxt-dp93hnpe7cfm.edgeone.dev^
 ||subdualparged.click^
@@ -1683,7 +1606,6 @@
 ||swlpddn.com^
 ||syedjarrarofficial.github.io^
 ||systematic-bronze-jypgkens-dp4u6kgumu47.edgeone.dev^
-||t.66.ru^
 ||t.nude-moon.com^
 ||t0pft-43q-jruw-j7yib-02122026-aa.pages.dev^
 ||tahsigeome.casa^
@@ -1704,9 +1626,7 @@
 ||terrellcommercialroofing.com^
 ||terrible-amber-tqflgr2h-dp6qymmph9h0.edgeone.dev^
 ||territorial-silver-9q9dqpwb-dpayibcp4cho.edgeone.dev^
-||tes-game.ru^
 ||testlanigs.blogspot.com^
-||tests24.su^
 ||tetnaybu10ty.netlify.app^
 ||teveo.savora.best^
 ||tfcpb-ezn-rw4z-ewqe1-02122026-aa.pages.dev^
@@ -1738,7 +1658,6 @@
 ||titlikebifrostwiddy.cfd^
 ||tjcr45795281.pro^
 ||tjpgfjnfrqbpq.website^
-||tn.porngo.xxx^
 ||toitpinax.click^
 ||toptalentsz.blogspot.com^
 ||traditional-orange-rijzsva7-dpy7hf6fiz4p.edgeone.dev^
@@ -1780,9 +1699,7 @@
 ||tts-transair.netlify.app^
 ||tube.u2024c.workers.dev^
 ||tubular-horse-4bbdfe.netlify.app^
-||turbopages.org^
 ||turundusinimene.ee^
-||tv.zombie-tv.org^
 ||tvanqxnr.shop^
 ||tvnqipync.com^
 ||tvrzsfd.sbs^
@@ -1847,10 +1764,6 @@
 ||vestigeholily.com^
 ||vexmorplendralis-quazundolarium-brunxaventhorius-qeltrax.pages.dev^
 ||vh22644.vh.net.pl^
-||videoigr.net^
-||videomore.ru^
-||videoseed.ru^
-||videostrip.com^
 ||villainizi.casa^
 ||vinimanimo.com^
 ||visible-apricot-a0njnxdc-dpxn6nh0dtke.edgeone.dev^
@@ -1860,7 +1773,6 @@
 ||vnqzamdvalhvk.site^
 ||vocaspai.space^
 ||vocational-copper-fso8c25z-dp8qy2xl9btf.edgeone.dev^
-||voip-shop.ru^
 ||vojrkbqkhgtme.online^
 ||voluminous-fuchsia-mwxazt3b-dp7jbvdfpklh.edgeone.dev^
 ||voluminous-rose-px1nsfjw-dpvud7mo5wpu.edgeone.dev^
@@ -1872,7 +1784,6 @@
 ||vurmarn-biz-plandveth-yulbash.pages.dev^
 ||vustrel-bizz-plomkar-drenvix.pages.dev^
 ||vyekmahherpns.online^
-||vyksarf.ru^
 ||wabifacto.com^
 ||wackighuqaposf.com^
 ||wai.systems^
@@ -1883,7 +1794,6 @@
 ||web-uphld-log.square.site^
 ||webmaillch.codeberg.page^
 ||wee-rose-ckf9byae-dp3pzhrwvw8n.edgeone.dev^
-||week.news^
 ||weekly-violet-mixv1y0b-dplowsmfphyk.edgeone.dev^
 ||well-aqua-ydvi903t-dpjfwzr04xeb.edgeone.dev^
 ||werivu.com^
@@ -1955,13 +1865,11 @@
 ||xx02d-3g3-487i-iojwm-02122026-aa.pages.dev^
 ||xxjlzxrqxzebk.site^
 ||xxt-birthday-174-dpcmi40etahk.edgeone.dev^
-||xxx-tracker.com^
 ||xzooijyamgudj.online^
 ||y8w2f1-1me006kno-arcadawebapps2.vercel.app^
 ||yajx5-p24-9gps-231j2-02122026-aa.pages.dev^
 ||yana-magical-adventures.com^
 ||yapsterdrafted.com^
-||yapx.ru^
 ||yasirkhizra-dpsj2qbptzm8.edgeone.dev^
 ||yeasty-olive-vob6iuto-dpg9x43vjs2n.edgeone.dev^
 ||yemekina.com^
@@ -1972,7 +1880,6 @@
 ||youngbonnet.com^
 ||youngest-crimson-3t5p2qgp-dpsuuun34iwi.edgeone.dev^
 ||youngest-green-4pwdkmnm-dp4ezhgnq01d.edgeone.dev^
-||youtube.com^
 ||ypfxw-djs-2s33-pbj5v-02122026-aa.pages.dev^
 ||yqcchhm.com^
 ||ysamarlopez.online^
@@ -2011,7 +1918,6 @@
 ||zmediaai.com^
 ||zogrrmot.shop^
 ||zonadigitalbncr.syscrv2.com^
-||zoomdecorate.rambler.ru^
 ||zoophagous-tomato-sq0udzzm-dp95wuagy6w2.edgeone.dev^
 ||zovagolo.com^
 ||zovwd-gik-cs97-egah7-02122026-aa.pages.dev^

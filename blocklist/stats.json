@@ -1,6 +1,6 @@
 {
-  "generated_at": "2026-12-03T14:35:03Z",
-  "generated_note": "2026-12-03 14:35 UTC",
+  "generated_at": "2026-12-03T15:19:13Z",
+  "generated_note": "2026-12-03 15:19 UTC",
   "my_list_url": "https://raw.githubusercontent.com/wewwwr/AdblockMuse/main/my_custom_blocklist_agh.txt",
   "my_rules": 735288,
   "exclusions": [
@@ -47,16 +47,18 @@
     "adguard-dns": {
       "title": "AdGuard DNS filter",
       "url": "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt",
-      "in_source": 198363,
-      "already_in_my": 198032,
-      "new": 331
+      "in_source": 198358,
+      "already_in_my": 198029,
+      "new": 329,
+      "modifier_rules_skipped": 7
     },
     "adguard-russian": {
       "title": "AdGuard Russian (RU AdList)",
       "url": "https://raw.githubusercontent.com/AdguardTeam/FiltersRegistry/master/filters/filter_1_Russian/filter.txt",
-      "in_source": 1884,
-      "already_in_my": 1769,
-      "new": 115
+      "in_source": 510,
+      "already_in_my": 500,
+      "new": 10,
+      "modifier_rules_skipped": 1391
     },
     "phishing-army": {
       "title": "Phishing Army",
@@ -81,25 +83,25 @@
     }
   },
   "totals": {
-    "in_sources": 1200035,
-    "already_in_my": 498242,
-    "new_rules": 701293,
-    "new_rules_light": 2019,
+    "in_sources": 1198656,
+    "already_in_my": 496970,
+    "new_rules": 701330,
+    "new_rules_light": 1923,
     "nextdns_rules": 1384,
     "pruned_subdomains": {
-      "full": 210,
-      "light": 56,
+      "full": 76,
+      "light": 55,
       "nextdns": 0
     }
   },
   "verify": {
     "extra_missing_light.txt": {
-      "rules": 2019,
+      "rules": 1923,
       "exact_dup": 0,
       "covered_by_parent": 0
     },
     "extra_missing_agh.txt": {
-      "rules": 701293,
+      "rules": 701330,
       "exact_dup": 0,
       "covered_by_parent": 0
     }
@@ -107,13 +109,13 @@
   "files": {
     "extra_missing_agh.txt": {
       "url": "https://raw.githubusercontent.com/kkkseee/agh-ios/main/blocklist/extra_missing_agh.txt",
-      "rules": 701293,
-      "bytes": 14670217
+      "rules": 701330,
+      "bytes": 14673064
     },
     "extra_missing_light.txt": {
       "url": "https://raw.githubusercontent.com/kkkseee/agh-ios/main/blocklist/extra_missing_light.txt",
-      "rules": 2019,
-      "bytes": 67787
+      "rules": 1923,
+      "bytes": 66429
     },
     "extra_nextdns_native.txt": {
       "url": "https://raw.githubusercontent.com/kkkseee/agh-ios/main/blocklist/extra_nextdns_native.txt",
