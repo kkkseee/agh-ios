@@ -1,0 +1,98 @@
+name: Update blocklists
+
+# Пересборка умного доп-списка на серверах GitHub: 0 токенов Pickle.
+# 03:30 UTC = 06:30 по Москве. Кнопка "Run workflow" — то же самое вручную.
+
+on:
+  schedule:
+    - cron: '30 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-blocklist
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Собрать списки
+        run: python3 blocklist/build_extra.py
+
+      - name: Изменились ли домены
+        id: diff
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import subprocess
+
+          FILES = [
+              "blocklist/extra_missing_light.txt",
+              "blocklist/extra_missing_agh.txt",
+              "blocklist/extra_nextdns_native.txt",
+          ]
+
+          def body(text):
+              # Сравниваем только сами домены: строки шапки (! Title, ! Generated, ! Rules …)
+              # меняются при каждой сборке и изменением списка не считаются.
+              return "\n".join(
+                  line for line in text.splitlines()
+                  if line.strip() and not line.lstrip().startswith("!")
+              )
+
+          changed = []
+          for path in FILES:
+              try:
+                  old = subprocess.check_output(
+                      ["git", "show", f"HEAD:{path}"], text=True, errors="replace"
+                  )
+              except subprocess.CalledProcessError:
+                  old = ""
+              with open(path, encoding="utf-8") as fh:
+                  new = fh.read()
+              if body(old) != body(new):
+                  changed.append(path)
+
+          print("changed=" + ("true" if changed else "false"))
+          print("files=" + " ".join(changed))
+          PY
+
+      - name: Коммит и пуш
+        if: steps.diff.outputs.changed == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add blocklist/extra_missing_light.txt \
+                  blocklist/extra_missing_agh.txt \
+                  blocklist/extra_nextdns_native.txt \
+                  blocklist/stats.json
+          git commit -m "blocklist: автообновление $(date -u '+%Y-%m-%d %H:%M UTC')"
+          git push
+
+      - name: Итог
+        run: |
+          python3 - <<'PY'
+          import json
+          s = json.load(open("blocklist/stats.json", encoding="utf-8"))
+          v = s["verify"]
+          print("Лёгкий:  {} правил".format(v["extra_missing_light.txt"]["rules"]))
+          print("Полный:  {} правил".format(v["extra_missing_agh.txt"]["rules"]))
+          print("NextDNS: {} правил".format(s["totals"]["nextdns_rules"]))
+          print("Дубли с My🩷: точных {} / под родителем {}".format(
+              v["extra_missing_light.txt"]["exact_dup"] + v["extra_missing_agh.txt"]["exact_dup"],
+              v["extra_missing_light.txt"]["covered_by_parent"] + v["extra_missing_agh.txt"]["covered_by_parent"],
+          ))
+          PY
