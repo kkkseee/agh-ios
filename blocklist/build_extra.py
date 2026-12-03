@@ -71,6 +71,33 @@ def clean_domain(raw: str) -> str | None:
     return d
 
 
+def strict_parents(domain: str):
+    """Родители домена по меткам без него самого: a.b.example.com → b.example.com, example.com."""
+    labels = domain.split(".")
+    for i in range(1, len(labels) - 1):
+        yield ".".join(labels[i:])
+
+
+def suffix_chain(domain: str):
+    """Домен и все его родители: a.b.example.com → a.b.example.com, b.example.com, example.com."""
+    yield domain
+    yield from strict_parents(domain)
+
+
+def prune_redundant(domains: set[str]) -> tuple[set[str], int]:
+    """Убирает поддомены, чей родитель уже есть в том же наборе.
+
+    В AdGuard Home правило `||parent^` блокирует parent и все его поддомены,
+    поэтому `||sub.parent^` рядом с `||parent^` — лишняя строка.
+    """
+    kept: set[str] = set()
+    for d in domains:
+        if any(p in domains for p in strict_parents(d)):
+            continue
+        kept.add(d)
+    return kept, len(domains) - len(kept)
+
+
 def parse_adguard(text: str) -> set[str]:
     out: set[str] = set()
     for line in text.splitlines():
@@ -135,22 +162,11 @@ def main() -> int:
 
     def covered(domain: str) -> bool:
         """Домен или любой его родитель уже есть в My🩷 (||domain^ = домен + поддомены)."""
-        if domain in my_set:
-            return True
-        labels = domain.split(".")
-        for i in range(1, len(labels) - 1):
-            if ".".join(labels[i:]) in my_set:
-                return True
-        return False
+        return any(s in my_set for s in suffix_chain(domain))
 
     def excluded(domain: str) -> bool:
-        labels = domain.split(".")
-        for i in range(len(labels) - 1):
-            if ".".join(labels[i:]) in exclusions:
-                return True
-        if domain in exclusions:
-            return True
-        return False
+        """Домен или любой его родитель в EXCLUSIONS — тоже не берём."""
+        return any(s in exclusions for s in suffix_chain(domain))
 
     per_source = {}
     agh_rules: set[str] = set()
@@ -168,6 +184,11 @@ def main() -> int:
             light_rules.update(fresh)
         if sid in NATIVE_IDS:
             all_natives.update({d for d in found if not excluded(d)})
+
+    # Внутри самих списков тоже бывают `parent` и `sub.parent` — оставляем только родителя.
+    agh_rules, agh_pruned = prune_redundant(agh_rules)
+    light_rules, light_pruned = prune_redundant(light_rules)
+    all_natives, native_pruned = prune_redundant(all_natives)
 
     generated = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     header = [
@@ -188,7 +209,8 @@ def main() -> int:
         "! Title: agh-ios — умный доп-список, лёгкий (без TIF, без дублей с My🩷)",
         f"! Generated: {generated}",
         "! Источники: HaGeZi Native Apple/LG webOS/Windows/Xiaomi, AdGuard DNS filter,",
-        "!   AdGuard Russian, Phishing Army, NoCoin. Без HaGeZi TIF — он даёт ~896 тыс. правил.",
+        "!   AdGuard Russian, Phishing Army, NoCoin. Без HaGeZi TIF — он добавляет сотни тысяч",
+        "!   правил и заметно ест RAM на Flint 4.",
         "! Из каждого источника вычтены домены (и поддомены), уже покрытые My🩷,",
         "!   и EXCLUSIONS.",
         "! Сборка: https://github.com/kkkseee/agh-ios/blob/main/blocklist/build_extra.py",
@@ -210,6 +232,17 @@ def main() -> int:
     ]
     NEXTDNS_OUT.write_text("\n".join(nd_header) + "\n".join(sorted(all_natives)) + "\n", encoding="utf-8")
 
+    # Самоаудит: в готовых списках не должно остаться ни точных дублей с My🩷,
+    # ни поддоменов, которые уже перекрыты родителем из My🩷.
+    def audit(domains: set[str]) -> dict:
+        exact = sum(1 for d in domains if d in my_set)
+        covered_cnt = sum(1 for d in domains
+                          if d not in my_set and any(p in my_set for p in strict_parents(d)))
+        return {"rules": len(domains), "exact_dup": exact, "covered_by_parent": covered_cnt}
+
+    checks = {"extra_missing_light.txt": audit(light_rules),
+              "extra_missing_agh.txt": audit(agh_rules)}
+
     stats = {
         "generated_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "generated_note": generated,
@@ -223,7 +256,10 @@ def main() -> int:
             "new_rules": len(agh_rules),
             "new_rules_light": len(light_rules),
             "nextdns_rules": len(all_natives),
+            "pruned_subdomains": {"full": agh_pruned, "light": light_pruned,
+                                  "nextdns": native_pruned},
         },
+        "verify": checks,
         "files": {
             "extra_missing_agh.txt": {"url": "https://raw.githubusercontent.com/kkkseee/agh-ios/main/blocklist/extra_missing_agh.txt",
                                        "rules": len(agh_rules), "bytes": AGH_OUT.stat().st_size},
@@ -235,6 +271,11 @@ def main() -> int:
     }
     STATS_OUT.write_text(json.dumps(stats, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(stats["totals"], ensure_ascii=False), file=sys.stderr)
+    print("verify: " + json.dumps(checks, ensure_ascii=False), file=sys.stderr)
+
+    if any(c["exact_dup"] or c["covered_by_parent"] for c in checks.values()):
+        print("ОШИБКА: в списках остались дубли с My🩷 (см. verify выше)", file=sys.stderr)
+        return 3
     return 0
 
 
