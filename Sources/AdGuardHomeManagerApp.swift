@@ -7,6 +7,7 @@ struct AdGuardHomeManagerApp: App {
     @StateObject private var router = RouterClient()
     @StateObject private var theme = ThemeSettings()
     @StateObject private var tools = ToolsClient()
+    @StateObject private var route = RouteManager.shared
 
     var body: some Scene {
         WindowGroup {
@@ -16,6 +17,7 @@ struct AdGuardHomeManagerApp: App {
                 .environmentObject(router)
                 .environmentObject(theme)
                 .environmentObject(tools)
+                .environmentObject(route)
                 .preferredColorScheme(theme.colorScheme)
         }
     }

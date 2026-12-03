@@ -80,7 +80,8 @@ final class RouterClient: ObservableObject {
     }
 
     private func makeURL(_ path: String) -> URL? {
-        let clean = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        let clean = RouteManager.shared.rewrite(baseURL)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         guard !clean.isEmpty else { return nil }
         return URL(string: clean + ":8089" + path)
     }

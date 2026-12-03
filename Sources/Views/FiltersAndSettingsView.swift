@@ -326,6 +326,9 @@ struct FiltersAndSettingsView: View {
                     }
                 }
 
+                // v4.2.0: дом ↔ Tailscale без ручного вмешательства.
+                RouteSettingsSection()
+
                 Section("Подключение") {
                     if let cfg = client.config {
                         row("Режим", cfg.authMode.title)
@@ -338,8 +341,8 @@ struct FiltersAndSettingsView: View {
 
                 Section {
                     row("Версия", appVersion)
-                    row("Приложение", "AdGuard Home Manager v3.2.2")
-                    Text("v3.2.2: умный доп-список без дублей с My🩷 (лёгкий и полный с HaGeZi TIF), кнопка «Обновить» рядом со счётчиком правил, проверка домена по всем базам, КПД каждого блоклиста по журналу, пометки «Дублирует My🩷 — можно выключить», встроенные списки NextDNS и Native Tracking Protection в 1 тап, компактный доп-список телеметрии для NextDNS.")
+                    row("Приложение", "AdGuard Home Manager v4.2.0")
+                    Text("v4.2.0: авто-переключение адреса Дом ↔ Tailscale для AGH, CGI, Navidrome, qBittorrent и медиа; датчики Flint 4 (CPU, SSD, износ) с тумблером LED на главном экране; аварийный рестарт UltraVNC и PickleBridge с экрана ПК.")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 } header: {

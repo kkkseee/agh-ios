@@ -27,6 +27,7 @@ struct PCControlView: View {
             ScrollView {
                 VStack(spacing: 12) {
                     statusCard
+                    rescueCard
                     remoteScreenCard
                     metricsGrid
                     clipboardCard
@@ -53,9 +54,13 @@ struct PCControlView: View {
                 if clipText.isEmpty { clipText = UIPasteboard.general.string ?? "" }
                 async let pcLoad: Void = tools.loadPC()
                 async let clipLoad: Void = tools.loadPCClipboard()
-                _ = await (pcLoad, clipLoad)
+                async let rescueLoad: Void = tools.loadPCRescue()
+                _ = await (pcLoad, clipLoad, rescueLoad)
             }
-            .refreshable { await tools.loadPC() }
+            .refreshable {
+                await tools.loadPC()
+                await tools.loadPCRescue()
+            }
             .fullScreenCover(isPresented: $showRemote) {
                 PCRemoteScreenView()
                     .environmentObject(theme)
@@ -143,6 +148,101 @@ struct PCControlView: View {
             .glassCard(corner: 16, padding: 0)
         }
         .buttonStyle(.plain)
+    }
+
+    // MARK: Аварийный рестарт служб ПК
+
+    /// UltraVNC и PickleBridge — те две службы, без которых iPhone теряет ПК.
+    /// Если экран ПК чёрный или мост молчит, здесь их можно поднять в один тап,
+    /// не заходя на ноутбук руками.
+    private var rescueCard: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 6) {
+                ToolSectionHeader(title: "Аварийный рестарт", icon: "cross.case.fill", tint: .red)
+                if tools.rescueWorking != nil {
+                    ProgressView().scaleEffect(0.6)
+                }
+            }
+            rescueRow(title: "UltraVNC",
+                      subtitle: "Удалённый экран ПК (:5900)",
+                      value: tools.pcRescue?.vnc,
+                      action: "restart_vnc",
+                      icon: "display",
+                      tint: .indigo,
+                      confirm: "UltraVNC перезапустится на ПК. Если вы смотрите экран ПК прямо сейчас, картинка на пару секунд пропадёт и вернётся.")
+            Divider().opacity(0.3)
+            rescueRow(title: "PickleBridge",
+                      subtitle: "Мост к ПК и его статистика",
+                      value: tools.pcRescue?.bridge,
+                      action: "restart_bridge",
+                      icon: "link",
+                      tint: .teal,
+                      confirm: "Мост PickleBridge перезапустится на ПК. Статистика ПК и буфер обмена не будут отвечать несколько секунд, потом вернутся.")
+            if tools.pcRescue == nil {
+                Text("Статусы появятся, когда роутер отдаст /cgi-bin/pc_rescue.")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .padding(12)
+        .glassCard(corner: 18, tint: .red, padding: 0)
+    }
+
+    private func rescueRow(title: String, subtitle: String, value: String?,
+                           action: String, icon: String, tint: Color,
+                           confirm: String) -> some View {
+        let running = PCRescue.isRunning(value)
+        let stopped = PCRescue.isStopped(value)
+        let busy = tools.rescueWorking == action
+        return HStack(spacing: 10) {
+            ZStack {
+                Circle()
+                    .fill((running ? Color.green : (stopped ? Color.red : Color.secondary)).opacity(0.14))
+                    .frame(width: 32, height: 32)
+                Image(systemName: icon)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(running ? Color.green : (stopped ? Color.red : Color.secondary))
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(running ? Color.green : (stopped ? Color.red : Color.secondary))
+                        .frame(width: 6, height: 6)
+                    Text(PCRescue.title(value))
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Text("· \(subtitle)")
+                        .font(.system(size: 8.5))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 4)
+            HintedButton(title: "Перезапустить \(title)?",
+                         explain: confirm,
+                         confirmTitle: "Перезапустить") {
+                Task { _ = await tools.restartPCRescue(action) }
+            } label: {
+                HStack(spacing: 4) {
+                    if busy {
+                        ProgressView().scaleEffect(0.55)
+                    } else {
+                        Image(systemName: "arrow.triangle.2.circlepath")
+                            .font(.system(size: 10, weight: .bold))
+                    }
+                    Text(busy ? "…" : "Рестарт")
+                        .font(.system(size: 10.5, weight: .semibold))
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .foregroundStyle(tint)
+                .glassPill(tint: tint, active: busy)
+            }
+            .buttonStyle(.plain)
+            .disabled(tools.rescueWorking != nil)
+        }
     }
 
     private var statusCard: some View {

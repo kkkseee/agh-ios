@@ -548,18 +548,19 @@ struct PCRemoteScreenView: View {
         connecting = true
         defer { connecting = false }
         if !force, let stored = VNCCredentials.load() {
-            session.connect(host: stored.host, port: stored.port, password: stored.password)
+            session.connect(host: RouteManager.shared.pcAddress(stored.host), port: stored.port, password: stored.password)
             return
         }
         if force, let stored = VNCCredentials.load() {
-            session.connect(host: stored.host, port: stored.port, password: stored.password)
+            session.connect(host: RouteManager.shared.pcAddress(stored.host), port: stored.port, password: stored.password)
             return
         }
         if let remote = await fetchFromRouter() {
             VNCCredentials.save(host: remote.ip, port: remote.port, password: remote.password)
             setupHost = remote.ip
             setupPassword = remote.password
-            session.connect(host: remote.ip, port: remote.port, password: remote.password)
+            // v4.2.0: на улице — Tailscale-адрес ПК, если он задан в настройках.
+            session.connect(host: RouteManager.shared.pcAddress(remote.ip), port: remote.port, password: remote.password)
             return
         }
         loadError = "Не удалось получить настройки VNC с роутера — введи IP и пароль вручную."
@@ -575,7 +576,8 @@ struct PCRemoteScreenView: View {
     }
 
     private func fetchFromRouter() async -> (ip: String, port: UInt16, password: String)? {
-        let base = MediaPlayer.shared.baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        let base = RouteManager.shared.rewrite(MediaPlayer.shared.baseURL)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         guard let url = URL(string: base + ":8089/cgi-bin/pc?action=vnc") else { return nil }
         guard let (data, response) = try? await URLSession.shared.data(from: url),
               (response as? HTTPURLResponse)?.statusCode == 200,

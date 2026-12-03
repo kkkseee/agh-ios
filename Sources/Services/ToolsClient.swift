@@ -137,7 +137,9 @@ final class ToolsClient: ObservableObject {
     // MARK: - Транспорт
 
     func url(_ path: String) -> URL? {
-        let clean = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        // v4.2.0: любой запрос идёт по активному маршруту (дом ↔ Tailscale).
+        let clean = RouteManager.shared.rewrite(baseURL)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         return URL(string: clean + ":8089" + path)
     }
 
@@ -884,6 +886,106 @@ final class ToolsClient: ObservableObject {
             return UpdateCheck(installed: installedVersion, latest: nil, note: nil,
                                isNewer: false,
                                error: NetworkErrorFilter.message(for: error) ?? "нет связи")
+        }
+    }
+
+    // MARK: - v4.2.0: здоровье роутера (CPU, SSD, LED)
+
+    @Published var routerHealth: RouterHealth?
+    @Published var isLoadingHealth = false
+    @Published var ledBusy = false
+
+    func loadRouterHealth() async {
+        isLoadingHealth = true
+        defer { isLoadingHealth = false }
+        do {
+            let res = try await get(RouterHealth.self, "/cgi-bin/router_health", timeout: 12)
+            if res.ok == false, res.hasAnySensor == false {
+                lastError = res.error ?? "датчики не ответили"
+                return
+            }
+            routerHealth = res
+            lastError = nil
+        } catch {
+            // Датчики — не повод для красного баннера на каждом круге:
+            // молча показываем «—», ошибку только в журнал.
+            ErrorLogStore.shared.add(where_: "router_health",
+                                     message: NetworkErrorFilter.quietMessage(for: error) ?? "нет ответа")
+            RouteManager.shared.noteFailure()
+        }
+    }
+
+    /// Включает и выключает индикаторы на корпусе Flint 4.
+    @discardableResult
+    func setRouterLED(_ on: Bool) async -> String? {
+        ledBusy = true
+        defer { ledBusy = false }
+        do {
+            let res = try await post(RouterHealth.self, "/cgi-bin/router_health",
+                                     ["led": on], timeout: 20)
+            if res.ok == false {
+                let text = res.error ?? "LED не переключился"
+                lastError = text
+                Haptics.error()
+                return text
+            }
+            if routerHealth == nil { routerHealth = RouterHealth() }
+            routerHealth?.ledEnabled = res.ledEnabled ?? on
+            message = on ? "Индикаторы включены" : "Индикаторы выключены"
+            Haptics.success()
+            return nil
+        } catch {
+            let text = NetworkErrorFilter.quietMessage(for: error) ?? "LED не переключился"
+            lastError = text
+            ErrorLogStore.shared.add(where_: "router_led", message: text)
+            Haptics.error()
+            return text
+        }
+    }
+
+    // MARK: - v4.2.0: аварийный рестарт служб ПК
+
+    @Published var pcRescue: PCRescue?
+    @Published var rescueWorking: String?
+
+    func loadPCRescue() async {
+        do {
+            pcRescue = try await get(PCRescue.self, "/cgi-bin/pc_rescue", timeout: 20)
+        } catch {
+            ErrorLogStore.shared.add(where_: "pc_rescue",
+                                     message: NetworkErrorFilter.quietMessage(for: error) ?? "нет ответа")
+        }
+    }
+
+    /// `restart_vnc` или `restart_bridge`. Пока идёт — статус показывается
+    /// как «перезапускается», потом блок перечитывает реальное состояние.
+    @discardableResult
+    func restartPCRescue(_ action: String) async -> String? {
+        rescueWorking = action
+        defer { rescueWorking = nil }
+        do {
+            let res = try await post(PCRescue.self, "/cgi-bin/pc_rescue",
+                                     ["action": action], timeout: 45)
+            if res.ok == false {
+                let text = res.error ?? "не удалось перезапустить"
+                lastError = text
+                Haptics.error()
+                await loadPCRescue()
+                return text
+            }
+            let name = action == "restart_vnc" ? "UltraVNC" : "PickleBridge"
+            message = "\(name): \(PCRescue.title(res.status))"
+            Haptics.success()
+            // Даём службе секунду встать и показываем честный статус.
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            await loadPCRescue()
+            return nil
+        } catch {
+            let text = NetworkErrorFilter.quietMessage(for: error) ?? "не удалось перезапустить"
+            lastError = text
+            ErrorLogStore.shared.add(where_: "pc_rescue_action", message: text)
+            Haptics.error()
+            return text
         }
     }
 }

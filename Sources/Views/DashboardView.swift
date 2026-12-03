@@ -3,6 +3,7 @@ import Charts
 
 struct DashboardView: View {
     @EnvironmentObject var client: AGHClient
+    @EnvironmentObject var tools: ToolsClient
     @EnvironmentObject var theme: ThemeSettings
     @State private var showCustomPause = false
     @State private var customPauseMinutes = "45"
@@ -22,7 +23,14 @@ struct DashboardView: View {
                         glassBanner(text: err, color: .red, icon: "exclamationmark.triangle.fill")
                     }
 
+                    // v4.2.0: где мы сейчас (Дом / Tailscale) — одним взглядом.
+                    HStack {
+                        RouteBadge()
+                        Spacer(minLength: 0)
+                    }
+
                     headerCard
+                    RouterHealthCard()
                     periodPicker
 
                     if client.isLoadingStats {
@@ -45,12 +53,18 @@ struct DashboardView: View {
             .background(AuroraBackground(accent: accent).opacity(0.9))
             .navigationTitle("AdGuard Home")
             .navigationBarTitleDisplayMode(.inline)
-            .refreshable { await client.refreshAll() }
+            .refreshable {
+                await client.refreshAll()
+                await tools.loadRouterHealth()
+            }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         Haptics.tap()
-                        Task { await client.refreshAll() }
+                        Task {
+                            await client.refreshAll()
+                            await tools.loadRouterHealth()
+                        }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }

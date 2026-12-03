@@ -280,7 +280,7 @@ final class NavidromeClient: ObservableObject {
         guard !secret.isEmpty, !username.isEmpty else { return nil }
         let salt = String(UUID().uuidString.prefix(9)).replacingOccurrences(of: "-", with: "x")
         let token = md5(secret + salt)
-        var components = URLComponents(string: Self.normalize(server) + "/rest/" + method + ".view")
+        var components = URLComponents(string: RouteManager.shared.rewrite(Self.normalize(server)) + "/rest/" + method + ".view")
         var items: [URLQueryItem] = [
             URLQueryItem(name: "u", value: username),
             URLQueryItem(name: "t", value: token),

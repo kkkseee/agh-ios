@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 enum AGHDataSource: String, CaseIterable, Identifiable {
     case agh
@@ -21,11 +22,13 @@ struct ContentView: View {
     @EnvironmentObject var nextdns: NextDNSClient
     @EnvironmentObject var theme: ThemeSettings
     @EnvironmentObject var tools: ToolsClient
+    @EnvironmentObject var route: RouteManager
     @AppStorage("agh_data_source") private var sourceRaw: String = AGHDataSource.agh.rawValue
     /// Последняя открытая вкладка внутри источника — переживает перезапуск.
     @AppStorage("agh_last_tab") private var aghTab: Int = 0
     @AppStorage("nextdns_last_tab") private var nextdnsTab: Int = 0
     @AppStorage("agh_faceid_lock") private var faceIDLock = false
+    @Environment(\.scenePhase) private var scenePhase
     @State private var unlocked = false
 
     private var source: AGHDataSource {
@@ -55,7 +58,20 @@ struct ContentView: View {
                 mainBody
             }
         }
-        .onAppear { wireTools() }
+        .onAppear {
+            wireTools()
+            route.start()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            // При выходе из фона сразу проверяем, где мы: домашний Wi-Fi или Tailscale.
+            guard phase == .active else { return }
+            Task { await route.resolve(force: true) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .routeChanged)) { _ in
+            wireTools()
+            // Сменился адрес — перечитываем данные активного экрана с нового хоста.
+            Task { await refreshActive() }
+        }
         .task(id: "\(sourceRaw)-\(client.selectedTab)") {
             wireTools()
             await liveLoop()
@@ -63,9 +79,9 @@ struct ContentView: View {
     }
 
     /// Связывает имя устройства из AdGuard Home и адрес роутера с ToolsClient.
+    /// v4.2.0: адрес берётся из RouteManager — дом или Tailscale.
     private func wireTools() {
-        let base = (client.config?.routerURL.isEmpty == false ? client.config?.routerURL : nil)
-            ?? "http://192.168.8.1"
+        let base = route.base(for: client.config?.routerURL)
         if tools.baseURL != base { tools.baseURL = base }
         // тот же адрес роутера нужен плееру для Range-потоков с SSD
         if MediaPlayer.shared.baseURL != base { MediaPlayer.shared.baseURL = base }
@@ -98,6 +114,8 @@ struct ContentView: View {
                 // «Обзор»: лёгкий статус и статистика без 500 строк журнала.
                 await client.refreshDashboardLive()
             }
+            // v4.2.0: раз в круг проверяем, тот ли адрес (дом ↔ Tailscale).
+            await route.resolve()
             // тихая предзагрузка: к моменту перехода на «Устройства» список уже свежий
             if client.selectedTab == 0 || client.selectedTab == 1,
                Date().timeIntervalSince(tools.devicesLoadedAt) > 8 {

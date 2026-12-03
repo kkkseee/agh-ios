@@ -417,7 +417,12 @@ final class VNCDiagUploader {
 
         let configured = KeychainStore.shared.loadConfig()?.routerURL ?? ""
         let base = configured.isEmpty ? "http://192.168.8.1" : configured
-        let trimmed = base.hasSuffix("/") ? String(base.dropLast()) : base
+        // Активный маршрут берём из UserDefaults: этот код живёт вне MainActor.
+        let activeHost = RouteManager.resolvedHostFromDefaults()
+        var trimmed = base.hasSuffix("/") ? String(base.dropLast()) : base
+        for candidate in [RouteHosts.home, RouteHosts.tailscale] where candidate != activeHost {
+            trimmed = trimmed.replacingOccurrences(of: "//\(candidate)", with: "//\(activeHost)")
+        }
         guard let url = URL(string: trimmed + "/cgi-bin/log_error") else { return }
 
         let entries = lines.map { ["at": formatter.string(from: Date()), "where": "vnc", "message": $0] }

@@ -83,10 +83,13 @@ final class AGHClient: ObservableObject {
     private func authenticate(using cfg: ServerConfig) async throws {
         switch cfg.authMode {
         case .glinet:
-            let sid = try await GLNetAuth.login(routerURL: cfg.routerURL, username: cfg.username, password: cfg.password)
+            // v4.2.0: вход всегда через активный адрес (дом или Tailscale).
+            let routerURL = RouteManager.shared.rewrite(cfg.routerURL)
+            let sid = try await GLNetAuth.login(routerURL: routerURL, username: cfg.username, password: cfg.password)
             self.glSid = sid
         case .standard:
-            let base = cfg.baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let base = RouteManager.shared.rewrite(cfg.baseURL)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             guard let url = URL(string: "\(base)/control/login") else { throw AGHError.invalidURL }
             var req = URLRequest(url: url)
             req.httpMethod = "POST"
@@ -102,7 +105,9 @@ final class AGHClient: ObservableObject {
 
     func request(_ path: String, method: String = "GET", body: Any? = nil, retryOn401: Bool = true) async throws -> Data {
         guard let cfg = config else { throw AGHError.notConfigured }
-        let base = cfg.baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        // v4.2.0: хост подменяется на активный маршрут (192.168.8.1 ↔ 100.85.221.84).
+        let base = RouteManager.shared.rewrite(cfg.baseURL)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard let url = URL(string: "\(base)\(path)") else { throw AGHError.invalidURL }
 
         if cfg.authMode == .glinet && glSid == nil {
@@ -225,7 +230,7 @@ final class AGHClient: ObservableObject {
     /// Имена из `cgi-bin/devices` (там уже alias > GL.iNet > AdGuard Home > DHCP).
     func loadRouterDeviceNames() async {
         let base = (config?.routerURL.isEmpty == false ? config?.routerURL : nil) ?? "http://192.168.8.1"
-        let clean = base.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let clean = RouteManager.shared.rewrite(base).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard let url = URL(string: "\(clean):8089/cgi-bin/devices") else { return }
         guard let (data, resp) = try? await session.data(from: url),
               let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
@@ -272,7 +277,7 @@ final class AGHClient: ObservableObject {
 
     func refreshOnlineDevices() async {
         let baseRouter = (config?.routerURL.isEmpty == false ? config?.routerURL : nil) ?? "http://192.168.8.1"
-        let clean = baseRouter.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let clean = RouteManager.shared.rewrite(baseRouter).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         if let url = URL(string: "\(clean):8089/cgi-bin/online"),
            let (data, resp) = try? await session.data(from: url),
            let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
@@ -330,7 +335,7 @@ final class AGHClient: ObservableObject {
         df.dateFormat = "yyyy-MM-dd"
         let dayStr = df.string(from: day)
         let baseRouter = (config?.routerURL.isEmpty == false ? config?.routerURL : nil) ?? "http://192.168.8.1"
-        let cleanRouter = baseRouter.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let cleanRouter = RouteManager.shared.rewrite(baseRouter).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let sid = (glSid ?? "").addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
         if let url = URL(string: "\(cleanRouter):8089/cgi-bin/stats?day=\(dayStr)&sid=\(sid)"),
            let (data, resp) = try? await session.data(from: url),

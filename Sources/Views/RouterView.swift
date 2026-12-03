@@ -100,8 +100,7 @@ struct RouterView: View {
     @State private var showTorrentSearch = false
 
     private var base: String {
-        if let url = client.config?.routerURL, !url.isEmpty { return url }
-        return "http://192.168.8.1"
+        RouteManager.shared.base(for: client.config?.routerURL)
     }
 
     private var filter: RouterNodeFilter {
