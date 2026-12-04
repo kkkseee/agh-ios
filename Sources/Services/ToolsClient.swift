@@ -971,7 +971,7 @@ final class ToolsClient: ObservableObject {
         defer { isLoadingAgentAccess = false }
         do {
             let res = try await get(AgentKillSwitchState.self, "/cgi-bin/agent_killswitch",
-                                    timeout: 15)
+                                    timeout: 25)
             if res.ok == false {
                 lastError = res.error ?? "рубильник не ответил"
                 return
@@ -992,8 +992,10 @@ final class ToolsClient: ObservableObject {
         agentAccessWorking = target
         defer { agentAccessWorking = nil }
         do {
+            // Роутер ходит на ПК по SSH, а на ПК агент ждёт до 45 с —
+            // поэтому запас по времени больше, чем у обычных CGI.
             let res = try await post(AgentKillSwitchState.self, "/cgi-bin/agent_killswitch",
-                                     ["target": target, "enabled": enabled], timeout: 30)
+                                     ["target": target, "enabled": enabled], timeout: 70)
             if res.ok == false {
                 let text = res.error ?? "не удалось переключить доступ"
                 lastError = text
