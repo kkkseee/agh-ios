@@ -341,8 +341,8 @@ struct FiltersAndSettingsView: View {
 
                 Section {
                     row("Версия", appVersion)
-                    row("Приложение", "AdGuard Home Manager v4.2.0")
-                    Text("v4.2.0: авто-переключение адреса Дом ↔ Tailscale для AGH, CGI, Navidrome, qBittorrent и медиа; датчики Flint 4 (CPU, SSD, износ) с тумблером LED на главном экране; аварийный рестарт UltraVNC и PickleBridge с экрана ПК.")
+                    row("Приложение", "AdGuard Home Manager v4.2.1")
+                    Text("v4.2.1: рубильник доступа агентов к ПК на «Пульте ПК» — тумблеры Pickle (мост и облачный туннель) и Muse (SSH), кнопка «Отключить всех агентов» / «Включить всех».")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 } header: {

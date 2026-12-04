@@ -28,6 +28,7 @@ struct PCControlView: View {
                 VStack(spacing: 12) {
                     statusCard
                     rescueCard
+                    agentAccessCard
                     remoteScreenCard
                     metricsGrid
                     clipboardCard
@@ -55,11 +56,13 @@ struct PCControlView: View {
                 async let pcLoad: Void = tools.loadPC()
                 async let clipLoad: Void = tools.loadPCClipboard()
                 async let rescueLoad: Void = tools.loadPCRescue()
-                _ = await (pcLoad, clipLoad, rescueLoad)
+                async let agentLoad: Void = tools.loadAgentKillSwitch()
+                _ = await (pcLoad, clipLoad, rescueLoad, agentLoad)
             }
             .refreshable {
                 await tools.loadPC()
                 await tools.loadPCRescue()
+                await tools.loadAgentKillSwitch()
             }
             .fullScreenCover(isPresented: $showRemote) {
                 PCRemoteScreenView()
@@ -243,6 +246,138 @@ struct PCControlView: View {
             .buttonStyle(.plain)
             .disabled(tools.rescueWorking != nil)
         }
+    }
+
+    // MARK: Доступ агентов к ПК (рубильник)
+
+    /// Одна страховка на два доступа: мост Pickle к ПК и SSH-доступ Muse.
+    /// Работает даже когда мост молчит — команду исполняет роутер
+    /// через `/cgi-bin/agent_killswitch`.
+    private var agentAccessCard: some View {
+        let state = tools.agentAccess
+        let known = state != nil
+        let busy = tools.agentAccessWorking != nil
+        let anyOff = state.map { !$0.isPickleOn || !$0.isMuseOn } ?? false
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 6) {
+                ToolSectionHeader(title: "Доступ агентов к ПК", icon: "hand.raised.fill", tint: .orange)
+                if tools.isLoadingAgentAccess || (busy && tools.agentAccessWorking != "all") {
+                    ProgressView().scaleEffect(0.6)
+                }
+                Spacer(minLength: 0)
+            }
+            agentSwitchRow(target: "pickle",
+                           title: "Pickle (доступ к ПК)",
+                           subtitle: "Мост PickleBridge и облачный туннель",
+                           on: state?.isPickleOn ?? true,
+                           icon: "externaldrive.connected.to.line.below",
+                           tint: .teal)
+            Divider().opacity(0.3)
+            agentSwitchRow(target: "muse",
+                           title: "Muse (SSH доступ)",
+                           subtitle: "Служба sshd на ПК по SSH-ключу",
+                           on: state?.isMuseOn ?? true,
+                           icon: "terminal",
+                           tint: .indigo)
+            agentMasterButton(state)
+            Text(anyOff
+                 ? "Облачный доступ агентов отключается на ПК. Повторное нажатие вернёт всё обратно"
+                 : "Оба агента могут заходить на ПК. Рубильник работает и тогда, когда мост молчит.")
+                .font(.system(size: 9.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if !known {
+                Text("Рубильник не ответил — обновите экран или проверьте, что роутер отвечает.")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(12)
+        .glassCard(corner: 18, tint: .orange, padding: 0)
+    }
+
+    private func agentSwitchRow(target: String, title: String, subtitle: String,
+                                on: Bool, icon: String, tint: Color) -> some View {
+        let busy = tools.agentAccessWorking == target || tools.agentAccessWorking == "all"
+        let locked = tools.agentAccess == nil || tools.agentAccessWorking != nil
+        return HStack(spacing: 10) {
+            ZStack {
+                Circle()
+                    .fill((on ? Color.green : Color.red).opacity(0.13))
+                    .frame(width: 32, height: 32)
+                Image(systemName: icon)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(on ? Color.green : Color.red)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 12.5, weight: .semibold))
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(on ? Color.green : Color.red)
+                        .frame(width: 6, height: 6)
+                    Text(on ? "включён" : "отключён")
+                        .font(.system(size: 9.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Text("· \(subtitle)")
+                        .font(.system(size: 8.5))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 4)
+            if busy {
+                ProgressView()
+                    .scaleEffect(0.7)
+                    .frame(width: 46, height: 28)
+            } else {
+                Toggle("", isOn: Binding(
+                    get: { on },
+                    set: { newValue in
+                        Haptics.tap()
+                        Task { _ = await tools.setAgentAccess(target: target, enabled: newValue) }
+                    }))
+                    .labelsHidden()
+                    .tint(.green)
+                    .disabled(locked)
+                    .frame(width: 46)
+            }
+        }
+    }
+
+    /// Одна красная кнопка, когда хоть что-то включено, и зелёная, когда
+    /// выключено всё. Второй тап во время запроса не уходит на роутер.
+    private func agentMasterButton(_ state: AgentKillSwitchState?) -> some View {
+        let allOff = state?.allOff ?? false
+        let busy = tools.agentAccessWorking == "all"
+        let tint: Color = allOff ? .green : .red
+        let label = allOff ? "Включить всех" : "Отключить всех агентов"
+        return Button {
+            guard tools.agentAccessWorking == nil, state != nil else { return }
+            if allOff { Haptics.success() } else { Haptics.warning() }
+            Task { _ = await tools.setAgentAccess(target: "all", enabled: allOff) }
+        } label: {
+            HStack(spacing: 7) {
+                if busy {
+                    ProgressView().scaleEffect(0.65)
+                } else {
+                    Image(systemName: allOff ? "bolt.horizontal.circle.fill" : "power")
+                        .font(.system(size: 12, weight: .bold))
+                }
+                Text(busy ? "Применяю…" : label)
+                    .font(.system(size: 12.5, weight: .semibold))
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(state == nil ? Color.secondary : tint)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity)
+            .glassPill(tint: tint, active: busy)
+        }
+        .buttonStyle(.plain)
+        .disabled(tools.agentAccessWorking != nil || state == nil)
+        .opacity(state == nil ? 0.55 : 1)
     }
 
     private var statusCard: some View {

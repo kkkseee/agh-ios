@@ -959,6 +959,61 @@ final class ToolsClient: ObservableObject {
 
     /// `restart_vnc` или `restart_bridge`. Пока идёт — статус показывается
     /// как «перезапускается», потом блок перечитывает реальное состояние.
+    // MARK: - v4.2.1: рубильник доступа агентов к ПК
+
+    @Published var agentAccess: AgentKillSwitchState?
+    /// Что сейчас переключается: `pickle`, `muse` или `all`.
+    @Published var agentAccessWorking: String?
+    @Published var isLoadingAgentAccess = false
+
+    func loadAgentKillSwitch() async {
+        isLoadingAgentAccess = true
+        defer { isLoadingAgentAccess = false }
+        do {
+            let res = try await get(AgentKillSwitchState.self, "/cgi-bin/agent_killswitch",
+                                    timeout: 15)
+            if res.ok == false {
+                lastError = res.error ?? "рубильник не ответил"
+                return
+            }
+            agentAccess = res
+        } catch {
+            // Рубильник — страховка, а не основной экран: молча показываем
+            // «нет данных», ошибку кладём в журнал.
+            ErrorLogStore.shared.add(where_: "agent_killswitch",
+                                     message: NetworkErrorFilter.quietMessage(for: error) ?? "нет ответа")
+        }
+    }
+
+    /// `target`: `pickle`, `muse` или `all`. Пока запрос идёт, `agentAccessWorking`
+    /// держит назначение, чтобы тумблеры и кнопка не принимали второй тап.
+    @discardableResult
+    func setAgentAccess(target: String, enabled: Bool) async -> String? {
+        agentAccessWorking = target
+        defer { agentAccessWorking = nil }
+        do {
+            let res = try await post(AgentKillSwitchState.self, "/cgi-bin/agent_killswitch",
+                                     ["target": target, "enabled": enabled], timeout: 30)
+            if res.ok == false {
+                let text = res.error ?? "не удалось переключить доступ"
+                lastError = text
+                Haptics.error()
+                await loadAgentKillSwitch()
+                return text
+            }
+            agentAccess = res
+            message = AgentKillSwitchState.message(target: target, enabled: enabled)
+            Haptics.success()
+            return nil
+        } catch {
+            let text = NetworkErrorFilter.quietMessage(for: error) ?? "не удалось переключить доступ"
+            lastError = text
+            ErrorLogStore.shared.add(where_: "agent_killswitch_action", message: text)
+            Haptics.error()
+            return text
+        }
+    }
+
     @discardableResult
     func restartPCRescue(_ action: String) async -> String? {
         rescueWorking = action
