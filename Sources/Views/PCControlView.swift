@@ -330,7 +330,7 @@ struct PCControlView: View {
             if busy {
                 ProgressView()
                     .scaleEffect(0.7)
-                    .frame(width: 46, height: 28)
+                    .frame(width: 51, height: 31)
             } else {
                 Toggle("", isOn: Binding(
                     get: { on },
@@ -341,7 +341,6 @@ struct PCControlView: View {
                     .labelsHidden()
                     .tint(.green)
                     .disabled(locked)
-                    .frame(width: 46)
             }
         }
     }
