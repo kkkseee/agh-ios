@@ -71,7 +71,7 @@ struct QueryLogView: View {
         client.queryLog.filter { item in
             if let ipFilter = client.logClientFilterIP, !ipFilter.isEmpty {
                 let nameFilter = client.logClientFilterName ?? ""
-                if item.client != ipFilter && (nameFilter.isEmpty || item.displayClient != nameFilter) {
+                if item.client != ipFilter && (nameFilter.isEmpty || client.displayName(for: item) != nameFilter) {
                     return false
                 }
             }
@@ -84,7 +84,7 @@ struct QueryLogView: View {
             if !searchText.isEmpty {
                 let q = searchText.lowercased()
                 return item.question.name.lowercased().contains(q)
-                    || item.displayClient.lowercased().contains(q)
+                    || client.displayName(for: item).lowercased().contains(q)
             }
             return true
         }
@@ -378,7 +378,7 @@ private struct QueryLogRow: View {
                         .foregroundStyle(.secondary)
                     Text("·").font(.system(size: 10)).foregroundStyle(.tertiary)
                 }
-                Text(item.displayClient)
+                Text(client.displayName(for: item))
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -493,8 +493,8 @@ private struct QueryDetailSheet: View {
 
                 Section("Информация о клиенте") {
                     LabeledContent("IP-адрес", value: item.client)
-                    if item.displayClient != item.client {
-                        LabeledContent("Имя", value: item.displayClient)
+                    if client.displayName(for: item) != item.client {
+                        LabeledContent("Имя", value: client.displayName(for: item))
                     }
                 }
 

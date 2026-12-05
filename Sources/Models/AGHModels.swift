@@ -246,10 +246,77 @@ struct OnlineDevice: Codable, Identifiable {
     let mac: String
     let state: String
     let host: String
+    /// v4.2.2: человеческое имя с роутера (alias > GL.iNet > AdGuard Home > DHCP),
+    /// которое отдаёт /cgi-bin/online. Старые прошивки его не присылают — nil.
+    let display: String?
 }
 
 struct OnlineDevicesResponse: Codable {
     let online: [OnlineDevice]
+    /// v4.2.2: клиенты «с улицы» (VLESS XHTTP / WS через Cloudflare), сводка.
+    let street: [StreetClient]?
+}
+
+/// Клиент «с улицы»: вход xray_sr через Cloudflare-туннель (XHTTP или WS).
+struct StreetClient: Codable, Identifiable {
+    let id: String
+    let name: String
+    let proto: String?
+    let inbound: String?
+    let port: Int?
+    let online: Bool?
+    let active_socket: Bool?
+    let requests_count: Int?
+    let domains_count: Int?
+    let last_seen: String?
+    let last_seen_ts: Int?
+    let last_seen_ago: Int?
+    let source_ip: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, inbound, port, online, active_socket, requests_count,
+             domains_count, last_seen, last_seen_ts, last_seen_ago, source_ip
+        case proto = "protocol"
+    }
+
+    var isOnline: Bool { online == true }
+    var protocolLabel: String { (proto ?? "XHTTP").uppercased() }
+
+    var lastSeenLabel: String {
+        guard let ts = last_seen_ts, ts > 0 else { return "ещё не было запросов" }
+        let ago = last_seen_ago ?? Int(Date().timeIntervalSince1970) - ts
+        if ago < 60 { return "только что" }
+        if ago < 3600 { return "\(ago / 60) мин назад" }
+        if ago < 86_400 { return "\(ago / 3600) ч назад" }
+        let f = DateFormatter()
+        f.dateFormat = "dd.MM HH:mm"
+        return f.string(from: Date(timeIntervalSince1970: TimeInterval(ts)))
+    }
+}
+
+/// Одно обращение клиента «с улицы»: время, домен, порт.
+struct StreetDomain: Codable, Identifiable {
+    var id: String { "\(ts)-\(domain)-\(port)-\(email)" }
+    let ts: Int?
+    let time: String?
+    let date: String?
+    let domain: String
+    let port: String?
+    let proto: String?
+    let email: String?
+    let name: String?
+    let proto_label: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case ts, time, date, domain, port, proto, email, name
+        case proto_label = "protocol"
+    }
+}
+
+struct StreetClientsResponse: Codable {
+    let ok: Bool?
+    let clients: [StreetClient]?
+    let domains: [StreetDomain]?
 }
 
 enum StatsPeriod: String, CaseIterable, Identifiable {

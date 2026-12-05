@@ -46,6 +46,12 @@ final class AGHClient: ObservableObject {
     /// v3.2.1: имена устройств с роутера (`cgi-bin/devices`), IP → человеческое имя.
     /// Нужны для «Топ-5 устройств» и журнала, когда AdGuard Home знает только IP.
     @Published var routerDeviceNames: [String: String] = [:]
+    /// v4.2.2: клиенты «с улицы» (XHTTP / WS через Cloudflare) и их домены.
+    @Published var streetClients: [StreetClient] = []
+    @Published var streetDomains: [StreetDomain] = []
+    @Published var isLoadingStreet = false
+    /// Когда последний раз тянули имена устройств с роутера.
+    private var lastRouterNamesLoad = Date.distantPast
     private var lastTempPrune = Date.distantPast
     /// Не чаще раза в 10 секунд пересчитываем статистику на «Обзоре».
     private var lastDashboardStats = Date.distantPast
@@ -213,6 +219,12 @@ final class AGHClient: ObservableObject {
     }
 
     func deviceName(for ip: String) -> String? {
+        // v4.2.2: сперва имя с роутера — там полная цепочка alias > GL.iNet >
+        // AdGuard Home > DHCP. Раньше имя из /control/clients (часто PTR-мусор
+        // вроде «iPhone» или старое имя) перебивало его, и имена «сбивались».
+        if let name = routerDeviceNames[ip], !name.isEmpty, name != ip {
+            return name
+        }
         if let saved = clients?.clients?.first(where: { $0.ids.contains(ip) }), !saved.name.isEmpty {
             return saved.name
         }
@@ -220,11 +232,29 @@ final class AGHClient: ObservableObject {
            let name = auto.name, !name.isEmpty {
             return name
         }
-        // v3.2.1: имя с роутера (alias > GL.iNet > AdGuard Home > DHCP)
-        if let name = routerDeviceNames[ip], !name.isEmpty, name != ip {
+        return nil
+    }
+
+    /// Имя онлайн-устройства: display с роутера → карта имён → DHCP → IP.
+    func onlineName(for dev: OnlineDevice) -> String {
+        if let d = dev.display?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !d.isEmpty, d != dev.ip {
+            return d
+        }
+        if let name = deviceName(for: dev.ip), !name.isEmpty, name != dev.ip {
             return name
         }
-        return nil
+        if !dev.host.isEmpty { return dev.host }
+        return dev.ip
+    }
+
+    /// Имя клиента для журнала DNS: роутер/AGH, иначе имя из самого запроса.
+    func displayName(for item: QueryLogItem) -> String {
+        if let name = deviceName(for: item.client), !name.isEmpty, name != item.client {
+            return name
+        }
+        if let n = item.client_info?.name, !n.isEmpty { return n }
+        return item.client
     }
 
     /// Имена из `cgi-bin/devices` (там уже alias > GL.iNet > AdGuard Home > DHCP).
@@ -245,6 +275,7 @@ final class AGHClient: ObservableObject {
             }
         }
         routerDeviceNames = map
+        lastRouterNamesLoad = Date()
     }
 
     func refreshAll() async {
@@ -278,14 +309,20 @@ final class AGHClient: ObservableObject {
     func refreshOnlineDevices() async {
         let baseRouter = (config?.routerURL.isEmpty == false ? config?.routerURL : nil) ?? "http://192.168.8.1"
         let clean = RouteManager.shared.rewrite(baseRouter).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        // v4.2.2: имена тянем всегда, а не только при полном refreshAll — иначе
+        // после открытия «Обзора» имена в списках оставались от DHCP/AGH.
+        if Date().timeIntervalSince(lastRouterNamesLoad) > 60 {
+            await loadRouterDeviceNames()
+        }
         if let url = URL(string: "\(clean):8089/cgi-bin/online"),
            let (data, resp) = try? await session.data(from: url),
            let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
            let decoded = try? JSONDecoder().decode(OnlineDevicesResponse.self, from: data) {
             self.onlineDevices = decoded.online.sorted {
-                let n1 = deviceName(for: $0.ip) ?? ($0.host.isEmpty ? $0.ip : $0.host)
-                let n2 = deviceName(for: $1.ip) ?? ($1.host.isEmpty ? $1.ip : $1.host)
-                return n1.localizedCaseInsensitiveCompare(n2) == .orderedAscending
+                onlineName(for: $0).localizedCaseInsensitiveCompare(onlineName(for: $1)) == .orderedAscending
+            }
+            if let street = decoded.street {
+                self.streetClients = street
             }
             return
         }
@@ -294,10 +331,28 @@ final class AGHClient: ObservableObject {
         var seen: [String: OnlineDevice] = [:]
         for item in queryLog {
             if let d = item.queryDate, d >= cutoff, seen[item.client] == nil {
-                seen[item.client] = OnlineDevice(ip: item.client, mac: "", state: "ACTIVE", host: deviceName(for: item.client) ?? item.client)
+                seen[item.client] = OnlineDevice(ip: item.client, mac: "", state: "ACTIVE",
+                                                  host: deviceName(for: item.client) ?? item.client,
+                                                  display: deviceName(for: item.client))
             }
         }
         self.onlineDevices = Array(seen.values)
+    }
+
+    /// Клиенты «с улицы» и их домены из `/cgi-bin/street_clients`.
+    func loadStreetClients() async {
+        let baseRouter = (config?.routerURL.isEmpty == false ? config?.routerURL : nil) ?? "http://192.168.8.1"
+        let clean = RouteManager.shared.rewrite(baseRouter).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard let url = URL(string: "\(clean):8089/cgi-bin/street_clients") else { return }
+        isLoadingStreet = true
+        defer { isLoadingStreet = false }
+        guard let (data, resp) = try? await session.data(from: url),
+              let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              let decoded = try? JSONDecoder().decode(StreetClientsResponse.self, from: data) else {
+            return
+        }
+        if let c = decoded.clients { self.streetClients = c }
+        if let d = decoded.domains { self.streetDomains = d }
     }
 
     func openLiveLog(forIP ip: String, name: String) {
