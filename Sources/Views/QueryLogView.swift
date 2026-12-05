@@ -150,6 +150,7 @@ struct QueryLogView: View {
                         selectedItem = item
                     } label: {
                         QueryLogRow(item: item,
+                                    clientName: client.displayName(for: item),
                                     filterName: ruleLabel(for: item),
                                     accent: accent)
                     }
@@ -350,6 +351,7 @@ struct QueryLogView: View {
 
 private struct QueryLogRow: View {
     let item: QueryLogItem
+    let clientName: String
     let filterName: String?
     let accent: Color
 
@@ -378,7 +380,7 @@ private struct QueryLogRow: View {
                         .foregroundStyle(.secondary)
                     Text("·").font(.system(size: 10)).foregroundStyle(.tertiary)
                 }
-                Text(client.displayName(for: item))
+                Text(clientName)
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
