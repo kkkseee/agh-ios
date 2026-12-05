@@ -1,13 +1,14 @@
 ! Title: agh-ios — телеметрия Apple/LG/Windows/Xiaomi
-! Generated: 2026-12-04 04:45 UTC
+! Generated: 2026-12-05 04:31 UTC
 ! Компактный список для denylist NextDNS: домены телеметрии из HaGeZi Native
 !   (Apple, LG webOS, Windows/Office, Xiaomi), без EXCLUSIONS.
 ! My🩷 — это список AdGuard Home, в NextDNS его нет, поэтому дубли здесь не мешают:
 !   так телеметрия закрывается и на профиле NextDNS (телефон вне дома).
-! Rules: 1384
+! Rules: 1379
 11-c3.bigdata.ctc.neo.xiaomi.com
 3rdupgrade.pandora.xiaomi.com
 5-c3.bigdata.ctc.neo.xiaomi.com
+75bc19db85aa9954cde5a58575d3a319.fp.measure.office.com.homeonair.net
 a-ring-fallback.msedge.net
 a-ring.msedge.net
 a.hl.mi.com
@@ -55,7 +56,6 @@ adsdkprod.azureedge.net
 adserver.bing.com
 adstore.response.gcp.eastus.trafficmanager.net
 adsyndication.msn.com
-adsyndication.msn.com.nsatc.net
 adts.lgtvcommon.com
 adv.l7.34.sec.miui.com
 adv.sec.intl.miui.com
@@ -283,7 +283,6 @@ c01-info-lgsmartad-com.aws-prd.net
 c1.microsoft.com
 c3-bgp.pandora.xiaomi.com
 c3mini.pandora.xiaomi.com
-c455dbf95c4eb328dc8d756c607727e2.fp.measure.office.com.homeonair.net
 ca-ad-lgsmartad-com.aws-prd.net
 ca-info-lgsmartad-com.aws-prd.net
 ca-rdx2-lgtvsdp-com.aws-prd.net
@@ -357,7 +356,6 @@ collector.azure.microsoft.cloud
 comc4l7.pandora.xiaomi.com
 commerce.bing.com
 confiant.msn.com
-config.fp.measure.office.com.homeonair.net
 console.admin.xmpush.xiaomi.com
 controller.india.xiaomi.com
 cr-ad-lgsmartad-com.aws-prd.net
@@ -428,8 +426,6 @@ eaus2watcab02.blob.core.windows.net
 ec-ad-lgsmartad-com.aws-prd.net
 ec-info-lgsmartad-com.aws-prd.net
 ec-rdx2-lgtvsdp-com.aws-prd.net
-ecs.nel.measure.office.net.edf.fr
-ecs.nel.measure.office.net.grt.edf.fr
 ecs.nel.measure.office.net.homeonair.net
 ee-ad-lgsmartad-com.aws-prd.net
 ee-info-lgsmartad-com.aws-prd.net
@@ -473,7 +469,6 @@ eventservice.trafficmanager.net
 excel-telemetry.officeapps.live.com
 excel-telemetry.wac.trafficmanager.net
 excelonline.nel.measure.office.net.homeonair.net
-exo.nel.measure.office.net.homeonair.net
 experiments.apple.com
 experiments.apple.com.edgekey.net
 extranet.ap-south-1.miui-l7-feedback.gualne84bg.elb.xiaomi.com
@@ -633,6 +628,7 @@ image.box.xiaomi.com
 image.cdn.mvideo.xiaomi.com
 image.cdn.pandora.xiaomi.com
 in-ad-lgsmartad-com.aws-prd.net
+in-asimov-leafs-events-data.trafficmanager.net
 in-info-lgsmartad-com.aws-prd.net
 in-miuilog.sms.intl.xiaomi.com
 in-protect-dev.sec.intl.miui.com
@@ -691,7 +687,6 @@ jp-info-lgsmartad-com.aws-prd.net
 jp-rdx2-lgtvsdp-com.aws-prd.net
 js.cdn.applicationinsights.io
 js.monitor.azure.com
-js.monitor.azure.com.homeonair.net
 js0.cdn.applicationinsights.io
 js0.tst.applicationinsights.io
 js1.cdn.applicationinsights.io
@@ -931,9 +926,11 @@ pe-rdx2-lgtvsdp-com.aws-prd.net
 performance-partners.apple.com
 pg-ad-lgsmartad-com.aws-prd.net
 pgtbr1-excel-telemetry-vip.officeapps.live.com
+pgtbr1-powerpoint-telemetry-vip.officeapps.live.com
 pgtbr2-excel-telemetry-vip.officeapps.live.com
 pgtbr2-word-telemetry-vip.officeapps.live.com
 pgtca1-excel-telemetry-vip.officeapps.live.com
+pgtca1-word-telemetry-vip.officeapps.live.com
 pgteu1-excel-telemetry-vip.officeapps.live.com
 pgteu1-powerpoint-telemetry-vip.officeapps.live.com
 pgteu1-word-telemetry-vip.officeapps.live.com
@@ -1208,6 +1205,7 @@ sys.intl.xiaomi.com
 sys.tv.india.xiaomi.com
 sz-ad-lgsmartad-com.aws-prd.net
 sz-info-lgsmartad-com.aws-prd.net
+t-ring-fallback-s2.msedge.net
 t-ring-fallback.msedge.net
 t-ring-fallbacks1.msedge.net
 t-ring-s2.msedge.net
@@ -1306,11 +1304,8 @@ ukc-onenote-telemetry.officeapps.live.com
 ukc-visio-telemetry.officeapps.live.com
 update.avlyun.sec.miui.com
 upgrade.pandora.xiaomi.com
-upload.fp.measure.office.com.homeonair.net
-upload2.fp.measure.office.com.homeonair.net
 us-ad-lgsmartad-com.aws-prd.net
 us-info-lgsmartad-com.aws-prd.net
-us-mesh-events-data-leafs.trafficmanager.net
 us-rdx2-lgtvsdp-com.aws-prd.net
 us.tv.global.mi.com
 us1-excel-telemetry.officeapps.live.com
