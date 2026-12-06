@@ -361,6 +361,7 @@ struct CloudflareIPView: View {
     }
 
     /// Параллельный замер всех адресов: результаты появляются по мере готовности.
+    @MainActor
     private func test() async {
         guard !isTesting, !edges.isEmpty else { return }
         let list = edges
@@ -378,25 +379,22 @@ struct CloudflareIPView: View {
                 }
             }
             for await (ip, ms) in group {
-                await MainActor.run {
-                    withAnimation(.easeOut(duration: 0.18)) {
-                        pings[ip] = ms
-                        tested.insert(ip)
-                    }
+                withAnimation(.easeOut(duration: 0.18)) {
+                    pings[ip] = ms
+                    tested.insert(ip)
                 }
             }
         }
 
-        await MainActor.run {
-            withAnimation(.easeInOut(duration: 0.3)) {
-                sortBySpeed = true
-                selected = fastestIP
-                isTesting = false
-            }
-            if fastestIP != nil { Haptics.success() } else { Haptics.warning() }
+        withAnimation(.easeInOut(duration: 0.3)) {
+            sortBySpeed = true
+            selected = fastestIP
+            isTesting = false
         }
+        if fastestIP != nil { Haptics.success() } else { Haptics.warning() }
     }
 
+    @MainActor
     private func copyLink() {
         guard let edge = copyEdge else { return }
         UIPasteboard.general.string = edge.vless
@@ -404,9 +402,7 @@ struct CloudflareIPView: View {
         withAnimation(.easeOut(duration: 0.2)) { copied = true }
         Task {
             try? await Task.sleep(nanoseconds: 2_200_000_000)
-            await MainActor.run {
-                withAnimation(.easeOut(duration: 0.2)) { copied = false }
-            }
+            withAnimation(.easeOut(duration: 0.2)) { copied = false }
         }
     }
 }
