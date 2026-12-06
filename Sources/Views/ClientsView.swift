@@ -3,6 +3,7 @@ import SwiftUI
 struct ClientsView: View {
     @EnvironmentObject var client: AGHClient
     @State private var streetSheet: StreetClient?
+    @State private var showCfIP = false
 
     var body: some View {
         NavigationStack {
@@ -62,6 +63,9 @@ struct ClientsView: View {
                 StreetClientSheet(info: info)
                     .environmentObject(client)
             }
+            .sheet(isPresented: $showCfIP) {
+                CloudflareIPView()
+            }
         }
     }
 
@@ -70,6 +74,37 @@ struct ClientsView: View {
     @ViewBuilder
     private var streetSection: some View {
         Section {
+            Button {
+                Haptics.tap()
+                showCfIP = true
+            } label: {
+                HStack(spacing: 12) {
+                    ZStack {
+                        Circle()
+                            .fill(Color(red: 0.16, green: 0.60, blue: 0.96).opacity(0.14))
+                            .frame(width: 32, height: 32)
+                        Image(systemName: "speedometer")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Color(red: 0.16, green: 0.60, blue: 0.96))
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Проверка Cloudflare IP")
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                        Text("Пинг с iPhone до 4 адресов и копия vless://")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
             if client.streetClients.isEmpty {
                 Text("Нет данных: роутер не отдал список клиентов с улицы")
                     .font(.caption)

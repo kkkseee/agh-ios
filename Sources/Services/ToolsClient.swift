@@ -89,6 +89,9 @@ final class ToolsClient: ObservableObject {
     @Published var isLoadingRules = false
     @Published var tailscale: TailscaleInfo?
     @Published var isLoadingTailscale = false
+    /// v4.2.3: адреса Cloudflare для входа «с улицы» (`/cgi-bin/cf_ips`).
+    @Published var cfIPs: CloudflareIPsResponse?
+    @Published var isLoadingCfIPs = false
     /// v4.1.7: устройство, с которым сейчас идёт действие (одобрить / удалить)
     @Published var tailscaleWorking: String?
     @Published var isCreatingTailscaleKey = false

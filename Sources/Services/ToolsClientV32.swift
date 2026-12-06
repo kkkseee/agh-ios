@@ -211,6 +211,24 @@ extension ToolsClient {
         }
     }
 
+    // MARK: Cloudflare IP «с улицы»
+
+    /// Список адресов Cloudflare и готовые `vless://` ссылки для входа XHTTP.
+    /// UUID, путь и хост живут в конфиге на роутере — приложение их только получает.
+    func loadCloudflareIPs() async {
+        isLoadingCfIPs = true
+        defer { isLoadingCfIPs = false }
+        do {
+            let res = try await get(CloudflareIPsResponse.self, "/cgi-bin/cf_ips", timeout: 20)
+            cfIPs = res
+            if res.ok == false {
+                lastError = res.error ?? "Роутер не отдал список адресов"
+            } else {
+                lastError = nil
+            }
+        } catch { fail("cf_ips", error) }
+    }
+
     /// Одобрить устройство из списка ожидающих (`authorized == false`).
     @discardableResult
     func authorizeTailscaleDevice(_ device: TailscaleDevice) async -> Bool {
