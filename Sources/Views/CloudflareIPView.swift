@@ -85,7 +85,7 @@ struct CloudflareIPView: View {
                     Text(titleText)
                         .font(.system(size: 14, weight: .semibold))
                     HStack(spacing: 5) {
-                        PulseDot(color: idle? .secondary : .green, size: 6)
+                        PulseDot(color: idle ? Color.secondary : Color.green, size: 6)
                         Text(subtitleText)
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
@@ -98,7 +98,7 @@ struct CloudflareIPView: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                         .foregroundStyle(.white)
-                        .background(accent.gradient, in: Capsule())
+                        .background(accent, in: Capsule())
                 }
             }
             if let err = response?.error, !err.isEmpty {
@@ -175,11 +175,11 @@ struct CloudflareIPView: View {
 
     private var listCard: some View {
         VStack(spacing: 0) {
-            ForEach(Array(shownEdges.enumerated()), id: \.element.id) { index, edge in
-                if index > 0 {
+            ForEach(shownEdges) { edge in
+                row(edge)
+                if edge.id != shownEdges.last?.id {
                     Divider().opacity(0.25).padding(.leading, 14)
                 }
-                row(edge)
             }
         }
         .glassCard(corner: 18, padding: 0)

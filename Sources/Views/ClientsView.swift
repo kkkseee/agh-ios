@@ -2,8 +2,20 @@ import SwiftUI
 
 struct ClientsView: View {
     @EnvironmentObject var client: AGHClient
-    @State private var streetSheet: StreetClient?
-    @State private var showCfIP = false
+    @State private var sheet: StreetSheet?
+
+    /// Один лист на два случая: домены клиента с улицы и проверка адресов Cloudflare.
+    private enum StreetSheet: Identifiable {
+        case client(StreetClient)
+        case cfIP
+
+        var id: String {
+            switch self {
+            case .client(let info): return "client-\(info.id)"
+            case .cfIP: return "cf-ip"
+            }
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -59,12 +71,14 @@ struct ClientsView: View {
                 await client.refreshOnlineDevices()
                 await client.loadStreetClients()
             }
-            .sheet(item: $streetSheet) { info in
-                StreetClientSheet(info: info)
-                    .environmentObject(client)
-            }
-            .sheet(isPresented: $showCfIP) {
-                CloudflareIPView()
+            .sheet(item: $sheet) { item in
+                switch item {
+                case .client(let info):
+                    StreetClientSheet(info: info)
+                        .environmentObject(client)
+                case .cfIP:
+                    CloudflareIPView()
+                }
             }
         }
     }
@@ -76,7 +90,7 @@ struct ClientsView: View {
         Section {
             Button {
                 Haptics.tap()
-                showCfIP = true
+                sheet = .cfIP
             } label: {
                 HStack(spacing: 12) {
                     ZStack {
@@ -113,7 +127,7 @@ struct ClientsView: View {
                 ForEach(client.streetClients) { c in
                     Button {
                         Haptics.select()
-                        streetSheet = c
+                        sheet = .client(c)
                     } label: {
                         HStack(spacing: 12) {
                             Circle()
