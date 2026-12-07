@@ -1,5 +1,5 @@
 ! Title: agh-ios — телеметрия Apple/LG/Windows/Xiaomi
-! Generated: 2026-12-06 04:32 UTC
+! Generated: 2026-12-07 04:45 UTC
 ! Компактный список для denylist NextDNS: домены телеметрии из HaGeZi Native
 !   (Apple, LG webOS, Windows/Office, Xiaomi), без EXCLUSIONS.
 ! My🩷 — это список AdGuard Home, в NextDNS его нет, поэтому дубли здесь не мешают:
