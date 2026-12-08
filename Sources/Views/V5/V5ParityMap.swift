@@ -1,0 +1,296 @@
+import SwiftUI
+
+// MARK: - v5.0: карта переноса
+//
+// Релиз v5 не выходит, пока в этой карте нет ни одного «отложено» без причины.
+// Здесь перечислено всё, что умела v4.2.4, и куда это переехало. Та же таблица
+// лежит в репозитории файлом PARITY.md.
+
+enum ParityStatus: String, CaseIterable, Identifiable {
+    case ready
+    case moved
+    case deferred
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .ready: return "готово"
+        case .moved: return "перенесено"
+        case .deferred: return "отложено"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .ready: return .green
+        case .moved: return .blue
+        case .deferred: return .orange
+        }
+    }
+}
+
+struct ParityItem: Identifiable {
+    let group: String
+    let title: String
+    /// Где это было в v4.2.4.
+    let old: String
+    /// Где это в v5.0.
+    let new: String
+    let status: ParityStatus
+
+    var id: String { "\(group)|\(title)" }
+}
+
+struct ParityMapV5View: View {
+    @EnvironmentObject var theme: ThemeSettings
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var search = ""
+    @State private var onlyDeferred = false
+
+    static let items: [ParityItem] = buildItems()
+
+    static var itemCount: Int { items.count }
+
+    private var accent: Color { theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49) }
+
+    private var groups: [String] {
+        var seen: [String] = []
+        for item in filtered where !seen.contains(item.group) {
+            seen.append(item.group)
+        }
+        return seen
+    }
+
+    private var filtered: [ParityItem] {
+        let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return Self.items.filter { item in
+            if onlyDeferred && item.status != .deferred { return false }
+            guard !q.isEmpty else { return true }
+            return item.title.lowercased().contains(q)
+                || item.old.lowercased().contains(q)
+                || item.new.lowercased().contains(q)
+        }
+    }
+
+    private var deferredCount: Int { Self.items.filter { $0.status == .deferred }.count }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack(spacing: 8) {
+                        statTile("Всего", "\(Self.items.count)", tint: accent)
+                        statTile("Готово", "\(Self.items.filter { $0.status == .ready }.count)", tint: .green)
+                        statTile("Перенесено", "\(Self.items.filter { $0.status == .moved }.count)", tint: .blue)
+                        statTile("Отложено", "\(deferredCount)", tint: .orange)
+                    }
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
+
+                    Toggle("Только отложенные", isOn: $onlyDeferred)
+                        .tint(.orange)
+                } header: {
+                    Text("Сверка 1:1")
+                } footer: {
+                    Text("«Отложено» — не «потеряно»: пункт доступен в прежнем виде, но его полный перенос требует работы на роутере.")
+                        .font(.caption2)
+                }
+
+                ForEach(groups, id: \.self) { group in
+                    Section(group) {
+                        ForEach(filtered.filter { $0.group == group }) { item in
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(item.title)
+                                        .font(.system(size: 13, weight: .medium))
+                                        .lineLimit(2)
+                                    Spacer(minLength: 4)
+                                    Text(item.status.title)
+                                        .font(.system(size: 8.5, weight: .bold))
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1.5)
+                                        .foregroundStyle(item.status.tint)
+                                        .background(item.status.tint.opacity(0.14), in: Capsule())
+                                }
+                                HStack(spacing: 4) {
+                                    Text(item.old)
+                                        .font(.system(size: 9.5))
+                                        .foregroundStyle(.secondary)
+                                    Image(systemName: "arrow.right")
+                                        .font(.system(size: 7.5, weight: .bold))
+                                        .foregroundStyle(.tertiary)
+                                    Text(item.new)
+                                        .font(.system(size: 9.5, weight: .semibold))
+                                        .foregroundStyle(accent)
+                                }
+                                .lineLimit(1)
+                            }
+                            .padding(.vertical, 2)
+                        }
+                    }
+                }
+            }
+            .miniPlayerInset()
+            .glassListBackground()
+            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .searchable(text: $search, prompt: "Найти экран или действие")
+            .navigationTitle("Карта переноса")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Готово") { dismiss() }
+                }
+            }
+        }
+    }
+
+    private func statTile(_ title: String, _ value: String, tint: Color) -> some View {
+        VStack(spacing: 2) {
+            Text(value)
+                .font(.system(size: 16, weight: .bold, design: .rounded))
+                .foregroundStyle(tint)
+            Text(title)
+                .font(.system(size: 8.5))
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 7)
+        .glassCard(corner: 12, tint: tint, padding: 0)
+    }
+
+    // MARK: - Данные
+
+    private static func buildItems() -> [ParityItem] {
+        [
+            // ДОМ
+            ParityItem(group: "Дом", title: "Статус защиты и кольцо", old: "Обзор · шапка", new: "Дом · шапка", status: .ready),
+            ParityItem(group: "Дом", title: "Пауза 5 / 15 / 30 / своё", old: "Обзор · шапка", new: "Дом · шапка", status: .ready),
+            ParityItem(group: "Дом", title: "Возобновление защиты", old: "Обзор · шапка", new: "Дом · шапка", status: .ready),
+            ParityItem(group: "Дом", title: "Обновить фильтры AGH", old: "Обзор · шапка", new: "Дом · шапка", status: .ready),
+            ParityItem(group: "Дом", title: "Сброс DNS-кэша", old: "Обзор · шапка", new: "Дом · шапка / Ещё · Защита", status: .ready),
+            ParityItem(group: "Дом", title: "Бейдж «Дома / Tailscale»", old: "Обзор · бейдж", new: "Дом · шапка", status: .ready),
+            ParityItem(group: "Дом", title: "Плитка «С улицы» и Cloudflare IP", old: "Обзор · плитки", new: "Дом · плитки / Сеть · Доступ с улицы", status: .ready),
+            ParityItem(group: "Дом", title: "Плитка «Тест утечек»", old: "Обзор · плитки", new: "Сеть · Тест утечек", status: .ready),
+            ParityItem(group: "Дом", title: "Плитка «Домен»", old: "Управление · добавить домен", new: "Дом · плитки", status: .ready),
+            ParityItem(group: "Дом", title: "Плитка «Гость»", old: "Модули · гостевая сеть", new: "Дом · плитки / Сеть · Wi-Fi и гость", status: .ready),
+            ParityItem(group: "Дом", title: "Плитка «Режим отъезда»", old: "Обзор · карточка", new: "Дом · Режим отъезда", status: .ready),
+            ParityItem(group: "Дом", title: "Плитка «Авто-доктор»", old: "Обзор · карточка", new: "Дом · Авто-доктор", status: .ready),
+            ParityItem(group: "Дом", title: "Плитка «qBittorrent»", old: "Обзор · плитки", new: "Медиа · Загрузки", status: .moved),
+            ParityItem(group: "Дом", title: "Плитка «Экран ПК»", old: "Обзор · плитки", new: "Сеть · Пульт ПК", status: .moved),
+            ParityItem(group: "Дом", title: "Плитка «Таймер сна»", old: "Обзор · плитки", new: "Медиа · Таймер сна", status: .moved),
+            ParityItem(group: "Дом", title: "Плитка «VLESS»", old: "Обзор · плитки", new: "Сеть · Доступ с улицы", status: .moved),
+            ParityItem(group: "Дом", title: "Кнопка «Живые логи»", old: "Обзор · тулбар", new: "Сеть · Живые логи", status: .moved),
+            ParityItem(group: "Дом", title: "Кнопка «Обновить»", old: "Обзор · тулбар", new: "Дом · тулбар и pull-to-refresh", status: .ready),
+            ParityItem(group: "Дом", title: "Здоровье роутера (CPU, SSD, LED)", old: "Обзор · карточка", new: "Дом · карточка «Роутер»", status: .ready),
+            ParityItem(group: "Дом", title: "Графики за 24 часа", old: "Обзор · графики", new: "Дом · «За сутки» / Вся статистика", status: .ready),
+            ParityItem(group: "Дом", title: "Выбор периода статистики", old: "Обзор · период", new: "Вся статистика", status: .ready),
+            ParityItem(group: "Дом", title: "Метрики запросов", old: "Обзор · плитки метрик", new: "Вся статистика", status: .ready),
+            ParityItem(group: "Дом", title: "Часовой график активности", old: "Обзор · график", new: "Вся статистика", status: .ready),
+            ParityItem(group: "Дом", title: "Топ клиентов", old: "Обзор · топ-5", new: "Вся статистика", status: .ready),
+            ParityItem(group: "Дом", title: "Топ заблокированных", old: "Обзор · топ", new: "Дом · «За сутки» / Вся статистика", status: .ready),
+            ParityItem(group: "Дом", title: "Топ доменов", old: "Обзор · топ", new: "Вся статистика", status: .ready),
+            ParityItem(group: "Дом", title: "История температуры и CPU", old: "Обзор · графики", new: "Дом · Роутер / Сеть · Температура 24 ч", status: .moved),
+
+            // ЖУРНАЛ
+            ParityItem(group: "Журнал", title: "Журнал запросов Flint 4", old: "Журнал", new: "Журнал · Flint 4", status: .moved),
+            ParityItem(group: "Журнал", title: "Детали запроса", old: "Журнал · карточка", new: "Журнал · Flint 4 и Все · карточка", status: .moved),
+            ParityItem(group: "Журнал", title: "Блокировка / разрешение из строки", old: "Журнал · свайп", new: "Журнал · свайп и карточка", status: .ready),
+            ParityItem(group: "Журнал", title: "Иконки доменов", old: "Журнал · лента", new: "Журнал · лента", status: .ready),
+            ParityItem(group: "Журнал", title: "Поиск по журналу", old: "Журнал · поиск", new: "Журнал · поиск", status: .ready),
+            ParityItem(group: "Журнал", title: "Фильтр по устройству", old: "Обзор · топ клиентов", new: "Журнал · «Все устройства»", status: .ready),
+            ParityItem(group: "Журнал", title: "Журнал NextDNS", old: "NextDNS · Журнал", new: "Журнал · NextDNS", status: .moved),
+            ParityItem(group: "Журнал", title: "Единая лента источников", old: "не было", new: "Журнал · Все", status: .ready),
+            ParityItem(group: "Журнал", title: "Журнал Wi-Fi (подключения hostapd)", old: "не было", new: "Журнал · Wi-Fi (события и снимок)", status: .deferred),
+            ParityItem(group: "Журнал", title: "«Почему так?» по домену", old: "Журнал · меню", new: "Журнал · меню строки", status: .moved),
+            ParityItem(group: "Журнал", title: "Маршрут в 1 тап", old: "Журнал · меню", new: "Журнал · Flint 4", status: .moved),
+            ParityItem(group: "Журнал", title: "Временное разрешение на 15 минут", old: "Журнал · меню", new: "Журнал · карточка запроса", status: .ready),
+
+            // СЕТЬ
+            ParityItem(group: "Сеть", title: "Клиенты AdGuard Home", old: "Устройства", new: "Сеть · Устройства", status: .moved),
+            ParityItem(group: "Сеть", title: "Имена устройств", old: "Устройства · имена", new: "Сеть · Устройства", status: .moved),
+            ParityItem(group: "Сеть", title: "Cloudflare IP из устройств", old: "Устройства · лист", new: "Сеть · Доступ с улицы", status: .moved),
+            ParityItem(group: "Сеть", title: "Устройства роутера", old: "Модули · устройства", new: "Сеть · Устройства роутера", status: .moved),
+            ParityItem(group: "Сеть", title: "Гостевая сеть", old: "Модули · гость", new: "Сеть · Wi-Fi и гость", status: .moved),
+            ParityItem(group: "Сеть", title: "Радар соединений", old: "Модули · радар", new: "Сеть · Радар соединений", status: .moved),
+            ParityItem(group: "Сеть", title: "Открытые порты", old: "Модули · порты", new: "Сеть · Открытые порты", status: .moved),
+            ParityItem(group: "Сеть", title: "Порты, MAC и диск SSD", old: "Управление · порты", new: "Сеть · Порты и кабель", status: .moved),
+            ParityItem(group: "Сеть", title: "Tailscale: узлы и ключи", old: "Модули · Tailscale", new: "Сеть · Tailscale", status: .moved),
+            ParityItem(group: "Сеть", title: "Сервисы OpenClash и «почему так»", old: "Модули · сервисы", new: "Сеть · Узлы и маршруты", status: .moved),
+            ParityItem(group: "Сеть", title: "Пульт ПК", old: "Модули · ПК", new: "Сеть · Пульт ПК", status: .moved),
+            ParityItem(group: "Сеть", title: "Экран ПК (VNC)", old: "Модули · ПК · экран", new: "Сеть · Пульт ПК → «Экран»", status: .moved),
+            ParityItem(group: "Сеть", title: "SSH-терминал", old: "Модули · SSH", new: "Сеть · SSH-терминал", status: .moved),
+            ParityItem(group: "Сеть", title: "Скорость сети и замер Wi-Fi", old: "Модули · скорость", new: "Сеть · Скорость сети", status: .moved),
+            ParityItem(group: "Сеть", title: "Проверка сети и утечек", old: "Модули · проверка", new: "Сеть · Проверка сети / Тест утечек", status: .moved),
+            ParityItem(group: "Сеть", title: "Температура 24 ч", old: "Модули · температура", new: "Сеть · Температура 24 ч", status: .moved),
+            ParityItem(group: "Сеть", title: "Диагностика и обновления", old: "Модули · диагностика", new: "Сеть · Диагностика", status: .moved),
+            ParityItem(group: "Сеть", title: "Живые логи роутера", old: "Роутер · логи", new: "Сеть · Живые логи", status: .moved),
+            ParityItem(group: "Сеть", title: "Починить сайт", old: "Роутер · статус", new: "Сеть · Починить сайт", status: .moved),
+            ParityItem(group: "Сеть", title: "Бэкапы конфигов", old: "Модули · бэкапы", new: "Ещё · Бэкапы конфигов", status: .moved),
+            ParityItem(group: "Сеть", title: "Каталог блоклистов", old: "Модули · блоклисты", new: "Ещё · Каталог блоклистов", status: .moved),
+            ParityItem(group: "Сеть", title: "Маршрут дом / Tailscale", old: "Управление · маршрут", new: "Дом и Сеть · бейдж маршрута", status: .moved),
+
+            // ЕЩЁ
+            ParityItem(group: "Ещё", title: "Тема, акцент и цвета", old: "Управление · оформление", new: "Ещё · Оформление", status: .moved),
+            ParityItem(group: "Ещё", title: "Временный белый список", old: "Управление · карточка", new: "Ещё · Временные разрешения", status: .ready),
+            ParityItem(group: "Ещё", title: "Параметры DNS и кэша", old: "Управление · DNS", new: "Ещё · Фильтры и правила", status: .moved),
+            ParityItem(group: "Ещё", title: "Счётчики правил", old: "Управление · счётчики", new: "Ещё · Фильтры и правила", status: .moved),
+            ParityItem(group: "Ещё", title: "Списки блокировок", old: "Управление · списки", new: "Ещё · Фильтры и правила", status: .moved),
+            ParityItem(group: "Ещё", title: "Свои правила", old: "Управление · правила", new: "Ещё · Фильтры и правила", status: .moved),
+            ParityItem(group: "Ещё", title: "Корзина удалённых правил", old: "Управление · корзина", new: "Ещё · Фильтры и правила", status: .moved),
+            ParityItem(group: "Ещё", title: "Уведомления", old: "Управление · уведомления", new: "Ещё · Уведомления", status: .ready),
+            ParityItem(group: "Ещё", title: "Сброс кэша иконок", old: "Управление · кэш", new: "Ещё · Защита", status: .ready),
+            ParityItem(group: "Ещё", title: "Сброс статистики AGH", old: "Управление · обслуживание", new: "Ещё · Защита", status: .ready),
+            ParityItem(group: "Ещё", title: "Face ID и экран блокировки", old: "Управление · безопасность", new: "Ещё · Приложение", status: .ready),
+            ParityItem(group: "Ещё", title: "DNS-перезаписи", old: "Управление · перезаписи", new: "Ещё · DNS-перезаписи", status: .moved),
+            ParityItem(group: "Ещё", title: "Подключение и выход", old: "Управление · подключение", new: "Ещё · Источники", status: .moved),
+            ParityItem(group: "Ещё", title: "О приложении и версия", old: "Управление · о приложении", new: "Ещё · О приложении", status: .ready),
+            ParityItem(group: "Ещё", title: "Настройка быстрых плиток", old: "Обзор · плитки · шестерёнка", new: "Ещё · Быстрые плитки", status: .moved),
+            ParityItem(group: "Ещё", title: "Классический интерфейс (откат)", old: "не было", new: "Ещё · Приложение", status: .ready),
+            ParityItem(group: "Ещё", title: "Карта переноса", old: "не было", new: "Ещё · О приложении", status: .ready),
+            ParityItem(group: "Ещё", title: "События дома", old: "Модули · диагностика", new: "Ещё · События дома", status: .moved),
+
+            // РОУТЕР
+            ParityItem(group: "Роутер", title: "Статус роутера", old: "Роутер · статус", new: "Сеть · Полный экран «Роутер»", status: .moved),
+            ParityItem(group: "Роутер", title: "OpenClash: группы и правила", old: "Роутер · OpenClash", new: "Сеть · Узлы и маршруты", status: .moved),
+            ParityItem(group: "Роутер", title: "Xray: узлы и подписка", old: "Роутер · Xray", new: "Сеть · Узлы и маршруты", status: .moved),
+            ParityItem(group: "Роутер", title: "Пресеты дома (1 тап)", old: "Роутер · сценарии", new: "Сеть · Полный экран «Роутер»", status: .moved),
+            ParityItem(group: "Роутер", title: "SQM: приоритет трафика", old: "Роутер · SQM", new: "Сеть · Полный экран «Роутер»", status: .moved),
+            ParityItem(group: "Роутер", title: "Торренты qBittorrent", old: "Роутер · торренты", new: "Медиа · Загрузки", status: .moved),
+            ParityItem(group: "Роутер", title: "Поиск раздач и магниты", old: "Модули · поиск", new: "Медиа · Поиск раздач", status: .moved),
+            ParityItem(group: "Роутер", title: "Лимит скорости и очистка", old: "Роутер · торренты", new: "Медиа · Загрузки", status: .moved),
+            ParityItem(group: "Роутер", title: "Медиа-блок SSD", old: "Роутер · медиа", new: "Медиа", status: .ready),
+            ParityItem(group: "Роутер", title: "Ребут и опасные действия", old: "Роутер · статус", new: "Сеть · Полный экран «Роутер»", status: .moved),
+            ParityItem(group: "Роутер", title: "Внешний IP и пинг", old: "Роутер · статус", new: "Сеть · Порты и кабель", status: .moved),
+            ParityItem(group: "Роутер", title: "Wi-Fi карточка", old: "Роутер · Wi-Fi", new: "Сеть · Wi-Fi и гость", status: .moved),
+            ParityItem(group: "Роутер", title: "Сетка из 17 модулей", old: "Роутер · модули", new: "Сеть / Медиа / Ещё", status: .ready),
+
+            // МЕДИА
+            ParityItem(group: "Медиа", title: "Полный плеер", old: "Мини-плеер → лист", new: "Медиа · Полный плеер", status: .moved),
+            ParityItem(group: "Медиа", title: "Мини-плеер поверх вкладок", old: "поверх всех вкладок", new: "поверх всех вкладок", status: .ready),
+            ParityItem(group: "Медиа", title: "Музыка Navidrome", old: "Модули · музыка", new: "Медиа · Музыка", status: .moved),
+            ParityItem(group: "Медиа", title: "Настройки плеера", old: "Плеер · настройки", new: "Медиа · Полный плеер", status: .moved),
+            ParityItem(group: "Медиа", title: "Эквалайзер", old: "Плеер · эквалайзер", new: "Медиа · Полный плеер", status: .moved),
+            ParityItem(group: "Медиа", title: "Офлайн-кэш", old: "Модули · музыка/файлы", new: "Медиа · Офлайн-кэш", status: .moved),
+            ParityItem(group: "Медиа", title: "Файлы SSD", old: "Модули · файлы", new: "Медиа · Файлы SSD", status: .moved),
+            ParityItem(group: "Медиа", title: "Статистика прослушиваний", old: "Музыка · статистика", new: "Медиа · Статистика прослушиваний", status: .moved),
+            ParityItem(group: "Медиа", title: "Таймер сна", old: "Обзор · плитка", new: "Медиа · Таймер сна", status: .moved),
+
+            // NEXTDNS
+            ParityItem(group: "NextDNS", title: "Обзор профиля", old: "NextDNS · Обзор", new: "Ещё · NextDNS", status: .moved),
+            ParityItem(group: "NextDNS", title: "Журнал профиля", old: "NextDNS · Журнал", new: "Журнал · NextDNS", status: .moved),
+            ParityItem(group: "NextDNS", title: "Списки профиля", old: "NextDNS · Списки", new: "Ещё · NextDNS · списки", status: .moved),
+            ParityItem(group: "NextDNS", title: "Настройки профиля", old: "NextDNS · Настройки", new: "Ещё · NextDNS · настройки", status: .moved),
+            ParityItem(group: "NextDNS", title: "Импорт из GitHub", old: "NextDNS · импорт", new: "Ещё · NextDNS · импорт", status: .moved),
+            ParityItem(group: "NextDNS", title: "Встроенные списки", old: "NextDNS · списки", new: "Ещё · NextDNS · списки", status: .moved),
+
+            // ПРИЛОЖЕНИЕ
+            ParityItem(group: "Приложение", title: "Логин и конфиг", old: "Экран входа", new: "Дом при выходе / Ещё · Источники", status: .moved),
+            ParityItem(group: "Приложение", title: "RouteManager: дом ↔ Tailscale", old: "Автоматически", new: "Бейдж маршрута на «Доме» и «Сети»", status: .moved),
+            ParityItem(group: "Приложение", title: "Тема Glass и Aurora", old: "Везде", new: "Везде, те же компоненты", status: .ready),
+            ParityItem(group: "Приложение", title: "Haptics", old: "Везде", new: "Везде", status: .ready),
+            ParityItem(group: "Приложение", title: "Живой опрос экрана", old: "ContentView · 4 с", new: "ContentView · 4 с (только на «Доме»)", status: .ready)
+        ]
+    }
+}

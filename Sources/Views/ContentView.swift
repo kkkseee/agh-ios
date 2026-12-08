@@ -28,6 +28,11 @@ struct ContentView: View {
     @AppStorage("agh_last_tab") private var aghTab: Int = 0
     @AppStorage("nextdns_last_tab") private var nextdnsTab: Int = 0
     @AppStorage("agh_faceid_lock") private var faceIDLock = false
+    /// v5.0: новый каркас на пять вкладок. По умолчанию включён в beta;
+    /// выключается в «Ещё → Приложение → Классический интерфейс».
+    @AppStorage("ui_v5") private var uiV5 = true
+    /// Последняя вкладка нового каркаса — переживает перезапуск.
+    @AppStorage("v5_tab") private var v5TabRaw = V5Tab.home.rawValue
     @Environment(\.scenePhase) private var scenePhase
     @State private var unlocked = false
 
@@ -72,7 +77,7 @@ struct ContentView: View {
             // Сменился адрес — перечитываем данные активного экрана с нового хоста.
             Task { await refreshActive() }
         }
-        .task(id: "\(sourceRaw)-\(client.selectedTab)") {
+        .task(id: "\(uiV5)-\(sourceRaw)-\(client.selectedTab)-\(v5TabRaw)") {
             wireTools()
             await liveLoop()
         }
@@ -88,6 +93,18 @@ struct ContentView: View {
         tools.aghNameResolver = { ip in client.deviceName(for: ip) }
     }
 
+    /// v5.0: на новом каркасе живые данные нужны только «Дому».
+    /// Журнал опрашивает себя сам (2 с), остальные вкладки — по запросу.
+    private func refreshActiveV5() async {
+        let tab = V5Tab(rawValue: v5TabRaw) ?? .home
+        await route.resolve()
+        guard tab == .home else { return }
+        await client.refreshDashboardLive()
+        if Date().timeIntervalSince(tools.devicesLoadedAt) > 8 {
+            await tools.loadDevices()
+        }
+    }
+
     /// Тихий авто-поллинг активного экрана: сразу при входе (данные уже на экране)
     /// и дальше каждые 4 секунды.
     private func liveLoop() async {
@@ -98,6 +115,10 @@ struct ContentView: View {
     }
 
     private func refreshActive() async {
+        if uiV5 {
+            await refreshActiveV5()
+            return
+        }
         switch source {
         case .agh:
             switch client.selectedTab {
@@ -132,28 +153,13 @@ struct ContentView: View {
 
     private var mainBody: some View {
         VStack(spacing: 0) {
-            Picker("Источник", selection: Binding(
-                get: { source },
-                set: { sourceRaw = $0.rawValue }
-            )) {
-                ForEach(AGHDataSource.allCases) { s in
-                    Text(s.title).tag(s)
-                }
-            }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 16)
-            .padding(.top, 6)
-            .padding(.bottom, 8)
-
-            Group {
-                if source == .agh {
-                    aghContent
-                } else if source == .router {
-                    RouterView()
-                        .tint(buttonTint)
-                } else {
-                    nextDNSContent
-                }
+            if uiV5 {
+                // v5.0: пять вкладок поверх тех же экранов.
+                RootV5View()
+            } else {
+                // Классический интерфейс v4.2.4 — без изменений.
+                legacySourcePicker
+                legacyContent
             }
         }
         .background(AuroraBackground(accent: theme.accent ?? sourceColor))
@@ -164,9 +170,40 @@ struct ContentView: View {
         // плашка парила над кнопками «Обзор/Журнал/Устройства/Управление», а не
         // перекрывала их. На «Роутере» TabView нет — отступ 4 pt.
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            MiniPlayerBar(tabBarInset: source == .router ? 4 : 50)
+            MiniPlayerBar(tabBarInset: (!uiV5 && source == .router) ? 4 : 50)
                 .environmentObject(theme)
                 .animation(.easeInOut(duration: 0.2), value: MediaPlayer.shared.current?.path)
+        }
+    }
+
+    // MARK: - Классический интерфейс (v4.2.4)
+
+    /// Прежний переключатель источников. Показывается, когда `ui_v5` выключен.
+    private var legacySourcePicker: some View {
+        Picker("Источник", selection: Binding(
+            get: { source },
+            set: { sourceRaw = $0.rawValue }
+        )) {
+            ForEach(AGHDataSource.allCases) { s in
+                Text(s.title).tag(s)
+            }
+        }
+        .pickerStyle(.segmented)
+        .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
+    }
+
+    /// Прежнее содержимое: четыре вкладки AGH, экран роутера или четыре вкладки NextDNS.
+    @ViewBuilder
+    private var legacyContent: some View {
+        if source == .agh {
+            aghContent
+        } else if source == .router {
+            RouterView()
+                .tint(buttonTint)
+        } else {
+            nextDNSContent
         }
     }
 
