@@ -17,7 +17,10 @@ struct QbitBoardView: View {
 
     private var accent: Color { theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49) }
     private var list: QbitList? { router.torrents }
-    private var torrents: [QbitList.Torrent] { list?.torrents ?? [] }
+    private var torrents: [QbitList.Torrent] {
+        guard let list, let rows = list.torrents else { return [] }
+        return rows
+    }
 
     var body: some View {
         NavigationStack {
@@ -351,7 +354,7 @@ struct QbitBoardView: View {
     }
 
     private func etaText(_ torrent: QbitList.Torrent) -> String {
-        let eta = torrent.eta ?? 0
+        let eta = Int(torrent.eta ?? 0)
         if (torrent.progress ?? 0) >= 100 { return size(torrent.size ?? 0) }
         if eta <= 0 || eta >= 8640000 { return size(torrent.size ?? 0) }
         let h = eta / 3600

@@ -45,7 +45,7 @@ struct LogsView: View {
                             Label("Обновлять каждые 5 с", systemImage: "arrow.triangle.2.circlepath")
                         }
                         Button {
-                            UIPasteboard.general.string = (tools.logs?.lines ?? []).joined(separator: "\n")
+                            UIPasteboard.general.string = logLines.joined(separator: "\n")
                             Haptics.success()
                             copied = true
                             Task {
@@ -160,7 +160,7 @@ struct LogsView: View {
             }
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
-                    let lines = tools.logs?.lines ?? []
+                    let lines = logLines
                     if lines.isEmpty {
                         Text(tools.logs == nil ? "Читаю лог с роутера…" : "Строк нет")
                             .font(.system(size: 11))
@@ -200,6 +200,11 @@ struct LogsView: View {
         if low.contains("warn") { return .orange.opacity(0.9) }
         if low.contains(">>") || low.contains("direct") { return .primary.opacity(0.85) }
         return .secondary
+    }
+
+    private var logLines: [String] {
+        guard let list = tools.logs?.lines else { return [] }
+        return list
     }
 
     private func reload() async {

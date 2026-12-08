@@ -410,7 +410,7 @@ struct ProxyDoctorCard: View {
 
             HStack(spacing: 6) {
                 chip(title: "cloudflared", value: cfText, tint: stateColor)
-                ForEach(Array((state?.groups ?? []).prefix(2))) { group in
+                ForEach(Array(groups.prefix(2))) { group in
                     chip(title: group.name == "SE1-Main" ? "SE1" : group.name,
                          value: group.delay.map { "\($0) мс" } ?? "—",
                          tint: (group.ok ?? false) ? .green : .orange)
@@ -472,6 +472,11 @@ struct ProxyDoctorCard: View {
         } message: {
             Text("Туннель к ПК и вход «с улицы» прервутся на несколько секунд.")
         }
+    }
+
+    private var groups: [DoctorGroup] {
+        guard let list = state?.groups else { return [] }
+        return list
     }
 
     private var stateColor: Color {
@@ -570,10 +575,12 @@ struct MetricsHistoryCard: View {
 
         var key: String {
             switch self {
-            case .routerTemp: return "router_temp"
-            case .pcTemp: return "pc_temp"
-            case .ram: return "ram_pct"
-            case .ssd: return "ssd_free_gb"
+            // JSONDecoder с convertFromSnakeCase превращает и ключи словаря series,
+            // поэтому здесь уже camelCase.
+            case .routerTemp: return "routerTemp"
+            case .pcTemp: return "pcTemp"
+            case .ram: return "ramPct"
+            case .ssd: return "ssdFreeGb"
             }
         }
 
@@ -600,7 +607,8 @@ struct MetricsHistoryCard: View {
     private var accent: Color { theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49) }
 
     private var series: [MetricsSeriesPoint] {
-        (tools.metrics?.series?[metric.key] ?? []).filter { $0.v != nil }
+        guard let all = tools.metrics?.series?[metric.key] else { return [] }
+        return all.filter { $0.v != nil }
     }
 
     var body: some View {

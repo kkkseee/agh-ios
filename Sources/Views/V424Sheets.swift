@@ -17,7 +17,8 @@ struct DomainRouteSheet: View {
     private var saved: DomainRouteEntry? { tools.savedRoute(for: domain) }
 
     private var groups: [DomainTargetOption] {
-        (tools.domainTargets?.targets ?? []).filter { $0.type != nil }
+        guard let list = tools.domainTargets?.targets else { return [] }
+        return list.filter { $0.type != nil }
     }
 
     private var quick: [(String, String, Color)] {
@@ -256,6 +257,11 @@ struct TravelModeSheet: View {
         }
     }
 
+    private var known: [TravelKnown] {
+        guard let list = tools.travel?.known else { return [] }
+        return list
+    }
+
     private var knownCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -269,7 +275,7 @@ struct TravelModeSheet: View {
                     .font(.system(size: 11, weight: .semibold).monospacedDigit())
                     .foregroundStyle(.secondary)
             }
-            ForEach((tools.travel?.known ?? []).prefix(30)) { item in
+            ForEach(Array(known.prefix(30))) { item in
                 HStack(spacing: 8) {
                     Image(systemName: "wifi")
                         .font(.system(size: 9))
@@ -294,7 +300,7 @@ struct TravelModeSheet: View {
                 }
                 .padding(.vertical, 2)
             }
-            if (tools.travel?.known ?? []).isEmpty {
+            if known.isEmpty {
                 Text("Список пуст: включите режим, когда все устройства дома.")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
@@ -334,11 +340,21 @@ struct DoctorSheet: View {
         }
     }
 
+    private var groups: [DoctorGroup] {
+        guard let list = tools.doctor?.groups else { return [] }
+        return list
+    }
+
+    private var restarts: [DoctorRestart] {
+        guard let list = tools.doctor?.restarts else { return [] }
+        return list
+    }
+
     private var groupsCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Группы OpenClash сейчас")
                 .font(.system(size: 11.5, weight: .bold))
-            ForEach(tools.doctor?.groups ?? []) { group in
+            ForEach(groups) { group in
                 HStack(spacing: 8) {
                     Circle()
                         .fill((group.ok ?? false) ? Color.green : Color.orange)
@@ -361,7 +377,7 @@ struct DoctorSheet: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("История перезапусков")
                 .font(.system(size: 11.5, weight: .bold))
-            let list = tools.doctor?.restarts ?? []
+            let list = restarts
             if list.isEmpty {
                 Text("За сутки перезапусков не было.")
                     .font(.system(size: 10))

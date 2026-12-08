@@ -542,7 +542,7 @@ struct PCControlView: View {
                         .foregroundStyle(.orange)
                 }
             }
-            let rows = info?.services ?? []
+            let rows = serviceRows(info)
             if rows.isEmpty {
                 Text(tools.isLoadingPCServices ? "Спрашиваю ПК по SSH…"
                                                : (info?.error ?? "нет данных"))
@@ -577,6 +577,11 @@ struct PCControlView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassCard(corner: 18, tint: accent)
+    }
+
+    private func serviceRows(_ info: PCServices?) -> [PCServiceRow] {
+        guard let list = info?.services else { return [] }
+        return list
     }
 
     // MARK: - Буфер iPhone ↔ ПК

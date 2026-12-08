@@ -61,23 +61,16 @@ struct FilePreviewSheet: View {
                     }
                     .background(Color.black.opacity(0.10))
                 } else if let localURL, isImage {
-                    ScrollView([.horizontal, .vertical]) {
-                        AsyncImage(url: localURL) { phase in
-                            switch phase {
-                            case .success(let image):
-                                image
-                                    .resizable()
-                                    .scaledToFit()
-                                    .frame(maxWidth: .infinity)
-                            case .failure:
-                                Text("Не удалось показать картинку")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
-                            default:
-                                ProgressView()
-                            }
+                    if let ui = UIImage(contentsOfFile: localURL.path) {
+                        ScrollView([.horizontal, .vertical]) {
+                            Image(uiImage: ui)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(maxWidth: .infinity)
+                                .padding(8)
                         }
-                        .padding(8)
+                    } else {
+                        QuickLookPreview(url: localURL)
                     }
                 } else if let localURL {
                     QuickLookPreview(url: localURL)
