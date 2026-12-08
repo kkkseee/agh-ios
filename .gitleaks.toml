@@ -1,0 +1,38 @@
+# Конфиг gitleaks для kkkseee/agh-ios (2026-12-08)
+#
+# Правила: весь стандартный набор gitleaks (токены GitHub/Slack/AWS/OpenAI, ключи,
+# пароли, PEM-блоки и т.д.) плюс два личных правила — домен kisa.dpdns.org и UUID
+# (в них уходят VLESS-UUID и скрытые пути XHTTP).
+#
+# Исключения ниже — только то, что лежит в репозитории намеренно и секретом не является.
+
+title = "agh-ios"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "fibeo-domain"
+description = "Личный домен kisa.dpdns.org не должен попадать в публичный репозиторий"
+regex = '''(?i)\b[a-z0-9][a-z0-9.-]*kisa\.dpdns\.org'''
+keywords = ["dpdns"]
+
+[[rules]]
+id = "uuid-generic"
+description = "UUID (VLESS-UUID, секретные идентификаторы)"
+regex = '''\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b'''
+
+[allowlist]
+description = "Намеренно публичные файлы и известные ложные срабатывания"
+paths = [
+  # блоклисты: миллионы доменов, генерируются автоматом
+  '''blocklist/''',
+  # сторонние библиотеки (RoyalVNCKit, KSPlayer): generic-api-key ловит имена VNC-клавиш
+  '''Packages/''',
+  # статический список трекеров AdGuard с UUID внутри — не секрет
+  '''Resources/trackers.json''',
+]
+regexes = [
+  # этот хост осознанно упомянут в подсказке PCControlView.swift (Muse -> sshd на ПК)
+  '''ssh\.kisa\.dpdns\.org''',
+]
