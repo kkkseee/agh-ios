@@ -31,6 +31,7 @@ struct PCControlView: View {
                     agentAccessCard
                     remoteScreenCard
                     metricsGrid
+                    servicesCard
                     clipboardCard
                     processesCard
                     sshdCard
@@ -57,12 +58,14 @@ struct PCControlView: View {
                 async let clipLoad: Void = tools.loadPCClipboard()
                 async let rescueLoad: Void = tools.loadPCRescue()
                 async let agentLoad: Void = tools.loadAgentKillSwitch()
-                _ = await (pcLoad, clipLoad, rescueLoad, agentLoad)
+                async let servicesLoad: Void = tools.loadPCServices()
+                _ = await (pcLoad, clipLoad, rescueLoad, agentLoad, servicesLoad)
             }
             .refreshable {
                 await tools.loadPC()
                 await tools.loadPCRescue()
                 await tools.loadAgentKillSwitch()
+                await tools.loadPCServices()
             }
             .fullScreenCover(isPresented: $showRemote) {
                 PCRemoteScreenView()
@@ -512,6 +515,68 @@ struct PCControlView: View {
         }
         .padding(12)
         .glassCard(corner: 18, tint: .indigo, padding: 0)
+    }
+
+    // MARK: - v4.2.4: живые службы ПК
+
+    private var servicesCard: some View {
+        let info = tools.pcServices
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 7) {
+                Image(systemName: "gearshape.2.fill")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(accent)
+                Text("Службы ПК")
+                    .font(.system(size: 12, weight: .bold))
+                if tools.isLoadingPCServices {
+                    ProgressView().scaleEffect(0.5).frame(width: 10, height: 10)
+                }
+                Spacer(minLength: 4)
+                if let ms = info?.bridgeMs {
+                    Text("мост \(ms) мс")
+                        .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(ms < 300 ? Color.green : Color.orange)
+                } else if info != nil {
+                    Text("мост не отвечает")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.orange)
+                }
+            }
+            let rows = info?.services ?? []
+            if rows.isEmpty {
+                Text(tools.isLoadingPCServices ? "Спрашиваю ПК по SSH…"
+                                               : (info?.error ?? "нет данных"))
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            } else {
+                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 6) {
+                    ForEach(rows) { row in
+                        HStack(spacing: 5) {
+                            Circle()
+                                .fill(row.isRunning ? Color.green : Color.orange)
+                                .frame(width: 6, height: 6)
+                            Text(row.name)
+                                .font(.system(size: 10, weight: .medium))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                            Spacer(minLength: 0)
+                            Text(row.isRunning ? "ок" : "нет")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(row.isRunning ? .green : .orange)
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 5)
+                        .background(Color.primary.opacity(0.04),
+                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                }
+                Text("Опрос идёт по SSH с роутера, поэтому виден даже когда мост лежит.")
+                    .font(.system(size: 8.5))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .glassCard(corner: 18, tint: accent)
     }
 
     // MARK: - Буфер iPhone ↔ ПК

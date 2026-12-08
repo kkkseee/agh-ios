@@ -92,6 +92,28 @@ final class ToolsClient: ObservableObject {
     /// v4.2.3: адреса Cloudflare для входа «с улицы» (`/cgi-bin/cf_ips`).
     @Published var cfIPs: CloudflareIPsResponse?
     @Published var isLoadingCfIPs = false
+
+    // v4.2.4: «С улицы» (устройства и ссылки), режим отъезда, авто-доктор,
+    // история метрик, живые логи, службы ПК и маршрут домена.
+    @Published var vlessGen: VLESSGenResponse?
+    @Published var isLoadingVless = false
+    @Published var vlessWorking = false
+    @Published var travel: TravelStatus?
+    @Published var isLoadingTravel = false
+    @Published var travelWorking = false
+    @Published var doctor: DoctorStatus?
+    @Published var isLoadingDoctor = false
+    @Published var doctorWorking = false
+    @Published var metrics: MetricsHistory?
+    @Published var isLoadingMetrics = false
+    @Published var logs: LogsResponse?
+    @Published var isLoadingLogs = false
+    @Published var logSource = "openclash"
+    @Published var pcServices: PCServices?
+    @Published var isLoadingPCServices = false
+    @Published var domainTargets: DomainTargetsResponse?
+    @Published var isLoadingDomainTargets = false
+    @Published var routeWorking = false
     /// v4.1.7: устройство, с которым сейчас идёт действие (одобрить / удалить)
     @Published var tailscaleWorking: String?
     @Published var isCreatingTailscaleKey = false

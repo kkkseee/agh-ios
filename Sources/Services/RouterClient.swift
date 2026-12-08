@@ -546,6 +546,78 @@ final class RouterClient: ObservableObject {
         }
     }
 
+    // MARK: v4.2.4: полноценный пульт qBittorrent — лимит скорости и общий старт/пауза
+
+    /// Переключатель «лимит скорости» (alternate speed limits в qBittorrent).
+    @discardableResult
+    func setQbitSpeedMode(_ on: Bool) async -> Bool {
+        do {
+            let data = try await send("/cgi-bin/qbit", method: "POST",
+                                      body: ["action": "speedmode", "on": on], timeout: 30)
+            let res = try decode(QbitActionResult.self, from: data)
+            if res.ok == true {
+                message = on ? "Лимит скорости включён" : "Лимит скорости снят"
+                Haptics.success()
+                await loadTorrents()
+                return true
+            }
+            message = res.error ?? "не переключилось"
+            Haptics.error()
+            return false
+        } catch {
+            message = NetworkErrorFilter.message(for: error) ?? "нет связи"
+            Haptics.error()
+            return false
+        }
+    }
+
+    /// Свои лимиты в КБ/с (0 — без ограничения).
+    @discardableResult
+    func setQbitLimits(downloadKB: Int, uploadKB: Int) async -> Bool {
+        do {
+            let data = try await send("/cgi-bin/qbit", method: "POST",
+                                      body: ["action": "setlimit",
+                                             "dl": max(0, downloadKB) * 1024,
+                                             "up": max(0, uploadKB) * 1024], timeout: 30)
+            let res = try decode(QbitActionResult.self, from: data)
+            if res.ok == true {
+                message = downloadKB > 0 || uploadKB > 0
+                    ? "Лимит \(downloadKB) / \(uploadKB) КБ/с"
+                    : "Лимит снят"
+                Haptics.success()
+                await loadTorrents()
+                return true
+            }
+            message = res.error ?? "лимит не применился"
+            return false
+        } catch {
+            message = NetworkErrorFilter.message(for: error) ?? "нет связи"
+            return false
+        }
+    }
+
+    /// Пауза или старт всех раздач одним действием.
+    @discardableResult
+    func torrentAll(paused: Bool) async -> Bool {
+        do {
+            let data = try await send("/cgi-bin/qbit", method: "POST",
+                                      body: ["action": paused ? "pause_all" : "resume_all"],
+                                      timeout: 30)
+            let res = try decode(QbitActionResult.self, from: data)
+            if res.ok == true {
+                message = paused ? "Все раздачи на паузе" : "Все раздачи запущены"
+                Haptics.success()
+                await loadTorrents()
+                return true
+            }
+            message = res.error ?? "не получилось"
+            return false
+        } catch {
+            message = NetworkErrorFilter.message(for: error) ?? "нет связи"
+            return false
+        }
+    }
+
     func torrentAction(_ action: String, hash: String, deleteFiles: Bool = false) async {
         workingTorrent = hash
         defer { workingTorrent = nil }

@@ -1,5 +1,11 @@
 import SwiftUI
 
+/// Обёртка для `.sheet(item:)` с доменом маршрута.
+struct RouteDomainTarget: Identifiable {
+    let domain: String
+    var id: String { domain }
+}
+
 enum LogDateFilter: String, CaseIterable, Identifiable {
     case all
     case today
@@ -58,6 +64,8 @@ struct QueryLogView: View {
     @State private var searchText = ""
     @State private var kind: LogKind = .all
     @State private var whyItem: WhyDomain?
+    /// v4.2.4: домен, для которого выбираем маршрут OpenClash.
+    @State private var routeDomain: RouteDomainTarget?
     @State private var isLive = true
     @State private var selectedItem: QueryLogItem?
     @State private var dateFilter: LogDateFilter = .all
@@ -199,6 +207,12 @@ struct QueryLogView: View {
                         } label: {
                             Label("Почему так?", systemImage: "questionmark.circle")
                         }
+                        Button {
+                            Haptics.select()
+                            routeDomain = RouteDomainTarget(domain: item.question.name)
+                        } label: {
+                            Label("Маршрут в 1 тап", systemImage: "arrow.triangle.branch")
+                        }
                     }
                     .swipeActions(edge: .trailing) {
                         if item.isBlocked {
@@ -294,6 +308,11 @@ struct QueryLogView: View {
             .sheet(item: $whyItem) { item in
                 WhyBlockedSheet(domain: item.domain)
                     .environmentObject(client)
+                    .environmentObject(tools)
+                    .environmentObject(theme)
+            }
+            .sheet(item: $routeDomain) { item in
+                DomainRouteSheet(domain: item.domain)
                     .environmentObject(tools)
                     .environmentObject(theme)
             }

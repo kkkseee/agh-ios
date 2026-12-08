@@ -284,6 +284,11 @@ struct QbitList: Codable {
     var torrents: [Torrent]?
     var states_ru: [String: String]?
     var webui: String?
+    // v4.2.4: режим лимита скорости и сами лимиты из /transfer/info
+    var speed_mode: Bool?
+    var dl_limit: Double?
+    var up_limit: Double?
+    var connection_status: String?
 }
 
 struct QbitActionResult: Codable {

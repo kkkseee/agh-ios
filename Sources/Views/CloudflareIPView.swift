@@ -8,6 +8,13 @@ import UIKit
 /// Список адресов и готовые `vless://` ссылки приходят с роутера
 /// (`/cgi-bin/cf_ips`), а задержка измеряется прямо с iPhone TCP-соединением
 /// к порту 443 каждого адреса — тот же путь, которым пойдёт трафик.
+/// Пара «устройство + адрес» для листа с готовой ссылкой.
+struct LinkTarget: Identifiable {
+    let device: VLESSDevice
+    let ip: String?
+    var id: String { device.email + "-" + (ip ?? "") }
+}
+
 struct CloudflareIPView: View {
     @EnvironmentObject var tools: ToolsClient
     @EnvironmentObject var theme: ThemeSettings
@@ -20,6 +27,8 @@ struct CloudflareIPView: View {
     @State private var sortBySpeed = false
     @State private var selected: String?
     @State private var copied = false
+    /// v4.2.4: лист с готовой ссылкой на выбранный адрес.
+    @State private var linkSheet: LinkTarget?
 
     private var accent: Color { theme.accent ?? Color(red: 0.16, green: 0.60, blue: 0.96) }
     private var response: CloudflareIPsResponse? { tools.cfIPs }
@@ -37,6 +46,7 @@ struct CloudflareIPView: View {
                         listCard
                     }
                     copyCard
+                    VLESSDevicesCard()
                     noteText
                 }
                 .padding(.horizontal, 14)
@@ -65,6 +75,11 @@ struct CloudflareIPView: View {
             }
             .task {
                 if response == nil { await tools.loadCloudflareIPs() }
+                if tools.vlessGen == nil { await tools.loadVlessDevices() }
+            }
+            .sheet(item: $linkSheet) { target in
+                VLESSLinkSheet(device: target.device, initialIP: target.ip)
+                    .environmentObject(tools)
             }
             .refreshable { await reload() }
         }
@@ -191,6 +206,9 @@ struct CloudflareIPView: View {
         return Button {
             Haptics.select()
             withAnimation(.easeOut(duration: 0.18)) { selected = edge.ip }
+            if let device = primaryDevice {
+                linkSheet = LinkTarget(device: device, ip: edge.ip)
+            }
         } label: {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -340,6 +358,20 @@ struct CloudflareIPView: View {
     private func milliseconds(_ ip: String) -> Int? {
         guard let value = pings[ip] else { return nil }
         return value
+    }
+
+    /// Устройство для листа ссылки: живой список из `/cgi-bin/vless_gen`,
+    /// а если он ещё не пришёл — собранный из ответа `cf_ips`.
+    private var primaryDevice: VLESSDevice? {
+        if let device = tools.vlessGen?.devices?.first(where: { $0.isPrimary }) {
+            return device
+        }
+        guard let shown = response?.ips, !shown.isEmpty else { return nil }
+        let links = shown.map { VLESSDeviceLink(ip: $0.ip, primary: $0.primary, link: $0.vless) }
+        return VLESSDevice(email: "my_iphone_xhttp_street", uuid: "",
+                           primary: true, name: "My iPhone xhttp улица",
+                           created: nil, link: links.first?.link ?? "",
+                           links: links)
     }
 
     private var copyEdge: CloudflareEdge? {

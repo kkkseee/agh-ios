@@ -5,9 +5,19 @@ struct DashboardView: View {
     @EnvironmentObject var client: AGHClient
     @EnvironmentObject var tools: ToolsClient
     @EnvironmentObject var theme: ThemeSettings
+    @EnvironmentObject var router: RouterClient
     @State private var showCustomPause = false
     @State private var customPauseMinutes = "45"
     @State private var confirmCacheReset = false
+
+    // v4.2.4: что открыто из быстрых плиток
+    @State private var sheet: QuickSheet?
+    @State private var showLogs = false
+
+    private enum QuickSheet: String, Identifiable {
+        case vless, leak, travel, doctor, torrents, pcScreen, sleep
+        var id: String { rawValue }
+    }
 
     private var accent: Color {
         theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49)
@@ -29,8 +39,16 @@ struct DashboardView: View {
                         Spacer(minLength: 0)
                     }
 
+                    // v4.2.4: быстрые плитки — главные действия в один тап.
+                    QuickTilesRow { kind in
+                        openTile(kind)
+                    }
+
                     headerCard
                     RouterHealthCard()
+                    TravelModeCard()
+                    ProxyDoctorCard()
+                    MetricsHistoryCard()
                     periodPicker
 
                     if client.isLoadingStats {
@@ -56,19 +74,66 @@ struct DashboardView: View {
             .refreshable {
                 await client.refreshAll()
                 await tools.loadRouterHealth()
+                await tools.loadTravel()
+                await tools.loadDoctor()
+                await tools.loadMetricsHistory()
             }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        Haptics.tap()
-                        Task {
-                            await client.refreshAll()
-                            await tools.loadRouterHealth()
+                    HStack(spacing: 10) {
+                        Button {
+                            Haptics.tap()
+                            showLogs = true
+                        } label: {
+                            Image(systemName: "text.alignleft")
                         }
-                    } label: {
-                        Image(systemName: "arrow.clockwise")
+                        Button {
+                            Haptics.tap()
+                            Task {
+                                await client.refreshAll()
+                                await tools.loadRouterHealth()
+                                await tools.loadTravel()
+                                await tools.loadDoctor()
+                                await tools.loadMetricsHistory()
+                            }
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                        }
                     }
                 }
+            }
+            .sheet(item: $sheet) { item in
+                switch item {
+                case .vless:
+                    CloudflareIPView()
+                        .environmentObject(tools)
+                        .environmentObject(theme)
+                case .leak:
+                    LeakTestView()
+                        .environmentObject(theme)
+                case .travel:
+                    TravelModeSheet()
+                        .environmentObject(tools)
+                        .environmentObject(theme)
+                case .doctor:
+                    DoctorSheet()
+                        .environmentObject(tools)
+                        .environmentObject(theme)
+                case .torrents:
+                    QbitBoardView()
+                        .environmentObject(router)
+                        .environmentObject(theme)
+                case .pcScreen:
+                    PCRemoteScreenView()
+                        .environmentObject(theme)
+                case .sleep:
+                    SleepTimerSheet()
+                }
+            }
+            .sheet(isPresented: $showLogs) {
+                LogsView()
+                    .environmentObject(tools)
+                    .environmentObject(theme)
             }
             .alert("Своё время паузы (минуты)", isPresented: $showCustomPause) {
                 TextField("45", text: $customPauseMinutes)
@@ -430,6 +495,21 @@ struct DashboardView: View {
             }
         }
         .glassCard(tint: color)
+    }
+
+    // MARK: - v4.2.4: плитки и листы
+
+    private func openTile(_ kind: QuickTileKind) {
+        switch kind {
+        case .vless: sheet = .vless
+        case .leak: sheet = .leak
+        case .travel: sheet = .travel
+        case .logs: showLogs = true
+        case .sleep: sheet = .sleep
+        case .doctor: sheet = .doctor
+        case .torrents: sheet = .torrents
+        case .pcScreen: sheet = .pcScreen
+        }
     }
 
     private func glassBanner(text: String, color: Color, icon: String) -> some View {

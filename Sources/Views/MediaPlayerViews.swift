@@ -1153,6 +1153,20 @@ struct NowPlayingView: View {
         .padding(.vertical, 5)
         .background(isCurrent ? Color.white.opacity(0.12) : Color.clear,
                     in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+        // v4.2.4: трек можно перетащить мышью/пальцем на новое место в очереди.
+        .draggable(String(position)) {
+            Text(item.title)
+                .font(.system(size: 11, weight: .semibold))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(.ultraThinMaterial, in: Capsule())
+        }
+        .dropDestination(for: String.self) { items, _ in
+            guard let raw = items.first, let from = Int(raw), from != position else { return false }
+            Haptics.select()
+            player.moveQueue(from: from, to: position)
+            return true
+        }
     }
 
     static func clock(_ seconds: Double) -> String {

@@ -125,6 +125,8 @@ struct FileManagerView: View {
     @State private var showNewFolder = false
     @State private var folderName = ""
     @State private var shareItem: FileEntry?
+    /// v4.2.4: просмотр PDF, картинок и текста внутри приложения.
+    @State private var previewItem: FileEntry?
 
     // v4.0 — сортировка, торрент-поиск и «Недавно добавленные»
     @State private var scope: SearchScope = .disk
@@ -336,6 +338,10 @@ struct FileManagerView: View {
                 if let url = tools.downloadURL(entry) {
                     ActivityView(items: [url])
                 }
+            }
+            .sheet(item: $previewItem) { entry in
+                FilePreviewSheet(entry: entry)
+                    .environmentObject(tools)
             }
             .sheet(item: $externalItem) { media in
                 ExternalPlayerSheet(item: media)
@@ -913,11 +919,14 @@ struct FileManagerView: View {
                     }
                     if !media.isAudio && !media.isVideo {
                         Button {
+                            previewItem = entry
+                        } label: { Label("Смотреть здесь", systemImage: "eye") }
+                        Button {
                             Task {
                                 let url = tools.downloadURL(entry)
                                 if let url { await UIApplication.shared.open(url) }
                             }
-                        } label: { Label("Открыть", systemImage: "eye") }
+                        } label: { Label("Во внешнем приложении", systemImage: "arrow.up.forward.app") }
                     }
                     Divider()
                     Button {

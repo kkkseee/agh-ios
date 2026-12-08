@@ -2,6 +2,8 @@ import SwiftUI
 
 struct ClientsView: View {
     @EnvironmentObject var client: AGHClient
+    @EnvironmentObject var tools: ToolsClient
+    @EnvironmentObject var theme: ThemeSettings
     @State private var sheet: StreetSheet?
 
     /// Один лист на два случая: домены клиента с улицы и проверка адресов Cloudflare.
@@ -76,6 +78,8 @@ struct ClientsView: View {
                 case .client(let info):
                     StreetClientSheet(info: info)
                         .environmentObject(client)
+                        .environmentObject(tools)
+                        .environmentObject(theme)
                 case .cfIP:
                     CloudflareIPView()
                 }
@@ -172,9 +176,13 @@ struct ClientsView: View {
 
 struct StreetClientSheet: View {
     @EnvironmentObject var client: AGHClient
+    @EnvironmentObject var tools: ToolsClient
+    @EnvironmentObject var theme: ThemeSettings
     let info: StreetClient
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
+    /// v4.2.4: маршрут домена в один тап прямо из списка «с улицы».
+    @State private var routeTarget: RouteDomainTarget?
 
     private var live: StreetClient {
         client.streetClients.first(where: { $0.id == info.id }) ?? info
@@ -243,6 +251,21 @@ struct StreetClientSheet: View {
                                     .font(.system(size: 10.5).monospacedDigit())
                                     .foregroundStyle(.tertiary)
                             }
+                            .contentShape(Rectangle())
+                            .contextMenu {
+                                Button {
+                                    UIPasteboard.general.string = d.domain
+                                    Haptics.success()
+                                } label: {
+                                    Label("Скопировать домен", systemImage: "doc.on.doc")
+                                }
+                                Button {
+                                    Haptics.select()
+                                    routeTarget = RouteDomainTarget(domain: d.domain)
+                                } label: {
+                                    Label("Маршрут в 1 тап", systemImage: "arrow.triangle.branch")
+                                }
+                            }
                         }
                     }
                 }
@@ -269,6 +292,11 @@ struct StreetClientSheet: View {
             }
             .refreshable { await client.loadStreetClients() }
             .task { await client.loadStreetClients() }
+            .sheet(item: $routeTarget) { item in
+                DomainRouteSheet(domain: item.domain)
+                    .environmentObject(tools)
+                    .environmentObject(theme)
+            }
         }
     }
 }
