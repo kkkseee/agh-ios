@@ -1,0 +1,84 @@
+name: gitleaks
+
+# Сканер утечек секретов: токены, ключи, пароли, UUID и личный домен.
+# Бесплатно и без токенов: официальный CLI gitleaks в ubuntu-latest (для публичного
+# репозитория лицензия не нужна).
+#
+# * push / pull_request — проверяются только новые коммиты, ~15 секунд;
+#   при находке job краснеет и push не считается зелёным.
+# * кнопка "Run workflow" — разовая полная проверка всей истории репозитория.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      full_history:
+        description: "Сканировать всю историю (медленно, разово)"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gitleaks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gitleaks:
+    name: Secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GITLEAKS_VERSION: "8.28.0"
+    steps:
+      - name: Checkout (full history)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.full_history }}
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Checkout (recent commits)
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.full_history) }}
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 60
+
+      - name: Install gitleaks ${{ env.GITLEAKS_VERSION }}
+        run: |
+          set -euo pipefail
+          url="https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -sSfL "$url" | tar -xz -C "$RUNNER_TEMP" gitleaks
+          "$RUNNER_TEMP/gitleaks" version
+
+      - name: Scan for secrets
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          args=(detect --source . --config .gitleaks.toml --redact --verbose --no-banner
+                --max-target-megabytes 10)
+          case "$EVENT" in
+            workflow_dispatch)
+              echo "mode: full history"
+              ;;
+            pull_request)
+              echo "mode: pull request ${BASE_SHA}..HEAD"
+              args+=(--log-opts="${BASE_SHA}..HEAD")
+              ;;
+            *)
+              if [ -n "${BEFORE:-}" ] && [ "$BEFORE" != "0000000000000000000000000000000000000000" ] \
+                 && git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+                echo "mode: push ${BEFORE}..${AFTER}"
+                args+=(--log-opts="${BEFORE}..${AFTER}")
+              else
+                echo "mode: last 60 commits"
+                args+=(--log-opts="-n 60")
+              fi
+              ;;
+          esac
+          "$RUNNER_TEMP/gitleaks" "${args[@]}"
