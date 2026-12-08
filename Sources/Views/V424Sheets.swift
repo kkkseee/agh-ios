@@ -21,11 +21,18 @@ struct DomainRouteSheet: View {
         return list.filter { $0.type != nil }
     }
 
-    private var quick: [(String, String, Color)] {
-        var rows: [(String, String, Color)] = [("DIRECT", "Напрямую", .green)]
+    private struct QuickTarget: Identifiable {
+        let name: String
+        let title: String
+        let tint: Color
+        var id: String { name }
+    }
+
+    private var quick: [QuickTarget] {
+        var rows: [QuickTarget] = [QuickTarget(name: "DIRECT", title: "Напрямую", tint: .green)]
         for name in ["X-Twitter", "YouTube", "Torrent-Group", "Tunnel-AWG"] {
             if groups.contains(where: { $0.name == name }) {
-                rows.append((name, name, .blue))
+                rows.append(QuickTarget(name: name, title: name, tint: .blue))
             }
         }
         return rows
@@ -52,17 +59,19 @@ struct DomainRouteSheet: View {
                 }
 
                 Section("Готовые направления") {
-                    ForEach(quick, id: \.0) { name, title, tint in
+                    ForEach(quick) { item in
                         Button {
-                            apply(name)
+                            apply(item.name)
                         } label: {
                             HStack(spacing: 10) {
-                                Image(systemName: name == "DIRECT" ? "arrow.right.circle.fill" : "arrow.triangle.branch")
-                                    .foregroundStyle(tint)
-                                Text(title).foregroundStyle(.primary)
+                                Image(systemName: item.name == "DIRECT"
+                                      ? "arrow.right.circle.fill" : "arrow.triangle.branch")
+                                    .foregroundStyle(item.tint)
+                                Text(item.title).foregroundStyle(.primary)
                                 Spacer()
-                                if saved?.target == name {
-                                    Image(systemName: "checkmark.circle.fill").foregroundStyle(tint)
+                                if saved?.target == item.name {
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .foregroundStyle(item.tint)
                                 }
                             }
                             .contentShape(Rectangle())
@@ -196,7 +205,9 @@ struct SleepTimerSheet: View {
                     }
                 }
                 Section("Когда остановить музыку") {
-                    ForEach(options, id: \.0) { title, option in
+                    ForEach(Array(options.enumerated()), id: \.offset) { _, pair in
+                        let title = pair.0
+                        let option = pair.1
                         Button {
                             player.setSleep(option)
                             dismiss()
@@ -364,7 +375,7 @@ struct DoctorSheet: View {
                     Spacer()
                     Text(group.delay.map { "\($0) мс" } ?? (group.error ?? "нет ответа"))
                         .font(.system(size: 10.5).monospacedDigit())
-                        .foregroundStyle((group.ok ?? false) ? .secondary : .orange)
+                        .foregroundStyle((group.ok ?? false) ? Color.secondary : Color.orange)
                 }
                 .padding(.vertical, 2)
             }

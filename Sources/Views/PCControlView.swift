@@ -562,7 +562,7 @@ struct PCControlView: View {
                             Spacer(minLength: 0)
                             Text(row.isRunning ? "ок" : "нет")
                                 .font(.system(size: 8.5, weight: .bold))
-                                .foregroundStyle(row.isRunning ? .green : .orange)
+                                .foregroundStyle(row.isRunning ? Color.green : Color.orange)
                         }
                         .padding(.horizontal, 7)
                         .padding(.vertical, 5)
