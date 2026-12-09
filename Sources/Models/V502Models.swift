@@ -238,6 +238,7 @@ struct SafetyVerifyResponse: Codable {
 struct SafetyRestoreResponse: Codable {
     let ok: Bool?
     let started: Bool?
+    let dry: Bool?
     let ts: String?
     let note: String?
     let memAvailableMb: Int?

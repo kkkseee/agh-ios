@@ -1,4 +1,5 @@
 import SwiftUI
+import LocalAuthentication
 
 // MARK: - v5.0.2: «Слепки» — точки сохранения конфигов и откат
 //
@@ -73,9 +74,9 @@ struct SafetySnapshotsView: View {
             }
             .task(id: phase) { await watchRestore() }
             .sheet(item: $confirmTarget) { target in
-                SafetyRestoreConfirmSheet(snapshot: target) {
+                SafetyRestoreConfirmSheet(snapshot: target) { code in
                     confirmTarget = nil
-                    Task { await startRestore(target) }
+                    Task { await startRestore(target, code: code) }
                 }
                 .environmentObject(tools)
                 .environmentObject(theme)
@@ -359,14 +360,23 @@ struct SafetySnapshotsView: View {
         note = "Проверка сумм: \(snapshots.count) слепков проверено."
     }
 
-    private func startRestore(_ target: SafetySnapshot) async {
+    private func startRestore(_ target: SafetySnapshot, code: String) async {
         note = nil
         phase = .waiting
         pollMisses = 0
-        let res = await tools.restoreSafety(target.ts)
+        let res = await tools.restoreSafety(target.ts, code: code)
         if res?.ok != true {
             phase = .idle
-            note = res?.error ?? tools.lastError ?? "откат не запустился"
+            switch res?.code {
+            case "bad_code":
+                note = "Код не подошёл — откат не запущен. Проверь последние 8 символов ключа восстановления."
+            case "busy":
+                note = "Откат уже идёт — второй раз не запускаю."
+            case "low_mem":
+                note = "На роутере мало памяти — откат не запущен. Попробуй через минуту."
+            default:
+                note = res?.error ?? tools.lastError ?? "откат не запустился"
+            }
         }
     }
 
@@ -399,20 +409,29 @@ struct SafetySnapshotsView: View {
 
 // MARK: - Подтверждение откатa
 
-/// Подтверждение сделано не «свайпом», а вводом слова RESTORE: откат
-/// перезапускает сервисы и может перезагрузить роутер, случайный тап недопустим.
+/// Подтверждение сделано не «свайпом», а кодом из 8 символов (последние 8 символов
+/// ключа восстановления) плюс Face ID, если он есть: откат перезапускает сервисы
+/// и может перезагрузить роутер, случайный тап недопустим.
+/// Сервер сверяет sha256 введённого кода со своей второй строкой в
+/// `/root/safety/restore_confirm.hash` и без верного кода ничего не запускает.
 struct SafetyRestoreConfirmSheet: View {
     @EnvironmentObject var tools: ToolsClient
     @EnvironmentObject var theme: ThemeSettings
     @Environment(\.dismiss) private var dismiss
 
     let snapshot: SafetySnapshot
-    let onConfirm: () -> Void
+    let onConfirm: (String) -> Void
 
-    @State private var typed = ""
+    @State private var code = ""
+    @State private var authNote: String?
+    @State private var working = false
 
     private var accent: Color { theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49) }
-    private var ready: Bool { typed.trimmingCharacters(in: .whitespaces).uppercased() == "RESTORE" }
+    private var clean: String {
+        code.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: " ", with: "")
+    }
+    private var ready: Bool { clean.count == 8 }
 
     var body: some View {
         NavigationStack {
@@ -456,32 +475,52 @@ struct SafetyRestoreConfirmSheet: View {
                 }
 
                 Section {
-                    TextField("RESTORE", text: $typed)
-                        .textInputAutocapitalization(.characters)
+                    TextField("8 символов", text: $code)
+                        .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .textContentType(.password)
                         .font(.system(size: 15, weight: .semibold, design: .monospaced))
+                        .onChange(of: code) { _, value in
+                            // Только буквы и цифры, не больше восьми — код не прощает мусора.
+                            let filtered = value.uppercased()
+                                .filter { $0.isLetter || $0.isNumber }
+                            let clipped = String(filtered.prefix(8))
+                            if clipped != value { code = clipped }
+                        }
                 } header: {
-                    Text("Введите слово RESTORE")
+                    Text("Код восстановления")
                 } footer: {
-                    Text("Это защита от случайного нажатия: откат нельзя отменить одной кнопкой.")
+                    Text("Код — последние 8 символов ключа восстановления. Он лежит в „Паролях“ как Flint 4 recovery.")
                         .font(.caption2)
                 }
 
                 Section {
                     Button {
                         Haptics.warning()
-                        onConfirm()
-                        dismiss()
+                        Task { await confirm() }
                     } label: {
                         HStack {
                             Spacer()
-                            Label("Восстановить сейчас", systemImage: "arrow.uturn.backward.circle.fill")
-                                .font(.system(size: 13, weight: .semibold))
+                            if working {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Label("Восстановить сейчас", systemImage: "arrow.uturn.backward.circle.fill")
+                                    .font(.system(size: 13, weight: .semibold))
+                            }
                             Spacer()
                         }
                     }
-                    .disabled(!ready)
+                    .disabled(!ready || working)
                     .foregroundStyle(ready ? Color.red : Color.secondary)
+                } footer: {
+                    if let authNote {
+                        Text(authNote)
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                    } else {
+                        Text("Если включён Face ID, приложение попросит подтвердить лицо. Код проверяет роутер: без верного кода откат не запустится.")
+                            .font(.caption2)
+                    }
                 }
             }
             .navigationTitle("Восстановить?")
@@ -491,6 +530,38 @@ struct SafetyRestoreConfirmSheet: View {
                     Button("Отмена") { dismiss() }
                 }
             }
+        }
+    }
+
+    private func confirm() async {
+        guard ready, !working else { return }
+        working = true
+        authNote = nil
+        defer { working = false }
+        let passed = await authenticate()
+        guard passed else { return }
+        onConfirm(clean)
+        dismiss()
+    }
+
+    /// Face ID / Touch ID / код-пароль iPhone, если устройство это умеет.
+    /// Нет биометрии — не блокируем: код всё равно проверяет роутер.
+    private func authenticate() async -> Bool {
+        let context = LAContext()
+        var error: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
+            authNote = "Face ID недоступен — подтверждаю только кодом."
+            return true
+        }
+        do {
+            let ok = try await context.evaluatePolicy(
+                .deviceOwnerAuthentication,
+                localizedReason: "Восстановить конфиги роутера из слепка")
+            if !ok { authNote = "Лицо не подтверждено — откат не запущен." }
+            return ok
+        } catch {
+            authNote = "Face ID не подтверждён: \(error.localizedDescription)"
+            return false
         }
     }
 
@@ -504,3 +575,4 @@ struct SafetyRestoreConfirmSheet: View {
         }
     }
 }
+

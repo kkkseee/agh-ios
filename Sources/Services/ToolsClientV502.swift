@@ -132,13 +132,18 @@ extension ToolsClient {
         }
     }
 
-    /// `POST ?action=restore&ts=…&confirm=RESTORE` — только POST, откат идёт в фоне.
+    /// `POST ?action=restore&ts=…&confirm=RESTORE&code=…` — только POST, откат идёт в фоне.
+    /// `code` — последние 8 символов ключа восстановления: без верного кода сервер
+    /// отвечает `bad_code` и ничего не запускает.
     /// Ответ `started: true` означает, что rollback.sh запущен, а не что он закончился.
     @discardableResult
-    func restoreSafety(_ ts: String) async -> SafetyRestoreResponse? {
+    func restoreSafety(_ ts: String, code: String) async -> SafetyRestoreResponse? {
+        let clean = code.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: " ", with: "")
+        let encoded = clean.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? clean
         do {
             let res = try await post(SafetyRestoreResponse.self,
-                                     "/cgi-bin/safety?action=restore&ts=\(ts)&confirm=RESTORE",
+                                     "/cgi-bin/safety?action=restore&ts=\(ts)&confirm=RESTORE&code=\(encoded)",
                                      [:], timeout: 40)
             safetyRestore = res
             if res.ok == true {
