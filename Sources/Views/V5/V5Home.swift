@@ -573,15 +573,6 @@ struct HomeV5View: View {
                        tint: tempTint(tools.routerHealth?.cpuTemp),
                        action: { sheet = .routerClassic })
 
-            // v5.0.2: память роутера рядом с температурой и SSD — чтобы запас
-            // памяти был виден там, где на него смотрят. Пороги те же: 500 / 300 МБ.
-            V5MiniTile(icon: "memorychip",
-                       title: "RAM",
-                       value: ramValue,
-                       caption: ramCaption,
-                       tint: ramTint,
-                       action: { sheet = .routerClassic })
-
             V5MiniTile(icon: "externaldrive.fill",
                        title: "SSD",
                        value: tools.ssd?.usedPct.map { String(format: "%.0f%%", $0) } ?? "—",
@@ -602,28 +593,8 @@ struct HomeV5View: View {
         }
     }
 
-    /// Свободная память роутера: «412 МБ» и процент в подписи.
-    private var ramValue: String {
-        guard let mb = router.status?.mem?.available_mb else { return "—" }
-        return String(format: "%.0f МБ", mb)
-    }
-
-    private var ramCaption: String {
-        let mem = router.status?.mem
-        guard let mb = mem?.available_mb else { return "свободно" }
-        if let total = mem?.total_mb, total > 0 {
-            return String(format: "свободно %.0f%%", mb / total * 100)
-        }
-        return "свободно"
-    }
-
-    /// ≥500 МБ — зелёный, 300–500 — жёлтый, <300 — красный.
-    private var ramTint: Color {
-        guard let mb = router.status?.mem?.available_mb else { return .secondary }
-        if mb >= 500 { return .green }
-        if mb >= 300 { return .yellow }
-        return .red
-    }
+    // Память роутера (МБ и %) с порогами 500/300 теперь живёт в карточке
+    // «Роутер» ниже — в плитке и в карточке одни и те же данные были дважды.
 
     /// Состояние внешнего входа, а не маршрута до роутера.
     /// Порядок честный: `proxy_doctor.cf` → «проверяю…» → «нет данных» → «нет связи».

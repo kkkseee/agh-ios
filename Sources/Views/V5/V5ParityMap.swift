@@ -184,7 +184,7 @@ struct ParityMapV5View: View {
             ParityItem(group: "Дом", title: "Кнопка «Живые логи»", old: "Обзор · тулбар", new: "Дом · иконка в тулбаре / Сеть · Живые логи", status: .ready),
             ParityItem(group: "Дом", title: "Кнопка «Обновить»", old: "Обзор · тулбар", new: "Дом · тулбар и pull-to-refresh", status: .ready),
             ParityItem(group: "Дом", title: "Здоровье роутера (CPU, SSD, LED)", old: "Обзор · карточка", new: "Дом · карточка «Роутер»", status: .ready),
-            ParityItem(group: "Дом", title: "Память роутера (МБ и %)", old: "Роутер · «Свободно RAM»", new: "Дом · плитка RAM; ПК · плитка RAM", status: .ready),
+            ParityItem(group: "Дом", title: "Память роутера (МБ и %)", old: "Роутер · «Свободно RAM»", new: "Дом · карточка «Роутер» + ПК · плитка RAM", status: .ready),
             ParityItem(group: "Дом", title: "Статус роутера: RAM, Swap, CPU, uptime, службы", old: "Роутер · статус (3 тапа)", new: "Дом · карточка «Роутер»", status: .ready),
             ParityItem(group: "Дом", title: "Плитка «С улицы»: жив ли туннель", old: "Обзор · плитка", new: "Дом · плитка по proxy_doctor.cf", status: .ready),
             ParityItem(group: "Дом", title: "Настраиваемые быстрые плитки (до шести)", old: "Обзор · ряд плиток", new: "Дом · «Быстрый доступ» читает v424_quick_tiles", status: .ready),
