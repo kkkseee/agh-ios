@@ -105,7 +105,7 @@ struct StreetLogV5View: View {
             StreetRowSheet(row: row,
                            blocked: row.blocked,
                            onBlock: { blockedDomain = row },
-                           onRoute: { routeTarget = row })
+                           onRoute: { routeTarget = RouteDomainTarget(domain: row.item.domain) })
                 .environmentObject(client)
                 .environmentObject(theme)
         }
