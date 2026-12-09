@@ -180,7 +180,14 @@ enum V5Sheet: String, Identifiable {
     case nextdnsSettings
     case nextdnsImport
     case connection
+    // v5.1: экран подключения (режим и адреса) вместо пустой формы логина
+    case connectionHub
     case stats
+    // v5.1: «Метрики 24 ч» — RAM, SSD, °C и CPU с историей
+    case metrics24
+    // v5.1: карточки «Дома», которые быстрые плитки открывают одним тапом
+    case travelCard
+    case doctorCard
     case parityMap
     case sleep
     case events
@@ -252,7 +259,11 @@ struct V5SheetHost: ViewModifier {
                     case .nextdnsSettings: NextDNSSettingsView()
                     case .nextdnsImport: NextDNSImportView()
                     case .connection: LoginView()
+                    case .connectionHub: V5ConnectionView()
                     case .stats: StatsV5View()
+                    case .metrics24: V5Metrics24View()
+                    case .travelCard: V5TravelCardSheet()
+                    case .doctorCard: V5DoctorCardSheet()
                     case .parityMap: ParityMapV5View()
                     case .sleep: SleepTimerSheet()
                     case .events: EventsTimelineView()

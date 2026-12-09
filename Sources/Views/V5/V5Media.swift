@@ -60,6 +60,7 @@ struct MediaV5View: View {
                         divider
                         V5HubRow(icon: "externaldrive", title: "Файлы SSD",
                                  subtitle: "Music, Movies, Cloud, backups",
+                                 value: tools.ssd?.freeGb.map { String(format: "%.0f ГБ свободно", $0) },
                                  tint: .indigo) {
                             sheet = .files
                         }
@@ -123,6 +124,10 @@ struct MediaV5View: View {
                 if navidrome.isConfigured && navidrome.newest.isEmpty {
                     await navidrome.loadHome()
                 }
+                // v5.1: строка «Загрузки» показывает живую скорость сразу,
+                // а не после захода в qBittorrent. История графика не нужна.
+                if tools.traffic == nil { await tools.sampleTraffic(keepHistory: false) }
+                if tools.ssd == nil { await tools.loadSSD() }
             }
         }
     }

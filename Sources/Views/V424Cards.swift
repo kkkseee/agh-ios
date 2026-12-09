@@ -144,7 +144,7 @@ struct QuickTileSettingsView: View {
                         .buttonStyle(.plain)
                     }
                 } footer: {
-                    Text("Выбрано \(selected.count) из 6. Плитки показываются вверху «Обзора» и всегда под рукой.")
+                    Text("Выбрано \(selected.count) из 6. Плитки стоят на «Доме» в блоке «Быстрый доступ» и всегда под рукой.")
                 }
             }
             .navigationTitle("Быстрые плитки")

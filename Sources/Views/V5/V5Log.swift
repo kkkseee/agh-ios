@@ -170,6 +170,67 @@ struct V5MergedRow: Identifiable {
     let blocked: Bool
     let source: String
     let time: String
+    /// Что именно заблокировало: «Список · правило» для Flint 4,
+    /// имена причин для NextDNS. nil — строку ничто не блокировало.
+    var rule: String? = nil
+}
+
+/// Источник записи в общей ленте — для чипов «Flint 4 N / NextDNS M».
+enum V5MergedSource: String, CaseIterable, Identifiable {
+    case all
+    case flint
+    case nextdns
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .all: return "Оба источника"
+        case .flint: return "Flint 4"
+        case .nextdns: return "NextDNS"
+        }
+    }
+
+    var rowSource: String? {
+        switch self {
+        case .all: return nil
+        case .flint: return "Flint 4"
+        case .nextdns: return "NextDNS"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .all: return .blue
+        case .flint: return .green
+        case .nextdns: return .blue
+        }
+    }
+}
+
+/// Один лист на весь журнал: iOS 27 путает несколько `.sheet(item:)`
+/// на одном экране (это уже ловили в build 41), поэтому все шторки — через
+/// одно значение.
+private enum V5LogSheet: Identifiable {
+    case details(V5MergedRow)
+    case why(String)
+    case route(String)
+    case devices
+
+    var id: String {
+        switch self {
+        case .details(let row): return "details|\(row.id)"
+        case .why(let domain): return "why|\(domain)"
+        case .route(let domain): return "route|\(domain)"
+        case .devices: return "devices"
+        }
+    }
+}
+
+/// Кэш собранной ленты — только для того, чтобы не строить её пять раз за кадр.
+private final class V5MergedCache {
+    var key = ""
+    var rows: [V5MergedRow] = []
 }
 
 /// «Все»: журнал Flint 4 и журнал NextDNS в одной ленте, свежее сверху.
@@ -189,10 +250,17 @@ struct MergedLogV5View: View {
 
     @State private var search = ""
     @State private var onlyBlocked = false
-    @State private var details: V5MergedRow?
-    @State private var whyItem: V5WhyDomain?
-    @State private var showDevicePicker = false
+    @State private var dateFilter: LogDateFilter = .all
+    @State private var mergedSource: V5MergedSource = .all
+    /// Сколько строк показывать: «Показать ещё 500» поднимает это число
+    /// и догружает журнал AdGuard Home с роутера.
+    @State private var visibleLimit = 400
+    @State private var activeSheet: V5LogSheet?
     @State private var lastTick: Date?
+    /// За один проход `body` лента собирается несколько раз (список, счётчик
+    /// устройств, чипы источников). После «Показать ещё 500» в журнале бывают
+    /// тысячи строк, поэтому сборка кладётся в кэш по ключу данных.
+    @State private var cache = V5MergedCache()
 
     private var accent: Color { theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49) }
 
@@ -201,11 +269,29 @@ struct MergedLogV5View: View {
         return name.isEmpty ? nil : name
     }
 
-    /// Обе ленты вместе, без фильтров: по ним считаются устройства и их счётчики.
-    private var allRows: [V5MergedRow] {
+    /// Обе ленты целиком: по ним считаются устройства, их счётчики и чипы дат.
+    /// Раньше здесь стоял жёсткий `prefix(600)`, поэтому лента «кончалась».
+    private var everything: [V5MergedRow] {
+        let key = cacheKey
+        if cache.key == key { return cache.rows }
+        let built = buildEverything()
+        cache.key = key
+        cache.rows = built
+        return built
+    }
+
+    /// Всё, от чего зависит содержимое ленты.
+    private var cacheKey: String {
+        let flint = client.queryLog.first?.id ?? ""
+        let nd = nextdns.logs.first?.liveKey ?? ""
+        let filters = client.filtering?.filters?.count ?? 0
+        return "\(client.queryLog.count)|\(flint)|\(nextdns.logs.count)|\(nd)|\(filters)"
+    }
+
+    private func buildEverything() -> [V5MergedRow] {
         var out: [V5MergedRow] = []
 
-        for item in client.queryLog.prefix(600) {
+        for item in client.queryLog {
             out.append(V5MergedRow(id: "agh|\(item.id)",
                                    date: item.queryDate,
                                    domain: item.question.name,
@@ -213,10 +299,11 @@ struct MergedLogV5View: View {
                                    ip: item.client,
                                    blocked: item.isBlocked,
                                    source: "Flint 4",
-                                   time: item.formattedTime))
+                                   time: item.formattedTime,
+                                   rule: ruleLabel(for: item)))
         }
 
-        for item in nextdns.logs.prefix(600) {
+        for item in nextdns.logs {
             out.append(V5MergedRow(id: "nd|\(item.liveKey)",
                                    date: item.date,
                                    domain: item.domain,
@@ -224,17 +311,45 @@ struct MergedLogV5View: View {
                                    ip: item.clientIp,
                                    blocked: item.isBlocked,
                                    source: "NextDNS",
-                                   time: item.formattedTime))
+                                   time: item.formattedTime,
+                                   rule: nextdnsRuleLabel(for: item)))
         }
 
         return out.sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
+    }
+
+    /// Обе ленты с учётом выбранной даты — база для списка и счётчиков.
+    private var allRows: [V5MergedRow] {
+        dateFilter == .all ? everything : everything.filter { dateFilter.matches($0.date) }
+    }
+
+    /// «Имя списка · правило» для блокировки в Flint 4 — та же логика,
+    /// что в `QueryLogView.ruleLabel`.
+    private func ruleLabel(for item: QueryLogItem) -> String? {
+        guard item.isBlocked else { return nil }
+        guard let rule = item.rules?.first else {
+            return item.reason == "FilteredBlackList" ? "Чёрный список" : nil
+        }
+        var parts: [String] = []
+        if let name = client.filterName(for: rule.filter_list_id) { parts.append(name) }
+        if let text = rule.text, !text.isEmpty { parts.append(text) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// NextDNS присылает готовые имена причин вместо правил.
+    private func nextdnsRuleLabel(for item: NextDNSLogItem) -> String? {
+        guard item.isBlocked else { return nil }
+        let names = item.reasonNames
+        return names.isEmpty ? nil : names.joined(separator: " · ")
     }
 
     /// Сводка по устройствам — по обеим лентам целиком, а не по уже отфильтрованным строкам:
     /// иначе после выбора устройство пропадало бы из списка, и вернуться к другому было нельзя.
     private var deviceStats: [V5DeviceStat] {
         var map: [String: V5DeviceStat] = [:]
-        for row in allRows {
+        // По обеим лентам и всем датам: иначе выбранная дата уносила бы
+        // устройства из пикера, и вернуться к другому было бы нельзя.
+        for row in everything {
             let name = row.device.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty, name != "—" else { continue }
             var stat = map[name] ?? V5DeviceStat(name: name)
@@ -259,8 +374,10 @@ struct MergedLogV5View: View {
     private var rows: [V5MergedRow] {
         let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let deviceIPs = selectedIPs
+        let sourceName = mergedSource.rowSource
 
-        return allRows.filter { row in
+        let filtered = allRows.filter { row in
+            if let sourceName, row.source != sourceName { return false }
             if onlyBlocked && !row.blocked { return false }
             if let selectedDevice {
                 let byName = row.device == selectedDevice
@@ -274,6 +391,18 @@ struct MergedLogV5View: View {
             }
             return true
         }
+        return Array(filtered.prefix(visibleLimit))
+    }
+
+    private func sourceCount(_ source: V5MergedSource) -> Int {
+        guard let name = source.rowSource else { return allRows.count }
+        return allRows.filter { $0.source == name }.count
+    }
+
+    /// Есть ли что догружать: показан весь лимит и журнал AdGuard Home ещё
+    /// знает более старые записи.
+    private var canLoadMore: Bool {
+        rows.count >= visibleLimit && !(client.queryLogOldest ?? "").isEmpty
     }
 
     private var emptyText: String {
@@ -298,11 +427,19 @@ struct MergedLogV5View: View {
                 Section {
                     fileterChips
                         .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 4, trailing: 12))
+                        .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12))
+
+                    dateChips
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 4, trailing: 12))
 
                     counterRow
                         .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 4, trailing: 16))
+                        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 2, trailing: 16))
+
+                    sourceChips
+                        .listRowBackground(Color.clear)
+                        .listRowInsets(EdgeInsets(top: 0, leading: 12, bottom: 5, trailing: 12))
 
                     if rows.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
@@ -327,7 +464,7 @@ struct MergedLogV5View: View {
                     ForEach(rows) { row in
                         Button {
                             Haptics.tap()
-                            details = row
+                            activeSheet = .details(row)
                         } label: {
                             mergedRow(row)
                         }
@@ -348,6 +485,9 @@ struct MergedLogV5View: View {
                             }
                         }
                         .contextMenu {
+                            // Меню строки догнало журнал Flint 4: копирование,
+                            // белый и чёрный список, 15 минут, «почему так»
+                            // и маршрут домена в один тап.
                             Button {
                                 UIPasteboard.general.string = row.domain
                                 Haptics.success()
@@ -355,12 +495,59 @@ struct MergedLogV5View: View {
                                 Label("Скопировать домен", systemImage: "doc.on.doc")
                             }
                             Button {
+                                Haptics.warning()
+                                Task { await client.toggleBlockDomain(row.domain, block: true) }
+                            } label: {
+                                Label("В чёрный список", systemImage: "hand.raised.fill")
+                            }
+                            Button {
+                                Haptics.select()
+                                Task { await client.toggleBlockDomain(row.domain, block: false) }
+                            } label: {
+                                Label("В белый список", systemImage: "checkmark.shield.fill")
+                            }
+                            Button {
+                                Haptics.select()
+                                Task { _ = await client.allowTemporarily(row.domain, minutes: 15) }
+                            } label: {
+                                Label("Разрешить на 15 минут", systemImage: "clock.badge.checkmark")
+                            }
+                            Button {
                                 Haptics.tap()
-                                whyItem = V5WhyDomain(domain: row.domain)
+                                activeSheet = .why(row.domain)
                             } label: {
                                 Label("Почему так?", systemImage: "questionmark.circle")
                             }
+                            Button {
+                                Haptics.tap()
+                                activeSheet = .route(row.domain)
+                            } label: {
+                                Label("Маршрут в 1 тап", systemImage: "arrow.triangle.branch")
+                            }
                         }
+                    }
+
+                    if canLoadMore {
+                        Button {
+                            Haptics.tap()
+                            visibleLimit += 500
+                            Task { await client.loadMoreQueryLog() }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.down.circle")
+                                    .font(.system(size: 12, weight: .semibold))
+                                Text(client.isLoadingMoreLog ? "Загружаю…" : "Показать ещё 500")
+                                    .font(.system(size: 12, weight: .semibold))
+                                Spacer(minLength: 0)
+                                Text("\(rows.count) из \(allRows.count)")
+                                    .font(.system(size: 10).monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            .foregroundStyle(accent)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(client.isLoadingMoreLog)
                     }
                 } header: {
                     Text("Одна лента")
@@ -411,24 +598,58 @@ struct MergedLogV5View: View {
                     }
                 }
             }
-            .sheet(item: $details) { row in
-                V5LogDetailSheet(row: row)
-                    .environmentObject(client)
-                    .environmentObject(tools)
-                    .environmentObject(theme)
+            .sheet(item: $activeSheet) { item in
+                switch item {
+                case .details(let row):
+                    V5LogDetailSheet(row: row)
+                        .environmentObject(client)
+                        .environmentObject(tools)
+                        .environmentObject(theme)
+                case .why(let domain):
+                    WhyBlockedSheet(domain: domain)
+                        .environmentObject(client)
+                        .environmentObject(tools)
+                        .environmentObject(theme)
+                case .route(let domain):
+                    DomainRouteSheet(domain: domain)
+                        .environmentObject(client)
+                        .environmentObject(tools)
+                        .environmentObject(theme)
+                case .devices:
+                    V5LogDevicePickerSheet(deviceRaw: $deviceRaw,
+                                           stats: deviceStats,
+                                           totalEvents: everything.count)
+                        .environmentObject(theme)
+                }
             }
-            .sheet(item: $whyItem) { item in
-                WhyBlockedSheet(domain: item.domain)
-                    .environmentObject(client)
-                    .environmentObject(tools)
-                    .environmentObject(theme)
+            .onChange(of: dateFilter) { _, _ in visibleLimit = 400 }
+            .onChange(of: mergedSource) { _, _ in visibleLimit = 400 }
+        }
+    }
+
+    // MARK: - Чипы дат
+
+    /// «Все / Сегодня / Вчера» — тот же `LogDateFilter`, что в журнале Flint 4:
+    /// в общей ленте этих чипов не было, и лента читалась как «одни сутки».
+    private var dateChips: some View {
+        HStack(spacing: 7) {
+            ForEach(LogDateFilter.allCases) { filter in
+                let active = dateFilter == filter
+                Button {
+                    Haptics.tap()
+                    dateFilter = filter
+                } label: {
+                    Text(filter.title)
+                        .font(.system(size: 11, weight: .semibold))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .foregroundStyle(active ? accent : Color.secondary)
+                        .glassPill(tint: accent, active: active)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Дата: \(filter.title)")
             }
-            .sheet(isPresented: $showDevicePicker) {
-                V5LogDevicePickerSheet(deviceRaw: $deviceRaw,
-                                       stats: deviceStats,
-                                       totalEvents: allRows.count)
-                    .environmentObject(theme)
-            }
+            Spacer(minLength: 0)
         }
     }
 
@@ -459,7 +680,7 @@ struct MergedLogV5View: View {
         HStack(spacing: 6) {
             PulseDot(color: isLive ? .green : .secondary, size: 6)
             VStack(alignment: .leading, spacing: 0) {
-                Text("\(rows.count) событий · Flint 4 + NextDNS")
+                Text(counterText)
                     .font(.system(size: 10).monospacedDigit())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -473,7 +694,7 @@ struct MergedLogV5View: View {
 
             Button {
                 Haptics.tap()
-                showDevicePicker = true
+                activeSheet = .devices
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: selectedDevice == nil ? "square.stack.3d.up" : v5DeviceSymbol(selectedDevice ?? ""))
@@ -494,6 +715,50 @@ struct MergedLogV5View: View {
             .accessibilityLabel(selectedDevice == nil
                                 ? "Все устройства, выбрать устройство"
                                 : "Выбрано устройство \(selectedDevice ?? ""), изменить")
+        }
+    }
+
+    private var counterText: String {
+        let total = allRows.count
+        let shown = rows.count
+        if shown < total { return "\(shown) из \(total) событий" }
+        return "\(total) событий"
+    }
+
+    /// Чип источника: «Flint 4 N» и «NextDNS M» с числами. Тап фильтрует
+    /// общую ленту, повторный тап по выбранному — снова оба источника.
+    /// Так видно, откуда пришла запись, не открывая строку.
+    private var sourceChips: some View {
+        HStack(spacing: 6) {
+            ForEach(V5MergedSource.allCases) { item in
+                let active = mergedSource == item
+                let count = sourceCount(item)
+                let tint: Color = item == .nextdns ? .blue : (item == .all ? accent : .green)
+                Button {
+                    Haptics.tap()
+                    mergedSource = active && item != .all ? .all : item
+                } label: {
+                    HStack(spacing: 4) {
+                        if item == .nextdns {
+                            Image(systemName: "globe")
+                                .font(.system(size: 9, weight: .bold))
+                        } else if item == .flint {
+                            Image(systemName: "shield.lefthalf.filled")
+                                .font(.system(size: 9, weight: .bold))
+                        }
+                        Text("\(item == .all ? "Оба" : item.title) \(count)")
+                            .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4.5)
+                    .foregroundStyle(active ? tint : Color.secondary)
+                    .glassPill(tint: tint, active: active)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Источник \(item.title), \(count) записей")
+            }
+            Spacer(minLength: 0)
         }
     }
 
@@ -572,6 +837,17 @@ struct MergedLogV5View: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
+                if let rule = row.rule, !rule.isEmpty {
+                    // Подсветка виновника: какой список и какое правило закрыли домен.
+                    HStack(spacing: 3) {
+                        Image(systemName: "hand.raised.fill")
+                            .font(.system(size: 7.5, weight: .bold))
+                        Text(rule)
+                            .font(.system(size: 9))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(.red.opacity(0.85))
+                }
             }
 
             Spacer(minLength: 4)
@@ -585,7 +861,7 @@ struct MergedLogV5View: View {
     }
 }
 
-/// Обёртка, чтобы строка домена работала в `.sheet(item:)`.
+/// Обёртка для домена: осталась адресом для листов «Почему так?».
 struct V5WhyDomain: Identifiable {
     let domain: String
     var id: String { domain }
@@ -613,6 +889,9 @@ struct V5LogDetailSheet: View {
                     if let ip = row.ip { InfoRow(name: "IP", value: ip, mono: true) }
                     InfoRow(name: "Статус", value: row.blocked ? "Заблокирован" : "Разрешён",
                             tint: row.blocked ? .red : .green)
+                    if let rule = row.rule, !rule.isEmpty {
+                        InfoRow(name: "Правило", value: rule, tint: .red)
+                    }
                     InfoRow(name: "Время", value: row.time)
                 }
 

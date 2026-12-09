@@ -33,9 +33,9 @@ struct NetworkV5View: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
 
                     group("Дом") {
-                        V5HubRow(icon: "desktopcomputer", title: "Устройства",
-                                 subtitle: "Клиенты AdGuard Home: имена, пауза, журнал",
-                                 value: onlineCount, valueTint: .green, tint: .blue) {
+                        V5HubRow(icon: "desktopcomputer", title: "Клиенты AdGuard Home",
+                                 subtitle: "Кто спрашивает DNS: имена, пауза, журнал",
+                                 value: aghOnlineCount, valueTint: .green, tint: .blue) {
                             sheet = .clients
                         }
                         divider
@@ -63,8 +63,8 @@ struct NetworkV5View: View {
                     group("Снаружи") {
                         V5HubRow(icon: "globe", title: "Доступ с улицы",
                                  subtitle: "Три входа, Cloudflare IP, ссылки VLESS",
-                                 value: route.reachable == true ? "работает" : "нет связи",
-                                 valueTint: route.reachable == true ? .green : .orange,
+                                 value: streetValue,
+                                 valueTint: streetTint,
                                  tint: .green) {
                             sheet = .cloudflare
                         }
@@ -90,8 +90,7 @@ struct NetworkV5View: View {
                         divider
                         V5HubRow(icon: "desktopcomputer", title: "Пульт ПК",
                                  subtitle: "Питание, процессы, экран, буфер, агенты",
-                                 value: tools.pc?.online == true ? "онлайн" : "офлайн",
-                                 valueTint: tools.pc?.online == true ? .green : .secondary,
+                                 value: pcValue, valueTint: pcTint,
                                  tint: .cyan) {
                             sheet = .pc
                         }
@@ -141,8 +140,14 @@ struct NetworkV5View: View {
                             sheet = .ports
                         }
                         divider
+                        V5HubRow(icon: "chart.xyaxis.line", title: "Метрики 24 ч",
+                                 subtitle: "RAM, SSD, температура и CPU: мин/сред/макс",
+                                 value: metricsValue, tint: .pink) {
+                            sheet = .metrics24
+                        }
+                        divider
                         V5HubRow(icon: "thermometer.medium", title: "Температура 24 ч",
-                                 subtitle: "Роутер и ПК, график",
+                                 subtitle: "Роутер и ПК по датчикам, график",
                                  tint: .pink) {
                             sheet = .temp
                         }
@@ -175,9 +180,31 @@ struct NetworkV5View: View {
             .navigationTitle("Сеть")
             .navigationBarTitleDisplayMode(.inline)
             .v5Sheets($sheet)
+            // v5.1: строки-хабы показывают настоящие цифры сразу, а не после
+            // открытия экрана. Один тихий запрос на строку, без повторов:
+            // `loadPC` — «Пульт ПК», группы — «Узлы», соединения — «Радар»,
+            // `smart` — «Порты и кабель» (SSD), `traffic` — «Загрузки» и выше.
             .task {
                 if tools.devices.isEmpty { await tools.loadDevices() }
                 if tools.tailscale == nil { await tools.loadTailscale() }
+                if tools.pc == nil { await tools.loadPC() }
+                if tools.ssd == nil { await tools.loadSSD() }
+                if tools.traffic == nil { await tools.sampleTraffic(keepHistory: false) }
+                if tools.connections.isEmpty { await tools.loadConnections() }
+                if tools.metrics == nil { await tools.loadMetricsHistory() }
+                if tools.doctor == nil { await tools.loadDoctor() }
+                // Самое долгое — в конце: группы OpenClash читаются до 25 секунд,
+                // и остальные цифры не должны ждать их.
+                if tools.proxyGroups.isEmpty { await tools.loadProxyGroups() }
+            }
+            // Пульт ПК живёт отдельным отчётом: 30 секунд — тот же ритм,
+            // что у экрана ПК, чтобы «офлайн» не застывало на полчаса.
+            .task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 30_000_000_000)
+                    if Task.isCancelled { break }
+                    await tools.loadPC()
+                }
             }
         }
     }
@@ -195,9 +222,41 @@ struct NetworkV5View: View {
         }
     }
 
-    private var onlineCount: String? {
-        let online = tools.devices.filter { $0.online }.count
+    /// Клиенты AdGuard Home, а не устройства роутера: раньше счётчик
+    /// показывал `tools.devices`, то есть чужие числа под чужой подписью.
+    private var aghOnlineCount: String? {
+        let online = client.onlineDevices.count
         return online > 0 ? "\(online) онлайн" : nil
+    }
+
+    private var pcValue: String? {
+        guard let pc = tools.pc else { return nil }
+        return pc.online == true ? "онлайн" : "офлайн"
+    }
+
+    private var pcTint: Color {
+        guard let pc = tools.pc else { return .secondary }
+        return pc.online == true ? .green : .secondary
+    }
+
+    /// Жив ли туннель снаружи — по `proxy_doctor.cf`, а не по связи с роутером.
+    private var streetValue: String? {
+        if let cf = tools.doctor?.cf { return cf.ok == true ? "работает" : "не отвечает" }
+        if tools.isLoadingDoctor { return "проверяю…" }
+        return nil
+    }
+
+    private var streetTint: Color {
+        guard let cf = tools.doctor?.cf else { return .secondary }
+        return cf.ok == true ? .green : .orange
+    }
+
+    private var metricsValue: String? {
+        guard let point = tools.metrics?.points?.last else { return nil }
+        var parts: [String] = []
+        if let ram = point.ramPct { parts.append(String(format: "RAM %.0f%%", ram)) }
+        if let ssd = point.ssdFreeGb { parts.append(String(format: "%.0f ГБ", ssd)) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private var tailscaleValue: String? {

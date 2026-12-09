@@ -44,6 +44,17 @@ struct HomeV5View: View {
             .navigationTitle("Дом")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    // v5.1: «Живые логи» вернулись на первый уровень — в v5.0
+                    // кнопка v4.2.4 жила только внутри «Сети».
+                    Button {
+                        Haptics.tap()
+                        sheet = .logs
+                    } label: {
+                        Image(systemName: "text.alignleft")
+                    }
+                    .accessibilityLabel("Живые логи")
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         Haptics.tap()
@@ -102,6 +113,10 @@ struct HomeV5View: View {
                 nowStrip
                 nowCard
 
+                // v5.1: статус роутера целиком (RAM, Swap, CPU, uptime, службы,
+                // ПК и туннель) — тем же источником, что классический «Роутер».
+                V5RouterStatusCard { sheet = .routerClassic }
+
                 RouterHealthCard()
                 TravelModeCard()
                 ProxyDoctorCard()
@@ -118,6 +133,9 @@ struct HomeV5View: View {
             if tools.doctor == nil { await tools.loadDoctor() }
             if tools.travel == nil { await tools.loadTravel() }
             if router.status == nil { await router.loadStatus() }
+            // Подпись плитки «Экран ПК» и строка туннеля не должны ждать,
+            // пока пользователь сам откроет «Сеть».
+            if tools.pc == nil { await tools.loadPC() }
         }
         // Память роутера меняется медленно: раз в 20 секунд достаточно,
         // и это не тот же круг, что 4-секундный опрос «Дома».
@@ -191,9 +209,23 @@ struct HomeV5View: View {
 
             if protectionOn {
                 HStack(spacing: 6) {
-                    Text("Пауза")
-                        .font(.system(size: 10, weight: .medium))
+                    // Раньше здесь стояла жёсткая плитка «Пауза» с этим диалогом;
+                    // теперь пауза живёт в шапке и раскрывает все варианты.
+                    Button {
+                        Haptics.tap()
+                        showPauseChoices = true
+                    } label: {
+                        HStack(spacing: 2) {
+                            Text("Пауза")
+                                .font(.system(size: 10, weight: .medium))
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 6.5, weight: .bold))
+                        }
                         .foregroundStyle(.secondary)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Пауза блокировки: выбрать время")
                     pauseChip("5 мин", minutes: 5)
                     pauseChip("15", minutes: 15)
                     pauseChip("30", minutes: 30)
@@ -252,7 +284,9 @@ struct HomeV5View: View {
                 Spacer(minLength: 0)
 
                 if let dns = client.dnsInfo, dns.cache_enabled == true {
-                    Text("кэш \((dns.cache_size ?? 0) / 1024 / 1024) МБ")
+                    // `cache_size` — это настроенный лимит кэша, а не занятая память
+                    // (в v5.0 подпись «кэш 4096 МБ» читалась как «занято 4 ГБ»).
+                    Text("лимит кэша \((dns.cache_size ?? 0) / 1024 / 1024) МБ")
                         .font(.system(size: 9))
                         .foregroundStyle(.tertiary)
                 }
@@ -304,52 +338,198 @@ struct HomeV5View: View {
         return String(format: "%d:%02d", m, s)
     }
 
-    // MARK: - Четыре плитки
+    // MARK: - Быстрые плитки (v424_quick_tiles)
 
-    private var quickGrid: some View {
-        HStack(spacing: 8) {
-            quickTile(title: "Пауза", caption: "5–30 минут", icon: "pause.fill", tint: .orange) {
-                if protectionOn { showPauseChoices = true } else { pause(minutes: 15) }
-            }
-            quickTile(title: "Домен", caption: "блок / разрешить", icon: "nosign", tint: .red) {
-                sheet = .addDomain
-            }
-            quickTile(title: "Гость", caption: guestCaption, icon: "wifi", tint: .teal) {
-                sheet = .guestWiFi
-            }
-            quickTile(title: "С улицы", caption: route.reachable == true ? "работает" : "ссылки и IP",
-                     icon: "globe", tint: .blue) {
-                sheet = .cloudflare
+    /// Список плиток тот же, что настраивается в «Ещё → Приложение → Быстрые плитки».
+    /// В v5.0 грид был жёстким и настройка писала в пустоту — теперь «Дом» читает
+    /// сохранённый список, как это делал `QuickTilesRow` в v4.2.4: до шести плиток,
+    /// по порядку выбора. «Домен» и «Гость» стоят в гриде всегда: в v5.0 это были
+    /// две из четырёх жёстких плиток, и терять их первый тап нельзя.
+    @AppStorage("v424_quick_tiles") private var quickTileIDs = "pcScreen,vless,leak,travel,logs"
+
+    private var quickTiles: [QuickTileKind] {
+        let list = quickTileIDs
+            .split(separator: ",")
+            .map(String.init)
+            .compactMap { QuickTileKind(rawValue: $0) }
+        return list.isEmpty ? [.pcScreen, .vless, .leak, .travel] : Array(list.prefix(6))
+    }
+
+    /// Плитка грида: выбор пользователя плюс два постоянных действия.
+    private enum HomeTile: Identifiable {
+        case quick(QuickTileKind)
+        case domain
+        case guest
+
+        var id: String {
+            switch self {
+            case .quick(let kind): return kind.rawValue
+            case .domain: return "domain"
+            case .guest: return "guest"
             }
         }
     }
 
-    private func quickTile(title: String, caption: String, icon: String,
-                           tint: Color, action: @escaping () -> Void) -> some View {
+    private var homeTiles: [HomeTile] {
+        quickTiles.map(HomeTile.quick) + [.domain, .guest]
+    }
+
+    private var quickGrid: some View {
+        VStack(spacing: 7) {
+            HStack(spacing: 6) {
+                Text("Быстрый доступ")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                Button {
+                    Haptics.tap()
+                    sheet = .quickTiles
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text("Настроить")
+                            .font(.system(size: 9.5, weight: .semibold))
+                    }
+                    .foregroundStyle(accent)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Настроить быстрые плитки")
+            }
+
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 7), count: 4),
+                      spacing: 7) {
+                ForEach(homeTiles) { tile in
+                    quickTile(tile)
+                }
+            }
+        }
+    }
+
+    private func quickTile(_ tile: HomeTile) -> some View {
         Button {
             Haptics.tap()
-            action()
+            run(tile)
         } label: {
-            VStack(alignment: .leading, spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(tint)
-                Text(title)
-                    .font(.system(size: 11.5, weight: .semibold))
+            VStack(alignment: .leading, spacing: 3) {
+                Image(systemName: tileIcon(tile))
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(tileTint(tile))
+                Text(tileTitle(tile))
+                    .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                Text(caption)
-                    .font(.system(size: 8.5))
+                    .minimumScaleFactor(0.75)
+                Text(tileCaption(tile))
+                    .font(.system(size: 8))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                    .minimumScaleFactor(0.7)
             }
-            .frame(maxWidth: .infinity, minHeight: 62, alignment: .topLeading)
-            .padding(9)
-            .glassCard(corner: 15, tint: tint, padding: 0)
+            .frame(maxWidth: .infinity, minHeight: 58, alignment: .topLeading)
+            .padding(8)
+            .glassCard(corner: 14, tint: tileTint(tile), padding: 0)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel("\(tileTitle(tile)), \(tileCaption(tile))")
+    }
+
+    private func tileIcon(_ tile: HomeTile) -> String {
+        switch tile {
+        case .quick(let kind): return kind.icon
+        case .domain: return "nosign"
+        case .guest: return "wifi"
+        }
+    }
+
+    private func tileTitle(_ tile: HomeTile) -> String {
+        switch tile {
+        case .quick(let kind):
+            switch kind {
+            case .pcScreen: return "Экран ПК"
+            case .vless: return "VLESS"
+            case .leak: return "Утечки"
+            case .travel: return "Отъезд"
+            case .logs: return "Логи"
+            case .sleep: return "Сон"
+            case .doctor: return "Доктор"
+            case .torrents: return "Торренты"
+            }
+        case .domain: return "Домен"
+        case .guest: return "Гость"
+        }
+    }
+
+    private func tileTint(_ tile: HomeTile) -> Color {
+        switch tile {
+        case .quick(let kind):
+            switch kind.tint {
+            case "blue": return .blue
+            case "purple": return .purple
+            case "orange": return .orange
+            case "teal": return .teal
+            case "gray": return .secondary
+            case "indigo": return .indigo
+            case "green": return .green
+            case "cyan": return .cyan
+            default: return accent
+            }
+        case .domain: return .red
+        case .guest: return .teal
+        }
+    }
+
+    /// В подписи — только то, что известно: «…», пока данные не пришли,
+    /// и «офлайн» только когда роутер реально ответил, что ПК не на связи.
+    private func tileCaption(_ tile: HomeTile) -> String {
+        switch tile {
+        case .domain:
+            return "блок / разрешить"
+        case .guest:
+            return guestCaption
+        case .quick(let kind):
+            switch kind {
+            case .pcScreen:
+                guard let pc = tools.pc else { return "…" }
+                return pc.online == true ? "онлайн" : "офлайн"
+            case .vless:
+                return "ссылки и IP"
+            case .leak:
+                return "тест с iPhone"
+            case .travel:
+                guard let travel = tools.travel else { return "…" }
+                return travel.enabled == true ? "включён" : "выключен"
+            case .logs:
+                return "OpenClash, Xray"
+            case .sleep:
+                return "остановить звук"
+            case .doctor:
+                guard let state = tools.doctor?.state else { return "…" }
+                let ok = state.lowercased() == "ok" || state.lowercased() == "healthy"
+                return ok ? "всё чисто" : "есть замечания"
+            case .torrents:
+                return "qBittorrent"
+            }
+        }
+    }
+
+    private func run(_ tile: HomeTile) {
+        switch tile {
+        case .domain: sheet = .addDomain
+        case .guest: sheet = .guestWiFi
+        case .quick(let kind):
+            switch kind {
+            case .pcScreen: sheet = .pc
+            case .vless: sheet = .cloudflare
+            case .leak: sheet = .leakTest
+            case .travel: sheet = .travelCard
+            case .logs: sheet = .logs
+            case .sleep: sheet = .sleep
+            case .doctor: sheet = .doctorCard
+            case .torrents: sheet = .downloads
+            }
+        }
     }
 
     private var guestCaption: String {
@@ -409,11 +589,15 @@ struct HomeV5View: View {
                        tint: .indigo,
                        action: { sheet = .files })
 
+            // v5.1: «С улицы» — это про туннель Cloudflare, а не про связь iPhone
+            // с роутером. Значение берётся из `proxy_doctor.cf` (жив ли туннель,
+            // миллисекунды, число соединений), а «нет связи с роутером» пишется
+            // только когда роутер правда не ответил.
             V5MiniTile(icon: "globe",
                        title: "С улицы",
-                       value: route.reachable == true ? "Работает" : "Нет связи",
-                       caption: route.title,
-                       tint: route.reachable == true ? .green : .orange,
+                       value: streetValue,
+                       caption: streetCaption,
+                       tint: streetTint,
                        action: { sheet = .cloudflare })
         }
     }
@@ -439,6 +623,39 @@ struct HomeV5View: View {
         if mb >= 500 { return .green }
         if mb >= 300 { return .yellow }
         return .red
+    }
+
+    /// Состояние внешнего входа, а не маршрута до роутера.
+    /// Порядок честный: `proxy_doctor.cf` → «проверяю…» → «нет данных» → «нет связи».
+    private var streetValue: String {
+        if let cf = tools.doctor?.cf {
+            return cf.ok == true ? "Туннель жив" : "Туннель лёг"
+        }
+        if tools.isLoadingDoctor { return "проверяю…" }
+        if router.status != nil { return "нет данных" }
+        if route.reachable == false { return "нет связи с роутером" }
+        return "проверяю…"
+    }
+
+    private var streetCaption: String {
+        if let cf = tools.doctor?.cf {
+            guard cf.ok == true else {
+                let reason = (cf.error ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                return reason.isEmpty ? "вход не отвечает" : reason
+            }
+            var parts: [String] = []
+            if let ms = cf.ms { parts.append("\(ms) мс") }
+            if let conn = cf.connections, !conn.isEmpty { parts.append("\(conn) соед.") }
+            return parts.isEmpty ? "вход работает" : parts.joined(separator: " · ")
+        }
+        if tools.isLoadingDoctor { return "спрашиваю доктор" }
+        if router.status != nil { return "доктор молчит" }
+        return route.title
+    }
+
+    private var streetTint: Color {
+        guard let cf = tools.doctor?.cf else { return .secondary }
+        return cf.ok == true ? .green : .orange
     }
 
     private var routerCaption: String {

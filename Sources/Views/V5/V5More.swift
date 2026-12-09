@@ -15,6 +15,7 @@ struct MoreV5View: View {
     @State private var sheet: V5Sheet?
     @AppStorage("ui_v5") private var uiV5 = true
     @AppStorage("agh_faceid_lock") private var faceIDLock = false
+    @AppStorage("v424_quick_tiles") private var quickTileIDs = "pcScreen,vless,leak,travel,logs"
 
     @State private var confirmCacheReset = false
     @State private var confirmStatsReset = false
@@ -64,14 +65,17 @@ struct MoreV5View: View {
                                  tint: .indigo) {
                             sheet = .rewrites
                         }
-                        if !client.tempRules.isEmpty {
-                            divider
-                            V5HubRow(icon: "clock.badge.checkmark", title: "Временные разрешения",
-                                     subtitle: "Домены, открытые на время",
-                                     value: "\(client.tempRules.count)", valueTint: .green,
-                                     tint: .green) {
-                                sheet = .tempAllow
-                            }
+                        // v5.1: пункт больше не исчезает при пустом списке —
+                        // «пропало» было главной жалобой на этот экран в v5.0.
+                        divider
+                        V5HubRow(icon: "clock.badge.checkmark", title: "Временные разрешения",
+                                 subtitle: client.tempRules.isEmpty
+                                     ? "Сейчас нет активных разрешений"
+                                     : "Домены, открытые на время",
+                                 value: "\(client.tempRules.count)",
+                                 valueTint: client.tempRules.isEmpty ? .secondary : .green,
+                                 tint: .green) {
+                            sheet = .tempAllow
                         }
                         divider
                         V5HubRow(icon: "arrow.triangle.2.circlepath", title: "Сброс DNS-кэша",
@@ -110,8 +114,8 @@ struct MoreV5View: View {
                         faceIDRow
                         divider
                         V5HubRow(icon: "bolt.fill", title: "Быстрые плитки",
-                                 subtitle: "Четыре главных действия на «Доме»",
-                                 tint: .green) {
+                                 subtitle: "До шести действий на «Доме»",
+                                 value: quickTilesValue, tint: .green) {
                             sheet = .quickTiles
                         }
                         divider
@@ -120,12 +124,19 @@ struct MoreV5View: View {
 
                     // MARK: Источники
                     group("Источники") {
+                        // v5.1: показываем текущее подключение (режим, адреса,
+                        // маршрут), а не пустую форму логина с 192.168.8.1.
+                        // Сама форма открывается кнопкой «Сменить подключение».
                         V5HubRow(icon: "checkmark.shield.fill", title: "Flint 4 · AdGuard Home",
                                  subtitle: client.config?.baseURL ?? "не подключён",
                                  value: client.config == nil ? "войти" : "активен",
                                  valueTint: client.config == nil ? .orange : .green,
                                  tint: .green) {
-                            sheet = .connection
+                            if client.config == nil {
+                                sheet = .connection
+                            } else {
+                                sheet = .connectionHub
+                            }
                         }
                         divider
                         V5HubRow(icon: "globe", title: "NextDNS",
@@ -361,6 +372,16 @@ struct MoreV5View: View {
     private var safetyValue: String? {
         guard let count = tools.safetyList?.count else { return nil }
         return count == 0 ? "нет" : "\(count)"
+    }
+
+    /// Сколько плиток выбрано — видно прямо в строке настройки.
+    private var quickTilesValue: String? {
+        let count = quickTileIDs
+            .split(separator: ",")
+            .map(String.init)
+            .compactMap { QuickTileKind(rawValue: $0) }
+            .count
+        return "\(count) из 6"
     }
 
     private var appVersion: String {
