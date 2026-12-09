@@ -12,6 +12,7 @@ struct V5RouterStatusCard: View {
     @EnvironmentObject var router: RouterClient
     @EnvironmentObject var tools: ToolsClient
     @EnvironmentObject var theme: ThemeSettings
+    @EnvironmentObject var route: RouteManager
 
     var onOpen: () -> Void
 
@@ -74,8 +75,6 @@ struct V5RouterStatusCard: View {
         let up = uptimeShort(status)
         return up.isEmpty ? "Flint 4" : "Flint 4 · \(up) без перезагрузки"
     }
-
-    @EnvironmentObject private var route: RouteManager
 
     // MARK: - Службы
 
