@@ -121,7 +121,7 @@ struct StreetLogV5View: View {
                     .environmentObject(client)
                     .environmentObject(theme)
             case .route(let domain):
-                DomainRouteSheet(domain: domain)
+                V5DomainRouteSheet(domain: domain)
                     .environmentObject(tools)
                     .environmentObject(theme)
             case .block(let row):

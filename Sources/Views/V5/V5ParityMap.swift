@@ -217,8 +217,8 @@ struct ParityMapV5View: View {
             ParityItem(group: "Журнал", title: "Чип источника записи с числом", old: "не было", new: "Журнал · Все: чипы «Flint 4 N · NextDNS M»", status: .ready),
 
             // СЕТЬ
-            ParityItem(group: "Сеть", title: "Клиенты AdGuard Home", old: "Устройства", new: "Сеть · Устройства", status: .moved),
-            ParityItem(group: "Сеть", title: "Имена устройств", old: "Устройства · имена", new: "Сеть · Устройства", status: .moved),
+            ParityItem(group: "Сеть", title: "Клиенты AdGuard Home", old: "Устройства", new: "Сеть · Устройства (V5: поиск, карточка, журнал)", status: .ready),
+            ParityItem(group: "Сеть", title: "Имена устройств", old: "Устройства · имена", new: "Сеть · Устройства (имя с роутера в строке и карточке)", status: .ready),
             ParityItem(group: "Сеть", title: "Cloudflare IP из устройств", old: "Устройства · лист", new: "Сеть · Доступ с улицы", status: .moved),
             ParityItem(group: "Сеть", title: "Устройства роутера", old: "Модули · устройства", new: "Сеть · Устройства роутера", status: .moved),
             ParityItem(group: "Сеть", title: "Гостевая сеть", old: "Модули · гость", new: "Сеть · Wi-Fi и гость", status: .moved),
@@ -226,7 +226,7 @@ struct ParityMapV5View: View {
             ParityItem(group: "Сеть", title: "Открытые порты", old: "Модули · порты", new: "Сеть · Открытые порты", status: .moved),
             ParityItem(group: "Сеть", title: "Порты, MAC и диск SSD", old: "Управление · порты", new: "Сеть · Порты и кабель", status: .moved),
             ParityItem(group: "Сеть", title: "Tailscale: узлы и ключи", old: "Модули · Tailscale", new: "Сеть · Tailscale", status: .moved),
-            ParityItem(group: "Сеть", title: "Сервисы OpenClash и «почему так»", old: "Модули · сервисы", new: "Сеть · Узлы и маршруты", status: .moved),
+            ParityItem(group: "Сеть", title: "Сервисы OpenClash и «почему так»", old: "Модули · сервисы", new: "Сеть · Узлы и маршруты (V5, с пингом и доктором)", status: .ready),
             ParityItem(group: "Сеть", title: "Пульт ПК", old: "Модули · ПК", new: "Сеть · Пульт ПК", status: .moved),
             ParityItem(group: "Сеть", title: "Экран ПК (VNC)", old: "Модули · ПК · экран", new: "Сеть · Пульт ПК → «Экран»", status: .moved),
             ParityItem(group: "Сеть", title: "SSH-терминал", old: "Модули · SSH", new: "Сеть · SSH-терминал", status: .moved),
@@ -248,16 +248,16 @@ struct ParityMapV5View: View {
             ParityItem(group: "Ещё", title: "Тема, акцент и цвета", old: "Управление · оформление", new: "Ещё · Оформление", status: .moved),
             ParityItem(group: "Ещё", title: "Временный белый список", old: "Управление · карточка", new: "Ещё · Временные разрешения", status: .ready),
             ParityItem(group: "Ещё", title: "«Временные разрешения» видны всегда", old: "Управление · карточка", new: "Ещё · строка со счётчиком (в том числе «0»)", status: .ready),
-            ParityItem(group: "Ещё", title: "Параметры DNS и кэша", old: "Управление · DNS", new: "Ещё · Фильтры и правила", status: .moved),
-            ParityItem(group: "Ещё", title: "Счётчики правил", old: "Управление · счётчики", new: "Ещё · Фильтры и правила", status: .moved),
-            ParityItem(group: "Ещё", title: "Списки блокировок", old: "Управление · списки", new: "Ещё · Фильтры и правила", status: .moved),
-            ParityItem(group: "Ещё", title: "Свои правила", old: "Управление · правила", new: "Ещё · Фильтры и правила", status: .moved),
-            ParityItem(group: "Ещё", title: "Корзина удалённых правил", old: "Управление · корзина", new: "Ещё · Фильтры и правила", status: .moved),
+            ParityItem(group: "Ещё", title: "Параметры DNS и кэша", old: "Управление · DNS", new: "Ещё · Фильтры и правила (V5)", status: .ready),
+            ParityItem(group: "Ещё", title: "Счётчики правил", old: "Управление · счётчики", new: "Ещё · Фильтры и правила (V5, плитки сверху)", status: .ready),
+            ParityItem(group: "Ещё", title: "Списки блокировок", old: "Управление · списки", new: "Ещё · Фильтры и правила (V5)", status: .ready),
+            ParityItem(group: "Ещё", title: "Свои правила", old: "Управление · правила", new: "Ещё · Фильтры и правила (V5, поиск и корзина)", status: .ready),
+            ParityItem(group: "Ещё", title: "Корзина удалённых правил", old: "Управление · корзина", new: "Ещё · Фильтры и правила (V5, раскрывается)", status: .ready),
             ParityItem(group: "Ещё", title: "Уведомления", old: "Управление · уведомления", new: "Ещё · Уведомления", status: .ready),
             ParityItem(group: "Ещё", title: "Сброс кэша иконок", old: "Управление · кэш", new: "Ещё · Защита", status: .ready),
             ParityItem(group: "Ещё", title: "Сброс статистики AGH", old: "Управление · обслуживание", new: "Ещё · Защита", status: .ready),
             ParityItem(group: "Ещё", title: "Face ID и экран блокировки", old: "Управление · безопасность", new: "Ещё · Приложение", status: .ready),
-            ParityItem(group: "Ещё", title: "DNS-перезаписи", old: "Управление · перезаписи", new: "Ещё · DNS-перезаписи", status: .moved),
+            ParityItem(group: "Ещё", title: "DNS-перезаписи", old: "Управление · перезаписи", new: "Ещё · DNS-перезаписи (V5) и внутри «Фильтров»", status: .ready),
             ParityItem(group: "Ещё", title: "Подключение и выход", old: "Управление · подключение", new: "Ещё · Источники → экран «Подключение»", status: .ready),
             ParityItem(group: "Ещё", title: "О приложении и версия", old: "Управление · о приложении", new: "Ещё · О приложении", status: .ready),
             ParityItem(group: "Ещё", title: "Настройка быстрых плиток", old: "Обзор · плитки · шестерёнка", new: "Ещё · Быстрые плитки (и шестерёнка на гриде «Дома»)", status: .ready),
@@ -267,9 +267,9 @@ struct ParityMapV5View: View {
 
             // РОУТЕР
             ParityItem(group: "Роутер", title: "Статус роутера", old: "Роутер · статус", new: "Сеть · Полный экран «Роутер»", status: .moved),
-            ParityItem(group: "Роутер", title: "OpenClash: группы и правила", old: "Роутер · OpenClash", new: "Сеть · Узлы и маршруты", status: .moved),
+            ParityItem(group: "Роутер", title: "OpenClash: группы и правила", old: "Роутер · OpenClash", new: "Сеть · Узлы и маршруты (V5, правила и пинг)", status: .ready),
             ParityItem(group: "Роутер", title: "Xray: узлы и подписка", old: "Роутер · Xray", new: "Сеть · Узлы и маршруты", status: .moved),
-            ParityItem(group: "Роутер", title: "Пресеты дома (1 тап)", old: "Роутер · сценарии", new: "Сеть · Полный экран «Роутер»", status: .moved),
+            ParityItem(group: "Роутер", title: "Пресеты дома (1 тап)", old: "Роутер · сценарии", new: "Сеть · Узлы и маршруты (карточка сценариев V5)", status: .ready),
             ParityItem(group: "Роутер", title: "SQM: приоритет трафика", old: "Роутер · SQM", new: "Сеть · Полный экран «Роутер»", status: .moved),
             ParityItem(group: "Роутер", title: "Торренты qBittorrent", old: "Роутер · торренты", new: "Медиа · Загрузки", status: .moved),
             ParityItem(group: "Роутер", title: "Поиск раздач и магниты", old: "Модули · поиск", new: "Медиа · Поиск раздач", status: .moved),
@@ -304,7 +304,11 @@ struct ParityMapV5View: View {
             ParityItem(group: "Приложение", title: "RouteManager: дом ↔ Tailscale", old: "Автоматически", new: "Бейдж маршрута на «Доме» и «Сети»", status: .moved),
             ParityItem(group: "Приложение", title: "Тема Glass и Aurora", old: "Везде", new: "Везде, те же компоненты", status: .ready),
             ParityItem(group: "Приложение", title: "Haptics", old: "Везде", new: "Везде", status: .ready),
-            ParityItem(group: "Приложение", title: "Живой опрос экрана", old: "ContentView · 4 с", new: "ContentView · 4 с (только на «Доме»)", status: .ready)
+            ParityItem(group: "Приложение", title: "Живой опрос экрана", old: "ContentView · 4 с", new: "ContentView · 4 с (только на «Доме»)", status: .ready),
+            ParityItem(group: "Журнал", title: "Шапка журнала: источники, Live и поиск", old: "вкладки источников", new: "Журнал · шапка: чипы с числами, Live, поиск, общий ряд фильтров", status: .ready),
+            ParityItem(group: "Журнал", title: "Полная карточка запроса в общей ленте", old: "Журнал · только Flint 4", new: "Журнал · Все: тип, протокол, мс, upstream, кэш, ответы и TTL, трекер", status: .ready),
+            ParityItem(group: "Сеть", title: "Пинг узлов и выбор узла", old: "Роутер · OpenClash · узлы", new: "Сеть · Узлы и маршруты: «Пропинговать все» и V5-лист выбора узла", status: .ready),
+            ParityItem(group: "Журнал", title: "Маршрут домена в стиле V5", old: "Журнал · меню → старый лист", new: "Журнал и «Устройства» · V5-лист маршрута домена", status: .ready)
         ]
     }
 }

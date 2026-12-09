@@ -132,6 +132,86 @@ struct V5MiniTile: View {
     }
 }
 
+// MARK: - Чипы и поиск (v5.2)
+
+/// Чип-переключатель нового каркаса: один вид для фильтров журнала, списков и
+/// маршрута домена. Раньше каждый экран рисовал свою капсулу — теперь одна.
+struct V5Chip: View {
+    let title: String
+    var icon: String? = nil
+    var tint: Color = .secondary
+    var active: Bool = false
+    var count: Int? = nil
+    let action: () -> Void
+
+    var body: some View {
+        Button {
+            Haptics.tap()
+            action()
+        } label: {
+            HStack(spacing: 4) {
+                if let icon {
+                    Image(systemName: icon)
+                        .font(.system(size: 9.5, weight: .semibold))
+                }
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+                if let count {
+                    Text("\(count)")
+                        .font(.system(size: 9.5, weight: .bold, design: .rounded).monospacedDigit())
+                        .opacity(0.75)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5.5)
+            .foregroundStyle(active ? tint : Color.secondary)
+            .glassPill(tint: tint, active: active)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Поле поиска в стиле V5: без навбара, с кнопкой сброса.
+struct V5SearchField: View {
+    let placeholder: String
+    @Binding var text: String
+    var tint: Color = .secondary
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(tint)
+            TextField(placeholder, text: $text)
+                .font(.system(size: 12.5))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+            if !text.isEmpty {
+                Button {
+                    Haptics.tap()
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.tertiary)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(Color.primary.opacity(0.06),
+                    in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.7)
+        )
+    }
+}
+
 // MARK: - Какие экраны открываются из нового каркаса
 
 /// Все пункты, которые v5 открывает шторкой. Это те же самые экраны, что жили
@@ -213,13 +293,13 @@ struct V5SheetHost: ViewModifier {
             .sheet(item: $sheet) { item in
                 Group {
                     switch item {
-                    case .clients: ClientsView()
+                    case .clients: V5ClientsView()
                     case .routerDevices: DeviceManagerView()
                     case .guestWiFi: GuestWiFiView()
                     case .networkExtras: NetworkExtrasView()
                     case .cloudflare: CloudflareIPView()
                     case .leakTest: LeakTestView()
-                    case .services: ServiceRoutingView()
+                    case .services: V5NodesView()
                     case .tailscale: TailscaleView()
                     case .pc: PCControlView()
                     case .ssh: SSHTerminalView()
@@ -241,8 +321,8 @@ struct V5SheetHost: ViewModifier {
                     case .player: NowPlayingView()
                     case .offlineCache: OfflineCacheView()
                     case .blocklists: BlocklistsView()
-                    case .rewrites: RewritesView()
-                    case .filtersAndRules: FiltersAndSettingsView()
+                    case .rewrites: V5RewritesSheet()
+                    case .filtersAndRules: V5FiltersView()
                     case .tempAllow: V5TempAllowSheet()
                     case .theme: ThemeSettingsView()
                     case .notifications:
