@@ -15,6 +15,11 @@ struct DashboardStatsSection: View {
     /// На отдельном экране период нужен сверху, на «Обзоре» — на прежнем месте.
     var showsPeriodPicker: Bool = true
 
+    /// v5.0.1: если блок показан шторкой («Статистика»), тап по устройству сначала
+    /// вызывает этот closure — экран сам закроет шторку и переключит вкладку.
+    /// На «Обзоре» closure нет, и работает прежнее `client.openLiveLog`.
+    var onOpenDeviceLog: ((_ ip: String, _ name: String) -> Void)? = nil
+
     private var accent: Color {
         theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49)
     }
@@ -167,7 +172,11 @@ struct DashboardStatsSection: View {
                     let name = client.deviceName(for: raw) ?? raw
                     Button {
                         Haptics.select()
-                        client.openLiveLog(forIP: raw, name: name)
+                        if let onOpenDeviceLog {
+                            onOpenDeviceLog(raw, name)
+                        } else {
+                            client.openLiveLog(forIP: raw, name: name)
+                        }
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: "desktopcomputer")
@@ -243,14 +252,27 @@ struct StatsV5View: View {
     @EnvironmentObject var theme: ThemeSettings
     @Environment(\.dismiss) private var dismiss
 
+    /// v5.0.1: тап по устройству в «Топ-5» закрывает эту шторку и уводит
+    /// в «Журнал → Flint 4» с живым фильтром по устройству.
+    @AppStorage("v5_tab") private var tabRaw = V5Tab.home.rawValue
+    @AppStorage("v5_log_source") private var logSourceRaw = V5LogSource.all.rawValue
+
     private var accent: Color { theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49) }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                DashboardStatsSection()
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 24)
+                DashboardStatsSection(onOpenDeviceLog: { ip, name in
+                    client.openLiveLog(forIP: ip, name: name)
+                    // Фильтр `logClientFilterIP` читает старый журнал Flint 4 —
+                    // он живёт внутри вкладки «Журнал → Flint 4», поэтому и источник
+                    // переключаем туда же, иначе лента «Все» осталась бы без фильтра.
+                    logSourceRaw = V5LogSource.flint.rawValue
+                    tabRaw = V5Tab.log.rawValue
+                    dismiss()
+                })
+                .padding(.horizontal, 14)
+                .padding(.bottom, 24)
             }
             .miniPlayerInset()
             .background(AuroraBackground(accent: accent).opacity(0.9))
