@@ -584,6 +584,18 @@ struct MetricsHistoryCard: View {
             }
         }
 
+        /// Ключ в JSON до приведения к camelCase — на случай, если декодер
+        /// оставит ключи словаря `series` как есть. Роутер отдаёт `ram_pct`
+        /// и `ssd_free_gb` (проверено 09-12-2026).
+        var snakeKey: String {
+            switch self {
+            case .routerTemp: return "router_temp"
+            case .pcTemp: return "pc_temp"
+            case .ram: return "ram_pct"
+            case .ssd: return "ssd_free_gb"
+            }
+        }
+
         var unit: String {
             switch self {
             case .routerTemp, .pcTemp: return "°C"
@@ -607,8 +619,11 @@ struct MetricsHistoryCard: View {
     private var accent: Color { theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49) }
 
     private var series: [MetricsSeriesPoint] {
-        guard let all = tools.metrics?.series?[metric.key] else { return [] }
-        return all.filter { $0.v != nil }
+        guard let all = tools.metrics?.series else { return [] }
+        for key in [metric.key, metric.snakeKey] {
+            if let list = all[key] { return list.filter { $0.v != nil } }
+        }
+        return []
     }
 
     var body: some View {

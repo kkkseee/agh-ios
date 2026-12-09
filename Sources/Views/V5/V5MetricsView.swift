@@ -45,7 +45,12 @@ struct V5Metrics24View: View {
     /// Ключ серии — `cpuPct`: декодер приводит `cpu_pct` к camelCase,
     /// как и `ramPct` в карточке выше.
     private var cpuSeries: [MetricsSeriesPoint] {
-        (tools.metrics?.series?["cpuPct"] ?? []).filter { $0.v != nil }
+        guard let all = tools.metrics?.series else { return [] }
+        // `cpuPct` — после приведения snake_case; `cpu_pct` — как отдаёт роутер.
+        for key in ["cpuPct", "cpu_pct"] {
+            if let list = all[key] { return list.filter { $0.v != nil } }
+        }
+        return []
     }
 
     private var cpuStats: (min: Double, avg: Double, max: Double) {
