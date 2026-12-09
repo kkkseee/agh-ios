@@ -37,9 +37,9 @@ struct StreetLogV5View: View {
 
     @State private var filter: StreetLogFilter = .all
     @State private var search = ""
-    @State private var detail: StreetRow?
-    @State private var routeTarget: RouteDomainTarget?
-    @State private var blockedDomain: StreetRow?
+    /// Один шит на все действия со строкой: три `.sheet(item:)` на одном экране
+    /// в SwiftUI конфликтуют, работает только последний.
+    @State private var sheet: StreetSheet?
 
     private var accent: Color { theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49) }
 
@@ -86,6 +86,13 @@ struct StreetLogV5View: View {
         return out.sorted { ($0.item.ts ?? 0) > ($1.item.ts ?? 0) }
     }
 
+    /// Открыть другой шит после закрытия текущего: SwiftUI не любит менять
+    /// содержание листа в том же кадре, где он закрывается.
+    private func open(_ item: StreetSheet) {
+        sheet = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { sheet = item }
+    }
+
     var body: some View {
         List {
             clientsSection
@@ -101,23 +108,24 @@ struct StreetLogV5View: View {
         .task {
             if client.streetDomains.isEmpty { await client.loadStreetClients() }
         }
-        .sheet(item: $detail) { row in
-            StreetRowSheet(row: row,
-                           blocked: row.blocked,
-                           onBlock: { blockedDomain = row },
-                           onRoute: { routeTarget = RouteDomainTarget(domain: row.item.domain) })
-                .environmentObject(client)
-                .environmentObject(theme)
-        }
-        .sheet(item: $routeTarget) { target in
-            DomainRouteSheet(domain: target.domain)
-                .environmentObject(tools)
-                .environmentObject(theme)
-        }
-        .sheet(item: $blockedDomain) { row in
-            StreetBlockSheet(row: row)
-                .environmentObject(client)
-                .environmentObject(theme)
+        .sheet(item: $sheet) { item in
+            switch item {
+            case .detail(let row):
+                StreetRowSheet(row: row,
+                               blocked: row.blocked,
+                               onBlock: { open(.block(row)) },
+                               onRoute: { open(.route(row.item.domain)) })
+                    .environmentObject(client)
+                    .environmentObject(theme)
+            case .route(let domain):
+                DomainRouteSheet(domain: domain)
+                    .environmentObject(tools)
+                    .environmentObject(theme)
+            case .block(let row):
+                StreetBlockSheet(row: row)
+                    .environmentObject(client)
+                    .environmentObject(theme)
+            }
         }
     }
 
@@ -220,7 +228,7 @@ struct StreetLogV5View: View {
                 ForEach(rows) { row in
                     Button {
                         Haptics.tap()
-                        detail = row
+                        sheet = .detail(row)
                     } label: {
                         rowView(row)
                     }
@@ -228,7 +236,7 @@ struct StreetLogV5View: View {
                     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                         Button {
                             Haptics.warning()
-                            blockedDomain = row
+                            sheet = .block(row)
                         } label: {
                             Label("Блок", systemImage: "hand.raised.fill")
                         }
@@ -237,7 +245,7 @@ struct StreetLogV5View: View {
                     .contextMenu {
                         Button {
                             Haptics.select()
-                            routeTarget = RouteDomainTarget(domain: row.item.domain)
+                            open(.route(row.item.domain))
                         } label: {
                             Label("Маршрут в 1 тап", systemImage: "arrow.triangle.branch")
                         }
@@ -249,7 +257,7 @@ struct StreetLogV5View: View {
                         }
                         Button {
                             Haptics.warning()
-                            blockedDomain = row
+                            open(.block(row))
                         } label: {
                             Label("Заблокировать в AGH", systemImage: "hand.raised.fill")
                         }
@@ -362,6 +370,21 @@ struct StreetRow: Identifiable {
     let id: String
     let item: StreetDomain
     let blocked: Bool
+}
+
+/// Куда ведёт тап по строке «С улицы» и что предлагает контекстное меню.
+enum StreetSheet: Identifiable {
+    case detail(StreetRow)
+    case route(String)
+    case block(StreetRow)
+
+    var id: String {
+        switch self {
+        case .detail(let row): return "detail|\(row.id)"
+        case .route(let domain): return "route|\(domain)"
+        case .block(let row): return "block|\(row.id)"
+        }
+    }
 }
 
 // MARK: - Детали соединения
