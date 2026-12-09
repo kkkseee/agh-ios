@@ -1,6 +1,9 @@
 import SwiftUI
 
 // MARK: - v4.2.4: тест утечек и выходного IP прямо с iPhone
+// v5.2.1: сравнение стран по ISO-коду, название страны по-русски,
+//        гео DNS и IPv6 через ipwho.is (раньше «SE» сравнивался со строкой
+//        «Sweden - Datacamp Limited» и тест выдавал ложную утечку DNS).
 
 /// Проверки идут с самого телефона, а не с роутера: так видно, что реально
 /// получает приложение — внешний IP, страну и город, адрес DNS-резолвера и IPv6.
@@ -21,7 +24,11 @@ struct LeakTestView: View {
     @State private var exit = Exit()
     @State private var dnsIP = ""
     @State private var dnsGeo = ""
+    @State private var dnsCountry = ""
+    @State private var dnsOrg = ""
     @State private var ipv6 = ""
+    @State private var ipv6Country = ""
+    @State private var ipv6Org = ""
     @State private var running = false
     @State private var done = false
     @State private var error: String?
@@ -92,7 +99,7 @@ struct LeakTestView: View {
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(accent)
             row("IP", exit.ip.isEmpty ? "—" : exit.ip, mono: true)
-            row("Страна", [exit.country, exit.city].filter { !$0.isEmpty }.joined(separator: " · "))
+            row("Страна", exitPlace)
             if !exit.isp.isEmpty { row("Провайдер", exit.isp) }
             if !exit.colo.isEmpty { row("Узел Cloudflare", exit.colo, mono: true) }
             if !exit.warp.isEmpty { row("WARP", exit.warp) }
@@ -101,13 +108,18 @@ struct LeakTestView: View {
         .glassCard()
     }
 
+    private var exitPlace: String {
+        let name = countryName(exit.country)
+        return [name, exit.city].filter { !$0.isEmpty && $0 != "—" }.joined(separator: " · ")
+    }
+
     private var dnsCard: some View {
         VStack(alignment: .leading, spacing: 8) {
             Label("DNS-резолвер", systemImage: "server.rack")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.blue)
             row("Адрес", dnsIP.isEmpty ? "—" : dnsIP, mono: true)
-            row("Гео", dnsGeo.isEmpty ? "—" : dnsGeo)
+            row("Гео", dnsPlace)
             Text("Если резолвер в другой стране, чем выходной IP, — возможна утечка DNS.")
                 .font(.system(size: 9))
                 .foregroundStyle(.tertiary)
@@ -116,12 +128,22 @@ struct LeakTestView: View {
         .glassCard()
     }
 
+    private var dnsPlace: String {
+        if !dnsCountry.isEmpty {
+            return [countryName(dnsCountry), dnsOrg].filter { !$0.isEmpty }.joined(separator: " · ")
+        }
+        return dnsGeo.isEmpty ? "—" : dnsGeo
+    }
+
     private var ipv6Card: some View {
         VStack(alignment: .leading, spacing: 6) {
             Label("IPv6", systemImage: "6.circle")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.purple)
             row("Адрес", ipv6.isEmpty ? "нет" : ipv6, mono: true)
+            if !ipv6.isEmpty {
+                row("Гео", [countryName(ipv6Country), ipv6Org].filter { !$0.isEmpty }.joined(separator: " · "))
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassCard()
@@ -175,27 +197,42 @@ struct LeakTestView: View {
 
     // MARK: - Логика
 
+    private static let ruLocale = Locale(identifier: "ru_RU")
+
+    private func countryName(_ code: String) -> String {
+        guard !code.isEmpty else { return "—" }
+        return Self.ruLocale.localizedString(forRegionCode: code.uppercased()) ?? code
+    }
+
+    /// Сравниваем ISO-коды стран: у выхода код приходит из Cloudflare (`loc`),
+    /// у DNS и IPv6 — из ipwho.is (`country_code`).
     private var countryMatches: Bool? {
-        guard !exit.country.isEmpty, !dnsGeo.isEmpty else { return nil }
-        let a = exit.country.lowercased()
-        let b = dnsGeo.lowercased()
-        return a.contains(b) || b.contains(a)
+        guard !exit.country.isEmpty, !dnsCountry.isEmpty else { return nil }
+        return exit.country.uppercased() == dnsCountry.uppercased()
+    }
+
+    private var ipv6Leaks: Bool {
+        guard !ipv6.isEmpty, !exit.country.isEmpty, !ipv6Country.isEmpty else { return false }
+        return ipv6Country.uppercased() != exit.country.uppercased()
     }
 
     private var verdictTitle: String {
         if countryMatches == false { return "Возможна утечка DNS" }
-        if !ipv6.isEmpty { return "Есть IPv6 — проверьте маршрут" }
+        if ipv6Leaks { return "IPv6 идёт мимо VPN" }
+        if !ipv6.isEmpty { return "IPv6 из того же места" }
         return "Всё выглядит чисто"
     }
 
     private var verdictColor: Color {
         if countryMatches == false { return .orange }
+        if ipv6Leaks { return .orange }
         if !ipv6.isEmpty { return .blue }
         return .green
     }
 
     private var verdictIcon: String {
         if countryMatches == false { return "exclamationmark.shield.fill" }
+        if ipv6Leaks { return "exclamationmark.shield.fill" }
         if !ipv6.isEmpty { return "info.circle.fill" }
         return "checkmark.shield.fill"
     }
@@ -203,13 +240,20 @@ struct LeakTestView: View {
     private var verdictNotes: [String] {
         var notes: [String] = []
         if countryMatches == false {
-            notes.append("Выходной IP в \(exit.country.isEmpty ? "другой стране" : exit.country), а DNS отвечает из \(dnsGeo).")
+            notes.append("Выходной IP в \(countryName(exit.country)), а DNS отвечает из \(countryName(dnsCountry)).")
             notes.append("Включите DNS через AdGuard Home или NextDNS, чтобы запросы уходили в туннель.")
         } else if countryMatches == true {
-            notes.append("DNS-резолвер в той же стране, что и выходной IP.")
+            let where_ = countryName(dnsCountry)
+            if dnsOrg.isEmpty {
+                notes.append("DNS-резолвер в той же стране, что и выходной IP: \(where_).")
+            } else {
+                notes.append("DNS-резолвер в той же стране, что и выходной IP: \(where_), \(dnsOrg).")
+            }
         }
-        if !ipv6.isEmpty {
-            notes.append("IPv6-адрес доступен напрямую: часть трафика может идти мимо VPN.")
+        if ipv6Leaks {
+            notes.append("IPv6 выдан из \(countryName(ipv6Country)) — эта часть трафика идёт мимо туннеля.")
+        } else if !ipv6.isEmpty {
+            notes.append("IPv6 из \(countryName(ipv6Country)): того же места, что и выход, отдельного канала наружу нет.")
         } else {
             notes.append("IPv6 наружу не выдан — лишнего канала нет.")
         }
@@ -235,14 +279,10 @@ struct LeakTestView: View {
             exit.colo = map["colo"] ?? ""
             exit.warp = map["warp"] ?? ""
 
-            if !exit.ip.isEmpty,
-               let geo = try? await fetchJSON("https://ipwho.is/\(exit.ip)"),
-               let obj = geo as? [String: Any] {
-                exit.city = (obj["city"] as? String) ?? ""
-                if exit.country.isEmpty { exit.country = (obj["country"] as? String) ?? "" }
-                if let conn = obj["connection"] as? [String: Any] {
-                    exit.isp = (conn["isp"] as? String) ?? (conn["org"] as? String) ?? ""
-                }
+            if let g = await geo(exit.ip) {
+                exit.city = g.city
+                if exit.country.isEmpty { exit.country = g.country }
+                if !g.org.isEmpty { exit.isp = g.org }
             }
 
             if let dns = try? await fetchJSON("https://edns.ip-api.com/json"),
@@ -251,11 +291,19 @@ struct LeakTestView: View {
                 dnsIP = (dnsObj["ip"] as? String) ?? ""
                 dnsGeo = (dnsObj["geo"] as? String) ?? ""
             }
+            if let g = await geo(dnsIP) {
+                dnsCountry = g.country
+                dnsOrg = g.org
+            }
 
             if let v6 = try? await fetchText("https://api6.ipify.org") {
                 ipv6 = v6.trimmingCharacters(in: .whitespacesAndNewlines)
             } else {
                 ipv6 = ""
+            }
+            if !ipv6.isEmpty, let g = await geo(ipv6) {
+                ipv6Country = g.country
+                ipv6Org = g.org
             }
             done = true
             Haptics.success()
@@ -263,6 +311,26 @@ struct LeakTestView: View {
             self.error = "Проверка не прошла: \(error.localizedDescription)"
             Haptics.error()
         }
+    }
+
+    private struct Geo {
+        var country = ""
+        var city = ""
+        var org = ""
+    }
+
+    private func geo(_ ip: String) async -> Geo? {
+        guard !ip.isEmpty,
+              let raw = try? await fetchJSON("https://ipwho.is/\(ip)"),
+              let obj = raw as? [String: Any],
+              (obj["success"] as? Bool) != false else { return nil }
+        var g = Geo()
+        g.country = (obj["country_code"] as? String) ?? ""
+        g.city = (obj["city"] as? String) ?? ""
+        if let conn = obj["connection"] as? [String: Any] {
+            g.org = (conn["isp"] as? String) ?? (conn["org"] as? String) ?? ""
+        }
+        return g
     }
 
     private func fetchText(_ url: String) async throws -> String {
