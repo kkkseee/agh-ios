@@ -11,6 +11,7 @@ enum V5LogSource: String, CaseIterable, Identifiable {
     case flint
     case nextdns
     case wifi
+    case street
 
     var id: String { rawValue }
 
@@ -20,6 +21,17 @@ enum V5LogSource: String, CaseIterable, Identifiable {
         case .flint: return "Flint 4"
         case .nextdns: return "NextDNS"
         case .wifi: return "Wi-Fi"
+        case .street: return "С улицы"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .all: return "square.stack.3d.up"
+        case .flint: return "shield.lefthalf.filled"
+        case .nextdns: return "globe"
+        case .wifi: return "wifi"
+        case .street: return "antenna.radiowaves.left.and.right"
         }
     }
 }
@@ -56,7 +68,9 @@ struct LogV5View: View {
                 case .nextdns:
                     NextDNSLogView()
                 case .wifi:
-                    WiFiLogV5View()
+                    WiFiJournalV5View()
+                case .street:
+                    StreetLogV5View()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -79,12 +93,15 @@ struct LogV5View: View {
                 Text("Журнал")
                     .font(.system(size: 20, weight: .bold))
                 Spacer(minLength: 0)
-                if source == .wifi {
+                if source == .wifi || source == .street {
                     Button {
                         Haptics.tap()
                         Task {
-                            await tools.loadDevices()
-                            await tools.loadEvents()
+                            if source == .wifi {
+                                await tools.loadWifiJournal(limit: 200)
+                            } else {
+                                await client.loadStreetClients()
+                            }
                         }
                     } label: {
                         Image(systemName: "arrow.clockwise")
@@ -96,16 +113,45 @@ struct LogV5View: View {
             }
             .padding(.horizontal, 16)
 
-            Picker("Источник", selection: Binding(
-                get: { source },
-                set: { sourceRaw = $0.rawValue }
-            )) {
-                ForEach(V5LogSource.allCases) { item in
-                    Text(item.title).tag(item)
+            // Пять источников в одном сегменте: встроенный Picker на пять
+            // подписей обрезает «NextDNS» и «С улицы», поэтому тот же сегмент
+            // прокручивается по горизонтали.
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 5) {
+                    ForEach(V5LogSource.allCases) { item in
+                        let selected = source == item
+                        Button {
+                            Haptics.tap()
+                            withAnimation(.easeOut(duration: 0.15)) {
+                                sourceRaw = item.rawValue
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: item.icon)
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                Text(item.title)
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .lineLimit(1)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(
+                                Capsule().fill(selected ? accent.opacity(0.22)
+                                                        : Color.primary.opacity(0.06))
+                            )
+                            .overlay(
+                                Capsule().strokeBorder(selected ? accent.opacity(0.55)
+                                                                : Color.clear,
+                                                       lineWidth: 0.8)
+                            )
+                            .foregroundStyle(selected ? accent : Color.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
                 }
+                .padding(.horizontal, 16)
             }
-            .pickerStyle(.segmented)
-            .padding(.horizontal, 16)
         }
         .padding(.top, 6)
         .padding(.bottom, 8)
@@ -610,139 +656,5 @@ struct V5LogDetailSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
-    }
-}
-
-// MARK: - Wi-Fi: что известно роутеру прямо сейчас
-
-/// Журнал Wi-Fi в v5.0 — честный, но неполный: роутер пока не отдаёт поток
-/// подключений hostapd, поэтому показываем его события (подключение, гостевая
-/// сеть) и живой снимок беспроводных клиентов. Полный поток отмечен в «Карте
-/// переноса» как отложенный — для него нужен новый CGI на роутере.
-struct WiFiLogV5View: View {
-    @EnvironmentObject var tools: ToolsClient
-    @EnvironmentObject var theme: ThemeSettings
-
-    @State private var search = ""
-
-    private var accent: Color { theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49) }
-
-    private var wifiEvents: [HomeEvent] {
-        let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return tools.events
-            .filter { ["device", "guest", "qos"].contains($0.kind) }
-            .filter { q.isEmpty || $0.title.lowercased().contains(q) || $0.detail.lowercased().contains(q) }
-            .sorted { $0.ts > $1.ts }
-    }
-
-    private var wifiDevices: [RouterDevice] {
-        tools.devices
-            .filter { !$0.wired }
-            .sorted { lhs, rhs in
-                if lhs.online != rhs.online { return lhs.online && !rhs.online }
-                return lhs.shownName.localizedCaseInsensitiveCompare(rhs.shownName) == .orderedAscending
-            }
-    }
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    if wifiDevices.isEmpty {
-                        Text("Роутер ещё не отдал список клиентов.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-                    ForEach(wifiDevices) { device in
-                        HStack(spacing: 9) {
-                            Circle()
-                                .fill(device.online ? Color.green : Color.secondary.opacity(0.5))
-                                .frame(width: 7, height: 7)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(device.shownName)
-                                    .font(.system(size: 13, weight: .medium))
-                                    .lineLimit(1)
-                                HStack(spacing: 5) {
-                                    if !device.band.isEmpty { BandBadge(band: device.band) }
-                                    Text(device.ip)
-                                        .font(.system(size: 10).monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                    if device.paused {
-                                        Text("пауза")
-                                            .font(.system(size: 9, weight: .bold))
-                                            .foregroundStyle(.orange)
-                                    }
-                                }
-                            }
-                            Spacer(minLength: 4)
-                            SignalBars(dbm: device.signalDbm)
-                        }
-                    }
-                } header: {
-                    Text("Wi-Fi сейчас · \(wifiDevices.filter { $0.online }.count) онлайн")
-                }
-
-                Section {
-                    if wifiEvents.isEmpty {
-                        Text("Событий Wi-Fi в журнале роутера пока нет.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-                    ForEach(wifiEvents) { event in
-                        HStack(alignment: .top, spacing: 9) {
-                            Image(systemName: event.icon)
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(.teal)
-                                .frame(width: 18)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(event.title)
-                                    .font(.system(size: 12.5, weight: .semibold))
-                                if !event.detail.isEmpty {
-                                    Text(event.detail)
-                                        .font(.system(size: 10.5))
-                                        .foregroundStyle(.secondary)
-                                }
-                                Text(ToolFormat.dayTime(event.date))
-                                    .font(.system(size: 9.5).monospacedDigit())
-                                    .foregroundStyle(.tertiary)
-                            }
-                        }
-                    }
-                } header: {
-                    Text("События роутера")
-                } footer: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Это события, которые фиксирует приложение: подключение устройств, гостевая сеть, лимиты. Поток «кто подключился и отключился» из hostapd роутер пока не отдаёт — для него нужен отдельный CGI. Пункт отмечен в «Карте переноса» как отложенный, данные Wi-Fi от этого не теряются: снимок выше всегда свежий.")
-                        Button {
-                            Haptics.tap()
-                            Task {
-                                await tools.loadDevices()
-                                await tools.loadEvents()
-                            }
-                        } label: {
-                            Text("Обновить")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(accent)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    .font(.caption2)
-                }
-            }
-            .miniPlayerInset()
-            .glassListBackground()
-            .background(AuroraBackground(accent: accent).opacity(0.9))
-            .searchable(text: $search, prompt: "Устройство или событие")
-            .navigationTitle("Wi-Fi")
-            .navigationBarTitleDisplayMode(.inline)
-            .refreshable {
-                await tools.loadDevices()
-                await tools.loadEvents()
-            }
-            .task {
-                if tools.devices.isEmpty { await tools.loadDevices() }
-                if tools.events.isEmpty { await tools.loadEvents() }
-            }
-        }
     }
 }

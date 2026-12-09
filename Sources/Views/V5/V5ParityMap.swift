@@ -202,7 +202,9 @@ struct ParityMapV5View: View {
             ParityItem(group: "Журнал", title: "Фильтр по устройству", old: "Обзор · топ клиентов", new: "Журнал · «Все устройства»", status: .ready),
             ParityItem(group: "Журнал", title: "Журнал NextDNS", old: "NextDNS · Журнал", new: "Журнал · NextDNS", status: .moved),
             ParityItem(group: "Журнал", title: "Единая лента источников", old: "не было", new: "Журнал · Все", status: .ready),
-            ParityItem(group: "Журнал", title: "Журнал Wi-Fi (подключения hostapd)", old: "не было", new: "Журнал · Wi-Fi (события и снимок)", status: .deferred),
+            ParityItem(group: "Журнал", title: "Журнал Wi-Fi (подключения hostapd)", old: "не было", new: "Журнал · Wi-Fi (кто в Wi-Fi и лента)", status: .ready),
+            ParityItem(group: "Журнал", title: "Лента «С улицы»", old: "Сеть · Доступ с улицы", new: "Журнал · С улицы", status: .ready),
+            ParityItem(group: "Журнал", title: "Фильтры «С улицы»: :443, TCP, 5 минут, блок", old: "не было", new: "Журнал · С улицы · фильтры", status: .ready),
             ParityItem(group: "Журнал", title: "«Почему так?» по домену", old: "Журнал · меню", new: "Журнал · меню строки", status: .moved),
             ParityItem(group: "Журнал", title: "Маршрут в 1 тап", old: "Журнал · меню", new: "Журнал · Flint 4", status: .moved),
             ParityItem(group: "Журнал", title: "Временное разрешение на 15 минут", old: "Журнал · меню", new: "Журнал · карточка запроса", status: .ready),
@@ -228,6 +230,7 @@ struct ParityMapV5View: View {
             ParityItem(group: "Сеть", title: "Живые логи роутера", old: "Роутер · логи", new: "Сеть · Живые логи", status: .moved),
             ParityItem(group: "Сеть", title: "Починить сайт", old: "Роутер · статус", new: "Сеть · Починить сайт", status: .moved),
             ParityItem(group: "Сеть", title: "Бэкапы конфигов", old: "Модули · бэкапы", new: "Ещё · Бэкапы конфигов", status: .moved),
+            ParityItem(group: "Ещё", title: "Слепки конфигов и откат", old: "только терминал: rollback.sh", new: "Ещё · Защита · Слепки и восстановление", status: .ready),
             ParityItem(group: "Сеть", title: "Каталог блоклистов", old: "Модули · блоклисты", new: "Ещё · Каталог блоклистов", status: .moved),
             ParityItem(group: "Сеть", title: "Маршрут дом / Tailscale", old: "Управление · маршрут", new: "Дом и Сеть · бейдж маршрута", status: .moved),
 

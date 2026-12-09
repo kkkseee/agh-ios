@@ -184,6 +184,7 @@ enum V5Sheet: String, Identifiable {
     case parityMap
     case sleep
     case events
+    case safety
 
     var id: String { rawValue }
 }
@@ -255,6 +256,7 @@ struct V5SheetHost: ViewModifier {
                     case .parityMap: ParityMapV5View()
                     case .sleep: SleepTimerSheet()
                     case .events: EventsTimelineView()
+                    case .safety: SafetySnapshotsView()
                     }
                 }
                 .environmentObject(client)

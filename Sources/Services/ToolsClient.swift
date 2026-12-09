@@ -118,6 +118,17 @@ final class ToolsClient: ObservableObject {
     @Published var tailscaleWorking: String?
     @Published var isCreatingTailscaleKey = false
     @Published var sysInfo: SysInfo?
+
+    // v5.0.2: Wi-Fi-журнал с роутера (`/cgi-bin/wifi_events`) и слепки конфигов
+    // (`/cgi-bin/safety`). Оба CGI живут на :8089 рядом с остальными.
+    @Published var wifiJournal: WifiJournalResponse?
+    @Published var isLoadingWifiJournal = false
+    @Published var safetyList: SafetyListResponse?
+    @Published var isLoadingSafety = false
+    /// Результаты «Проверить» по каждому слепку (ts → ответ CGI).
+    @Published var safetyVerify: [String: SafetyVerifyResponse] = [:]
+    @Published var safetyWorkingTs: String?
+    @Published var safetyRestore: SafetyRestoreResponse?
     @Published var cables: [CablePort] = []
     @Published var mac: WanMacInfo?
     @Published var ssd: SSDInfo?

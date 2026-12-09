@@ -9,6 +9,7 @@ import SwiftUI
 struct MoreV5View: View {
     @EnvironmentObject var client: AGHClient
     @EnvironmentObject var nextdns: NextDNSClient
+    @EnvironmentObject var tools: ToolsClient
     @EnvironmentObject var theme: ThemeSettings
 
     @State private var sheet: V5Sheet?
@@ -39,6 +40,13 @@ struct MoreV5View: View {
 
                     // MARK: Защита
                     group("Защита") {
+                        V5HubRow(icon: "clock.arrow.circlepath", title: "Слепки и восстановление",
+                                 subtitle: "Точки сохранения конфигов и откат в пару тов",
+                                 value: safetyValue,
+                                 valueTint: .green, tint: .teal) {
+                            sheet = .safety
+                        }
+                        divider
                         V5HubRow(icon: "slider.horizontal.3", title: "Фильтры и правила",
                                  subtitle: "Списки, свои правила, корзина, DNS и кэш",
                                  value: "\(client.enabledListRules)", tint: .green) {
@@ -225,6 +233,10 @@ struct MoreV5View: View {
             .navigationTitle("Ещё")
             .navigationBarTitleDisplayMode(.inline)
             .v5Sheets($sheet)
+            .task {
+                // Один тихий запрос, чтобы в строке «Слепки» было число.
+                if tools.safetyList == nil { await tools.loadSafety(silent: true) }
+            }
             .alert("Сбросить DNS-кэш?", isPresented: $confirmCacheReset) {
                 Button("Сбросить", role: .destructive) {
                     Haptics.success()
@@ -342,6 +354,13 @@ struct MoreV5View: View {
             VStack(spacing: 0) { content() }
                 .glassCard(corner: 18, padding: 4)
         }
+    }
+
+    /// Сколько слепков знает роутер — видно прямо в строке, без открытия экрана.
+    /// Ставится после первого открытия «Слепков»; nil — ещё не спрашивали.
+    private var safetyValue: String? {
+        guard let count = tools.safetyList?.count else { return nil }
+        return count == 0 ? "нет" : "\(count)"
     }
 
     private var appVersion: String {
