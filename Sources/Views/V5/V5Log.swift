@@ -695,6 +695,58 @@ struct MergedLogV5View: View {
         }
     }
 
+    /// Один ряд фильтров вместо трёх: события, дата, устройство и источник записи
+    /// прокручиваются по горизонтали — шапка журнала остаётся чистой.
+    private var filtersRow: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                V5Chip(title: "Все события", icon: "square.stack.3d.up", tint: accent,
+                       active: !onlyBlocked) {
+                    onlyBlocked = false
+                }
+                V5Chip(title: "Только блокировки", icon: "hand.raised.fill", tint: .red,
+                       active: onlyBlocked) {
+                    onlyBlocked = true
+                }
+
+                Divider().frame(height: 16).opacity(0.35)
+
+                ForEach(LogDateFilter.allCases) { filter in
+                    V5Chip(title: filter.title, tint: .blue, active: dateFilter == filter) {
+                        dateFilter = filter
+                    }
+                }
+
+                Divider().frame(height: 16).opacity(0.35)
+
+                V5Chip(title: selectedDevice ?? "Все устройства",
+                       icon: selectedDevice == nil
+                           ? "square.stack.3d.up"
+                           : v5DeviceSymbol(selectedDevice ?? ""),
+                       tint: accent,
+                       active: selectedDevice != nil) {
+                    activeSheet = .devices
+                }
+
+                Divider().frame(height: 16).opacity(0.35)
+
+                // Фильтр источника записи — тот же, что был в build 42,
+                // только переехал в общий ряд и получил числа.
+                ForEach(V5MergedSource.allCases) { item in
+                    V5Chip(title: item.title,
+                           icon: item == .nextdns ? "globe"
+                               : (item == .flint ? "shield.lefthalf.filled" : "square.stack.3d.up"),
+                           tint: item.tint,
+                           active: mergedSource == item,
+                           count: sourceCount(item)) {
+                        mergedSource = mergedSource == item && item != .all ? .all : item
+                    }
+                }
+            }
+            .padding(.vertical, 1)
+        }
+    }
+
     private var counterRow: some View {
         HStack(spacing: 6) {
             PulseDot(color: isLive ? .green : .secondary, size: 6)
