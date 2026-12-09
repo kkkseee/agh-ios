@@ -184,6 +184,7 @@ struct ParityMapV5View: View {
             ParityItem(group: "Дом", title: "Кнопка «Живые логи»", old: "Обзор · тулбар", new: "Сеть · Живые логи", status: .moved),
             ParityItem(group: "Дом", title: "Кнопка «Обновить»", old: "Обзор · тулбар", new: "Дом · тулбар и pull-to-refresh", status: .ready),
             ParityItem(group: "Дом", title: "Здоровье роутера (CPU, SSD, LED)", old: "Обзор · карточка", new: "Дом · карточка «Роутер»", status: .ready),
+            ParityItem(group: "Дом", title: "Память роутера (МБ и %)", old: "Роутер · «Свободно RAM»", new: "Дом · плитка RAM; ПК · плитка RAM", status: .ready),
             ParityItem(group: "Дом", title: "Графики за 24 часа", old: "Обзор · графики", new: "Дом · «За сутки» / Вся статистика", status: .ready),
             ParityItem(group: "Дом", title: "Выбор периода статистики", old: "Обзор · период", new: "Вся статистика", status: .ready),
             ParityItem(group: "Дом", title: "Метрики запросов", old: "Обзор · плитки метрик", new: "Вся статистика", status: .ready),

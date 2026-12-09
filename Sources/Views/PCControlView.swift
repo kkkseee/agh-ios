@@ -67,6 +67,15 @@ struct PCControlView: View {
                 await tools.loadAgentKillSwitch()
                 await tools.loadPCServices()
             }
+            // Плитки CPU/RAM не должны замирать на цифре из момента открытия:
+            // ПК пишет отчёт раз в минуту, поэтому 30 секунд — с запасом.
+            .task {
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 30_000_000_000)
+                    if Task.isCancelled { break }
+                    await tools.loadPC()
+                }
+            }
             .fullScreenCover(isPresented: $showRemote) {
                 PCRemoteScreenView()
                     .environmentObject(theme)

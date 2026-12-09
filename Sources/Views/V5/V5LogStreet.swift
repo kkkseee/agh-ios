@@ -107,6 +107,9 @@ struct StreetLogV5View: View {
         .refreshable { await client.loadStreetClients() }
         .task {
             if client.streetDomains.isEmpty { await client.loadStreetClients() }
+            // «Заблокированные» сверяет домены с журналом AGH — если он ещё не
+            // загружен, подтягиваем один раз, чтобы фильтр не был пустым зря.
+            if client.queryLog.isEmpty { await client.refreshQueryLogOnly() }
         }
         .sheet(item: $sheet) { item in
             switch item {

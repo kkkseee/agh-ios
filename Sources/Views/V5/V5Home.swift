@@ -12,6 +12,9 @@ struct HomeV5View: View {
     @EnvironmentObject var tools: ToolsClient
     @EnvironmentObject var theme: ThemeSettings
     @EnvironmentObject var route: RouteManager
+    /// Память роутера берётся из `/cgi-bin/router_status` — того же источника,
+    /// что использует классический «Роутер» («Свободно RAM»).
+    @EnvironmentObject var router: RouterClient
 
     @State private var sheet: V5Sheet?
     @State private var showPauseChoices = false
@@ -114,6 +117,16 @@ struct HomeV5View: View {
             if client.status == nil { await client.refreshAll() }
             if tools.doctor == nil { await tools.loadDoctor() }
             if tools.travel == nil { await tools.loadTravel() }
+            if router.status == nil { await router.loadStatus() }
+        }
+        // Память роутера меняется медленно: раз в 20 секунд достаточно,
+        // и это не тот же круг, что 4-секундный опрос «Дома».
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 20_000_000_000)
+                if Task.isCancelled { break }
+                await router.loadStatus()
+            }
         }
     }
 
@@ -372,12 +385,21 @@ struct HomeV5View: View {
     // MARK: - Полоса «сейчас»
 
     private var nowStrip: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 6) {
             V5MiniTile(icon: "router",
                        title: "Роутер",
                        value: tools.routerHealth?.cpuTemp.map { String(format: "%.0f °C", $0) } ?? "—",
                        caption: routerCaption,
                        tint: tempTint(tools.routerHealth?.cpuTemp),
+                       action: { sheet = .routerClassic })
+
+            // v5.0.2: память роутера рядом с температурой и SSD — чтобы запас
+            // памяти был виден там, где на него смотрят. Пороги те же: 500 / 300 МБ.
+            V5MiniTile(icon: "memorychip",
+                       title: "RAM",
+                       value: ramValue,
+                       caption: ramCaption,
+                       tint: ramTint,
                        action: { sheet = .routerClassic })
 
             V5MiniTile(icon: "externaldrive.fill",
@@ -394,6 +416,29 @@ struct HomeV5View: View {
                        tint: route.reachable == true ? .green : .orange,
                        action: { sheet = .cloudflare })
         }
+    }
+
+    /// Свободная память роутера: «412 МБ» и процент в подписи.
+    private var ramValue: String {
+        guard let mb = router.status?.mem?.available_mb else { return "—" }
+        return String(format: "%.0f МБ", mb)
+    }
+
+    private var ramCaption: String {
+        let mem = router.status?.mem
+        guard let mb = mem?.available_mb else { return "свободно" }
+        if let total = mem?.total_mb, total > 0 {
+            return String(format: "свободно %.0f%%", mb / total * 100)
+        }
+        return "свободно"
+    }
+
+    /// ≥500 МБ — зелёный, 300–500 — жёлтый, <300 — красный.
+    private var ramTint: Color {
+        guard let mb = router.status?.mem?.available_mb else { return .secondary }
+        if mb >= 500 { return .green }
+        if mb >= 300 { return .yellow }
+        return .red
     }
 
     private var routerCaption: String {
@@ -536,6 +581,7 @@ struct HomeV5View: View {
 
     private func refresh() async {
         await client.refreshAll()
+        await router.loadStatus()
         await tools.loadRouterHealth()
         await tools.loadTravel()
         await tools.loadDoctor()
