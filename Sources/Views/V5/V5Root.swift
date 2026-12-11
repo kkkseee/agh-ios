@@ -1,13 +1,16 @@
 import SwiftUI
 
-// MARK: - v5.0: корневой каркас на пять вкладок
+// MARK: - v5.2.1: корневой каркас на четыре вкладки
+//
+// Четыре места приложения. Вкладка — это не источник данных, а смысл:
+// что я хочу сделать (посмотреть, разобраться, посмотреть медиа, настроить).
+//
+// v5.2.1: «Сеть» и «Ещё» объединены в одну вкладку «Другое» — пятой вкладки
+// больше нет, а все пункты обеих живут в `MoreV5View` пятью секциями.
 
-/// Пять мест приложения. Вкладка — это не источник данных, а смысл:
-/// что я хочу сделать (посмотреть, разобраться, настроить).
 enum V5Tab: String, CaseIterable, Identifiable {
     case home
     case log
-    case network
     case media
     case more
 
@@ -17,9 +20,8 @@ enum V5Tab: String, CaseIterable, Identifiable {
         switch self {
         case .home: return "Дом"
         case .log: return "Журнал"
-        case .network: return "Сеть"
         case .media: return "Медиа"
-        case .more: return "Ещё"
+        case .more: return "Другое"
         }
     }
 
@@ -27,16 +29,15 @@ enum V5Tab: String, CaseIterable, Identifiable {
         switch self {
         case .home: return "house.fill"
         case .log: return "list.bullet.rectangle"
-        case .network: return "network"
         case .media: return "play.circle"
-        case .more: return "ellipsis.circle"
+        case .more: return "square.grid.2x2"
         }
     }
 }
 
 /// Новый корень v5.0. Включается флагом `ui_v5` (по умолчанию включён в beta),
-/// выключается в «Ещё → Приложение → Классический интерфейс»; тогда показывается
-/// прежний `ContentView` со всеми старыми вкладками.
+/// выключается в «Другое → Приложение → Классический интерфейс»; тогда
+/// показывается прежний `ContentView` со всеми старыми вкладками.
 ///
 /// Лицо, маршрут «дом ↔ Tailscale», опрос сети и мини-плеер остаются в `ContentView`:
 /// каркас только меняет то, что видно внутри, и ничего не выключает.
@@ -47,9 +48,15 @@ struct RootV5View: View {
 
     private var accent: Color { theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49) }
 
+    /// v5.2.1: сохранённое «network» от прошлых версий ведёт на «Другое»,
+    /// иначе после обновления приложение открылось бы на «Доме» и вкладка
+    /// будто пропала.
     private var tab: Binding<V5Tab> {
         Binding(
-            get: { V5Tab(rawValue: tabRaw) ?? .home },
+            get: {
+                if tabRaw == "network" { return .more }
+                return V5Tab(rawValue: tabRaw) ?? .home
+            },
             set: { tabRaw = $0.rawValue }
         )
     }
@@ -64,10 +71,6 @@ struct RootV5View: View {
                 .tabItem { Label(V5Tab.log.title, systemImage: V5Tab.log.icon) }
                 .tag(V5Tab.log)
 
-            NetworkV5View()
-                .tabItem { Label(V5Tab.network.title, systemImage: V5Tab.network.icon) }
-                .tag(V5Tab.network)
-
             MediaV5View()
                 .tabItem { Label(V5Tab.media.title, systemImage: V5Tab.media.icon) }
                 .tag(V5Tab.media)
@@ -77,5 +80,10 @@ struct RootV5View: View {
                 .tag(V5Tab.more)
         }
         .tint(accent)
+        .task {
+            // Один раз переписываем старое значение, чтобы миграция не
+            // зависела от того, какой экран откроется первым.
+            if tabRaw == "network" { tabRaw = V5Tab.more.rawValue }
+        }
     }
 }

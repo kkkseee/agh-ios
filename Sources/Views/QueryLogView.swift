@@ -57,19 +57,38 @@ struct WhyDomain: Identifiable {
     let domain: String
 }
 
+/// v5.2.1: все шторки журнала Flint 4 — через одно значение. Раньше было три
+/// `.sheet(item:)`, добавление четвёртого (карточка устройства) на iOS 27
+/// ломает остальные.
+private enum QueryLogSheet: Identifiable {
+    case details(QueryLogItem)
+    case why(String)
+    case route(String)
+    case device(V5JournalDevice)
+
+    var id: String {
+        switch self {
+        case .details(let item): return "details|\(item.id)"
+        case .why(let domain): return "why|\(domain)"
+        case .route(let domain): return "route|\(domain)"
+        case .device(let device): return "device|\(device.id)"
+        }
+    }
+}
+
 struct QueryLogView: View {
     @EnvironmentObject var client: AGHClient
     @EnvironmentObject var tools: ToolsClient
     @EnvironmentObject var theme: ThemeSettings
     @State private var searchText = ""
     @State private var kind: LogKind = .all
-    @State private var whyItem: WhyDomain?
-    /// v4.2.4: домен, для которого выбираем маршрут OpenClash.
-    @State private var routeDomain: RouteDomainTarget?
     @State private var isLive = true
-    @State private var selectedItem: QueryLogItem?
     @State private var dateFilter: LogDateFilter = .all
     @State private var toast: String?
+    /// v5.2.1: один лист на всё окно — карточка запроса, «почему так»,
+    /// маршрут и карточка устройства. Раньше было три `.sheet(item:)`,
+    /// а четвёртый на iOS 27 уже не открылся бы.
+    @State private var sheet: QueryLogSheet?
 
     private var accent: Color {
         theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49)
@@ -154,15 +173,24 @@ struct QueryLogView: View {
                 .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 4, trailing: 16))
 
                 ForEach(filtered) { item in
-                    Button {
-                        selectedItem = item
-                    } label: {
-                        QueryLogRow(item: item,
-                                    clientName: client.displayName(for: item),
-                                    filterName: ruleLabel(for: item),
-                                    accent: accent)
+                    // v5.2.1: тап по строке — карточка запроса, тап по имени
+                    // устройства — карточка устройства (как в общей ленте).
+                    QueryLogRow(item: item,
+                                clientName: client.displayName(for: item),
+                                filterName: ruleLabel(for: item),
+                                accent: accent,
+                                onDevice: {
+                                    Haptics.tap()
+                                    sheet = .device(V5JournalDevices.home(ip: item.client,
+                                                                          name: client.displayName(for: item),
+                                                                          client: client,
+                                                                          tools: tools))
+                                })
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        Haptics.tap()
+                        sheet = .details(item)
                     }
-                    .buttonStyle(.plain)
                     .onAppear {
                         if item.id == filtered.last?.id {
                             Task { await client.loadMoreQueryLog() }
@@ -203,13 +231,13 @@ struct QueryLogView: View {
                         }
                         Button {
                             Haptics.tap()
-                            whyItem = WhyDomain(domain: item.question.name)
+                            sheet = .why(item.question.name)
                         } label: {
                             Label("Почему так?", systemImage: "questionmark.circle")
                         }
                         Button {
                             Haptics.select()
-                            routeDomain = RouteDomainTarget(domain: item.question.name)
+                            sheet = .route(item.question.name)
                         } label: {
                             Label("Маршрут в 1 тап", systemImage: "arrow.triangle.branch")
                         }
@@ -300,21 +328,27 @@ struct QueryLogView: View {
                     try? await Task.sleep(nanoseconds: 2_000_000_000)
                 }
             }
-            .sheet(item: $selectedItem) { item in
-                QueryDetailSheet(item: item)
-                    .environmentObject(client)
-                    .environmentObject(tools)
-            }
-            .sheet(item: $whyItem) { item in
-                WhyBlockedSheet(domain: item.domain)
-                    .environmentObject(client)
-                    .environmentObject(tools)
-                    .environmentObject(theme)
-            }
-            .sheet(item: $routeDomain) { item in
-                DomainRouteSheet(domain: item.domain)
-                    .environmentObject(tools)
-                    .environmentObject(theme)
+            .sheet(item: $sheet) { item in
+                switch item {
+                case .details(let query):
+                    QueryDetailSheet(item: query)
+                        .environmentObject(client)
+                        .environmentObject(tools)
+                case .why(let domain):
+                    WhyBlockedSheet(domain: domain)
+                        .environmentObject(client)
+                        .environmentObject(tools)
+                        .environmentObject(theme)
+                case .route(let domain):
+                    DomainRouteSheet(domain: domain)
+                        .environmentObject(tools)
+                        .environmentObject(theme)
+                case .device(let device):
+                    V5LogDeviceSheet(device: device)
+                        .environmentObject(client)
+                        .environmentObject(tools)
+                        .environmentObject(theme)
+                }
             }
         }
     }
@@ -373,6 +407,7 @@ private struct QueryLogRow: View {
     let clientName: String
     let filterName: String?
     let accent: Color
+    var onDevice: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -399,10 +434,20 @@ private struct QueryLogRow: View {
                         .foregroundStyle(.secondary)
                     Text("·").font(.system(size: 10)).foregroundStyle(.tertiary)
                 }
-                Text(clientName)
-                    .font(.system(size: 10.5))
+                Button(action: onDevice) {
+                    HStack(spacing: 2) {
+                        Text(clientName)
+                            .font(.system(size: 10.5))
+                            .lineLimit(1)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 7, weight: .bold))
+                            .opacity(0.7)
+                    }
                     .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Устройство \(clientName), открыть карточку")
                 Spacer()
                 Text(item.question.type ?? "A")
                     .font(.system(size: 9.5, weight: .semibold))

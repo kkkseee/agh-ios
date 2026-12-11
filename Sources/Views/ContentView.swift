@@ -29,7 +29,7 @@ struct ContentView: View {
     @AppStorage("nextdns_last_tab") private var nextdnsTab: Int = 0
     @AppStorage("agh_faceid_lock") private var faceIDLock = false
     /// v5.0: новый каркас на пять вкладок. По умолчанию включён в beta;
-    /// выключается в «Ещё → Приложение → Классический интерфейс».
+    /// выключается в «Другое → Приложение → Классический интерфейс».
     @AppStorage("ui_v5") private var uiV5 = true
     /// Последняя вкладка нового каркаса — переживает перезапуск.
     @AppStorage("v5_tab") private var v5TabRaw = V5Tab.home.rawValue

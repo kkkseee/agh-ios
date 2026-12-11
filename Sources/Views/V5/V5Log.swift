@@ -8,6 +8,8 @@ import SwiftUI
 
 enum V5LogSource: String, CaseIterable, Identifiable {
     case all
+    // v5.2.1: все устройства одной лентой — и домашние, и с улицы.
+    case devices
     case flint
     case nextdns
     case wifi
@@ -18,6 +20,7 @@ enum V5LogSource: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .all: return "Все"
+        case .devices: return "Устройства"
         case .flint: return "Flint 4"
         case .nextdns: return "NextDNS"
         case .wifi: return "Wi-Fi"
@@ -28,6 +31,7 @@ enum V5LogSource: String, CaseIterable, Identifiable {
     var icon: String {
         switch self {
         case .all: return "square.stack.3d.up"
+        case .devices: return "desktopcomputer"
         case .flint: return "shield.lefthalf.filled"
         case .nextdns: return "globe"
         case .wifi: return "wifi"
@@ -61,6 +65,8 @@ struct LogV5View: View {
                 switch source {
                 case .all:
                     MergedLogV5View()
+                case .devices:
+                    DevicesJournalV5View()
                 case .flint:
                     if client.config == nil {
                         LoginView()
@@ -172,6 +178,9 @@ struct LogV5View: View {
         case .all:
             let total = client.queryLog.count + nextdns.logs.count
             return total > 0 ? total : nil
+        case .devices:
+            let total = V5JournalDevices.all(client: client, tools: tools).count
+            return total > 0 ? total : nil
         case .flint:
             return client.queryLog.isEmpty ? nil : client.queryLog.count
         case .nextdns:
@@ -187,6 +196,7 @@ struct LogV5View: View {
     private func tint(for item: V5LogSource) -> Color {
         switch item {
         case .all: return accent
+        case .devices: return .teal
         case .flint: return .green
         case .nextdns: return .blue
         case .wifi: return .teal
@@ -199,6 +209,10 @@ struct LogV5View: View {
         case .all:
             await client.refreshQueryLogOnly()
             await nextdns.refreshLogsLive()
+        case .devices:
+            await client.refreshOnlineDevices()
+            await client.loadStreetClients()
+            if tools.devices.isEmpty { await tools.loadDevices() }
         case .flint:
             await client.refreshQueryLogOnly()
         case .nextdns:
@@ -244,6 +258,48 @@ struct V5MergedRow: Identifiable {
     var stamp: String? = nil
 }
 
+extension V5MergedRow {
+    /// Строка общей ленты из запроса Flint 4. Одна на ленту, карточку запроса
+    /// и личный журнал устройства — чтобы правило, протокол и «ответ за»
+    /// выглядели одинаково везде.
+    static func flint(_ item: QueryLogItem, client: AGHClient) -> V5MergedRow {
+        V5MergedRow(id: "agh|\(item.id)",
+                    date: item.queryDate,
+                    domain: item.question.name,
+                    device: client.displayName(for: item),
+                    ip: item.client,
+                    blocked: item.isBlocked,
+                    source: "Flint 4",
+                    time: item.formattedTime,
+                    rule: client.v5RuleLabel(for: item),
+                    qtype: item.question.type,
+                    proto: item.protocolLabel,
+                    elapsed: item.elapsedMs,
+                    upstream: item.upstream,
+                    cached: item.cached,
+                    answers: (item.answer ?? []).compactMap { a in
+                        guard let value = a.value, !value.isEmpty else { return nil }
+                        return V5LogAnswer(type: a.type ?? "A", value: value, ttl: a.ttl)
+                    },
+                    stamp: item.formattedStamp)
+    }
+}
+
+extension AGHClient {
+    /// «Имя списка · правило», которое закрыло домен: та же подпись, что
+    /// в журнале Flint 4 и в общей ленте.
+    func v5RuleLabel(for item: QueryLogItem) -> String? {
+        guard item.isBlocked else { return nil }
+        guard let rule = item.rules?.first else {
+            return item.reason == "FilteredBlackList" ? "Чёрный список" : nil
+        }
+        var parts: [String] = []
+        if let name = filterName(for: rule.filter_list_id) { parts.append(name) }
+        if let text = rule.text, !text.isEmpty { parts.append(text) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+}
+
 /// Источник записи в общей ленте — для чипов «Flint 4 N / NextDNS M».
 enum V5MergedSource: String, CaseIterable, Identifiable {
     case all
@@ -285,6 +341,8 @@ private enum V5LogSheet: Identifiable {
     case why(String)
     case route(String)
     case devices
+    /// v5.2.1: карточка устройства из строки запроса.
+    case device(V5JournalDevice)
 
     var id: String {
         switch self {
@@ -292,6 +350,7 @@ private enum V5LogSheet: Identifiable {
         case .why(let domain): return "why|\(domain)"
         case .route(let domain): return "route|\(domain)"
         case .devices: return "devices"
+        case .device(let device): return "device|\(device.id)"
         }
     }
 }
@@ -363,25 +422,7 @@ struct MergedLogV5View: View {
         var out: [V5MergedRow] = []
 
         for item in client.queryLog {
-            out.append(V5MergedRow(id: "agh|\(item.id)",
-                                   date: item.queryDate,
-                                   domain: item.question.name,
-                                   device: client.displayName(for: item),
-                                   ip: item.client,
-                                   blocked: item.isBlocked,
-                                   source: "Flint 4",
-                                   time: item.formattedTime,
-                                   rule: ruleLabel(for: item),
-                                   qtype: item.question.type,
-                                   proto: item.protocolLabel,
-                                   elapsed: item.elapsedMs,
-                                   upstream: item.upstream,
-                                   cached: item.cached,
-                                   answers: (item.answer ?? []).compactMap { a in
-                                       guard let value = a.value, !value.isEmpty else { return nil }
-                                       return V5LogAnswer(type: a.type ?? "A", value: value, ttl: a.ttl)
-                                   },
-                                   stamp: item.formattedStamp))
+            out.append(V5MergedRow.flint(item, client: client))
         }
 
         for item in nextdns.logs {
@@ -407,16 +448,9 @@ struct MergedLogV5View: View {
     }
 
     /// «Имя списка · правило» для блокировки в Flint 4 — та же логика,
-    /// что в `QueryLogView.ruleLabel`.
+    /// что в `QueryLogView.ruleLabel` и в `V5MergedRow.flint`.
     private func ruleLabel(for item: QueryLogItem) -> String? {
-        guard item.isBlocked else { return nil }
-        guard let rule = item.rules?.first else {
-            return item.reason == "FilteredBlackList" ? "Чёрный список" : nil
-        }
-        var parts: [String] = []
-        if let name = client.filterName(for: rule.filter_list_id) { parts.append(name) }
-        if let text = rule.text, !text.isEmpty { parts.append(text) }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+        client.v5RuleLabel(for: item)
     }
 
     /// NextDNS присылает готовые имена причин вместо правил.
@@ -539,13 +573,14 @@ struct MergedLogV5View: View {
                     }
 
                     ForEach(rows) { row in
-                        Button {
-                            Haptics.tap()
-                            activeSheet = .details(row)
-                        } label: {
-                            mergedRow(row)
-                        }
-                        .buttonStyle(.plain)
+                        // v5.2.1: тап по строке — карточка запроса, тап по имени
+                        // устройства внутри строки — карточка устройства.
+                        mergedRow(row)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                Haptics.tap()
+                                activeSheet = .details(row)
+                            }
                         .swipeActions(edge: .trailing) {
                             if row.blocked {
                                 Button("Разрешить") {
@@ -688,6 +723,11 @@ struct MergedLogV5View: View {
                                            stats: deviceStats,
                                            totalEvents: everything.count)
                         .environmentObject(theme)
+                case .device(let device):
+                    V5LogDeviceSheet(device: device)
+                        .environmentObject(client)
+                        .environmentObject(tools)
+                        .environmentObject(theme)
                 }
             }
             .onChange(of: dateFilter) { _, _ in visibleLimit = 400 }
@@ -817,10 +857,7 @@ struct MergedLogV5View: View {
                         .foregroundStyle(row.source == "NextDNS" ? Color.blue : accent)
                         .background((row.source == "NextDNS" ? Color.blue : accent).opacity(0.14),
                                     in: Capsule())
-                    Text(row.device)
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
+                    deviceButton(row)
                 }
                 if let rule = row.rule, !rule.isEmpty {
                     // Подсветка виновника: какой список и какое правило закрыли домен.
@@ -843,6 +880,39 @@ struct MergedLogV5View: View {
                 .lineLimit(1)
         }
         .contentShape(Rectangle())
+    }
+
+    /// Имя устройства в строке — кнопка: тап открывает карточку устройства,
+    /// а не карточку запроса (v5.2.1, прямое требование Fibeo).
+    @ViewBuilder
+    private func deviceButton(_ row: V5MergedRow) -> some View {
+        if let ip = row.ip, !ip.isEmpty {
+            Button {
+                Haptics.tap()
+                activeSheet = .device(V5JournalDevices.home(ip: ip,
+                                                           name: row.device,
+                                                           client: client,
+                                                           tools: tools))
+            } label: {
+                HStack(spacing: 2) {
+                    Text(row.device)
+                        .font(.system(size: 10))
+                        .lineLimit(1)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 7, weight: .bold))
+                        .opacity(0.7)
+                }
+                .foregroundStyle(.secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Устройство \(row.device), открыть карточку")
+        } else {
+            Text(row.device)
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
     }
 }
 
@@ -898,41 +968,11 @@ struct V5LogDetailSheet: View {
     // MARK: - Шапка
 
     private var headCard: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 9) {
-                DomainIconView(domain: row.domain, size: 26)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(row.domain)
-                        .font(.system(size: 13.5, weight: .bold, design: .monospaced))
-                        .lineLimit(2)
-                    Text("\(row.source) · \(row.stamp ?? row.time)")
-                        .font(.system(size: 10).monospacedDigit())
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 4)
-                Text(row.blocked ? "Заблокирован" : "Разрешён")
-                    .font(.system(size: 9.5, weight: .bold))
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .foregroundStyle(row.blocked ? Color.red : Color.green)
-                    .background((row.blocked ? Color.red : Color.green).opacity(0.14),
-                                in: Capsule())
-            }
-
-            if let rule = row.rule, !rule.isEmpty {
-                HStack(spacing: 4) {
-                    Image(systemName: "hand.raised.fill")
-                        .font(.system(size: 8, weight: .bold))
-                    Text(rule)
-                        .font(.system(size: 9.5))
-                        .lineLimit(2)
-                }
-                .foregroundStyle(.red.opacity(0.9))
-            }
-        }
-        .padding(12)
-        .glassCard(corner: 18, tint: row.blocked ? .red : .green, padding: 0)
+        V5RequestHeadCard(domain: row.domain,
+                          source: row.source,
+                          stamp: row.stamp ?? row.time,
+                          blocked: row.blocked,
+                          rule: row.rule)
     }
 
     // MARK: - Детали
@@ -1029,23 +1069,26 @@ struct V5LogDetailSheet: View {
 
     private var actionsCard: some View {
         VStack(spacing: 0) {
-            actionRow(title: "Заблокировать домен", subtitle: "Правило в пользовательские правила AGH",
-                      icon: "hand.raised.fill", tint: .red) {
+            V5RequestActionRow(icon: "hand.raised.fill", tint: .red,
+                               title: "Заблокировать домен",
+                               subtitle: "Правило в пользовательские правила AGH") {
                 Haptics.warning()
                 Task { await client.toggleBlockDomain(row.domain, block: true) }
                 dismiss()
             }
             Divider().opacity(0.28).padding(.leading, 40)
-            actionRow(title: "Разрешить домен", subtitle: "Белый список для всей домашней сети",
-                      icon: "checkmark.shield.fill", tint: .green) {
+            V5RequestActionRow(icon: "checkmark.shield.fill", tint: .green,
+                               title: "Разрешить домен",
+                               subtitle: "Белый список для всей домашней сети") {
                 Haptics.select()
                 Task { await client.toggleBlockDomain(row.domain, block: false) }
                 dismiss()
             }
             if row.blocked {
                 Divider().opacity(0.28).padding(.leading, 40)
-                actionRow(title: "Разрешить на 15 минут", subtitle: "Снимется само, домен вернётся в блок",
-                          icon: "clock.badge.checkmark", tint: .orange) {
+                V5RequestActionRow(icon: "clock.badge.checkmark", tint: .orange,
+                                   title: "Разрешить на 15 минут",
+                                   subtitle: "Снимется само, домен вернётся в блок") {
                     Haptics.select()
                     Task { _ = await client.allowTemporarily(row.domain, minutes: 15) }
                     dismiss()
@@ -1054,10 +1097,73 @@ struct V5LogDetailSheet: View {
         }
         .glassCard(corner: 18, tint: accent, padding: 4)
     }
+}
 
-    private func actionRow(title: String, subtitle: String, icon: String, tint: Color,
-                           action: @escaping () -> Void) -> some View {
-        Button(action: action) {
+// MARK: - Общие карточки запроса (Flint 4 · Все · С улицы · устройство)
+
+/// Верхняя плашка карточки запроса: иконка домена, домен, источник и время,
+/// статус-пилюля и правило-виновник. Одна на все экраны — чтобы карточка
+/// «С улицы» совпадала с Flint 4 в точности (эталон Fibeo, 11-12).
+struct V5RequestHeadCard: View {
+    let domain: String
+    let source: String
+    let stamp: String
+    let blocked: Bool
+    var rule: String? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 9) {
+                DomainIconView(domain: domain, size: 26)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(domain)
+                        .font(.system(size: 13.5, weight: .bold, design: .monospaced))
+                        .lineLimit(2)
+                    Text("\(source) · \(stamp)")
+                        .font(.system(size: 10).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Text(blocked ? "Заблокирован" : "Разрешён")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .foregroundStyle(blocked ? Color.red : Color.green)
+                    .background((blocked ? Color.red : Color.green).opacity(0.14),
+                                in: Capsule())
+            }
+
+            if let rule, !rule.isEmpty {
+                HStack(spacing: 4) {
+                    Image(systemName: "hand.raised.fill")
+                        .font(.system(size: 8, weight: .bold))
+                    Text(rule)
+                        .font(.system(size: 9.5))
+                        .lineLimit(2)
+                }
+                .foregroundStyle(.red.opacity(0.9))
+            }
+        }
+        .padding(12)
+        .glassCard(corner: 18, tint: blocked ? .red : .green, padding: 0)
+    }
+}
+
+/// Строка действия карточки: иконка в цветном квадрате, название и подпись.
+struct V5RequestActionRow: View {
+    let icon: String
+    let tint: Color
+    let title: String
+    let subtitle: String
+    var trailing: String? = nil
+    let action: () -> Void
+
+    var body: some View {
+        Button {
+            Haptics.tap()
+            action()
+        } label: {
             HStack(spacing: 11) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -1077,6 +1183,11 @@ struct V5LogDetailSheet: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 4)
+                if let trailing, !trailing.isEmpty {
+                    Text(trailing)
+                        .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
             }
             .padding(.horizontal, 11)
             .padding(.vertical, 9)
