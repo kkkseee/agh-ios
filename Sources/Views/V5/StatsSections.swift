@@ -255,7 +255,7 @@ struct StatsV5View: View {
     /// v5.0.1: тап по устройству в «Топ-5» закрывает эту шторку и уводит
     /// в «Журнал → Flint 4» с живым фильтром по устройству.
     @AppStorage("v5_tab") private var tabRaw = V5Tab.home.rawValue
-    @AppStorage("v5_log_source") private var logSourceRaw = V5LogSource.all.rawValue
+    @AppStorage("v5_log_device_id") private var logDeviceRaw = ""
 
     private var accent: Color { theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49) }
 
@@ -267,7 +267,7 @@ struct StatsV5View: View {
                     // Фильтр `logClientFilterIP` читает старый журнал Flint 4 —
                     // он живёт внутри вкладки «Журнал → Flint 4», поэтому и источник
                     // переключаем туда же, иначе лента «Все» осталась бы без фильтра.
-                    logSourceRaw = V5LogSource.flint.rawValue
+                    logDeviceRaw = "home|\(ip)"
                     tabRaw = V5Tab.log.rawValue
                     dismiss()
                 })

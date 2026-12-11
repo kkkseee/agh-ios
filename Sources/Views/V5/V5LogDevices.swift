@@ -8,27 +8,6 @@ import SwiftUI
 // лист: крупная кнопка-пилюля в ленте, поиск, количество событий и источник
 // у каждого устройства. Выбор хранится в `@AppStorage` на стороне ленты.
 
-/// Сводка по одному устройству из загруженных записей обоих источников.
-struct V5DeviceStat: Identifiable, Hashable {
-    let name: String
-    var total: Int = 0
-    var blocked: Int = 0
-    var flint: Int = 0
-    var nextdns: Int = 0
-    /// IP, которые встречались у устройства: по ним строка второго источника
-    /// (там иногда только IP) тоже попадает в фильтр.
-    var ips: Set<String> = []
-
-    var id: String { name }
-
-    var sources: [String] {
-        var out: [String] = []
-        if flint > 0 { out.append("Flint 4") }
-        if nextdns > 0 { out.append("NextDNS") }
-        return out
-    }
-}
-
 /// Значок устройства по имени — только для узнаваемости в списке.
 func v5DeviceSymbol(_ name: String) -> String {
     let n = name.lowercased()
@@ -48,10 +27,15 @@ func v5DeviceSymbol(_ name: String) -> String {
     return "desktopcomputer"
 }
 
+/// v5.2.2 (build 45): пикер «Все устройства» — абсолютно все устройства сети:
+/// домашние (Flint 4 и роутер), клиенты NextDNS и входы с улицы. Один список,
+/// поиск по имени и IP, число событий и блокировок у каждого. Выбор хранится
+/// по ключу устройства (`deviceID`), поэтому фильтр не сбивается, когда имя
+/// устройства меняется.
 struct V5LogDevicePickerSheet: View {
-    /// Имя выбранного устройства; пустая строка — «Все устройства».
+    /// Ключ выбранного устройства; пустая строка — «Все устройства».
     @Binding var deviceRaw: String
-    let stats: [V5DeviceStat]
+    let devices: [V5JournalDevice]
     let totalEvents: Int
 
     @EnvironmentObject var theme: ThemeSettings
@@ -61,75 +45,49 @@ struct V5LogDevicePickerSheet: View {
 
     private var accent: Color { theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49) }
 
-    private var selected: String? {
-        deviceRaw.isEmpty ? nil : deviceRaw
-    }
-
-    private var filtered: [V5DeviceStat] {
+    private var filtered: [V5JournalDevice] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return stats }
-        return stats.filter { stat in
-            if stat.name.lowercased().contains(q) { return true }
-            return stat.ips.contains(where: { ip in ip.contains(q) })
+        guard !q.isEmpty else { return devices }
+        return devices.filter { device in
+            if device.name.lowercased().contains(q) { return true }
+            if let ip = device.ip, ip.contains(q) { return true }
+            return device.subtitle.lowercased().contains(q)
         }
     }
+
+    private var homeDevices: [V5JournalDevice] { filtered.filter { $0.kind == .home } }
+    private var nextdnsDevices: [V5JournalDevice] { filtered.filter { $0.kind == .nextdns } }
+    private var streetDevices: [V5JournalDevice] { filtered.filter { $0.kind == .street } }
 
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    Button {
-                        pick("")
-                    } label: {
-                        HStack(spacing: 10) {
-                            Image(systemName: "square.stack.3d.up")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(accent)
-                                .frame(width: 24)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("Все устройства")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(.primary)
-                                Text("\(totalEvents) событий · Flint 4 + NextDNS")
-                                    .font(.system(size: 10).monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer(minLength: 4)
-                            if selected == nil {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .foregroundStyle(accent)
-                            }
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
+                    allRow
                 }
 
-                Section {
-                    if filtered.isEmpty {
-                        Text(stats.isEmpty
+                if filtered.isEmpty {
+                    Section {
+                        Text(devices.isEmpty
                              ? "Журналы ещё не загрузились — устройств пока нет."
                              : "Среди устройств нет совпадений с «\(query)».")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     }
-                    ForEach(filtered) { stat in
-                        Button {
-                            pick(stat.name)
-                        } label: {
-                            row(stat)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                } header: {
-                    HStack {
-                        Text("Устройства")
-                        Spacer()
-                        Text("\(stats.count)")
-                            .monospacedDigit()
-                    }
-                } footer: {
-                    Text("Устройства собраны из загруженных записей Flint 4 и NextDNS. Выбор сохраняется и остаётся после перезапуска; «Все устройства» сбрасывает фильтр.")
+                }
+
+                if !homeDevices.isEmpty {
+                    section("Домашние устройства", devices: homeDevices)
+                }
+                if !nextdnsDevices.isEmpty {
+                    section("NextDNS", devices: nextdnsDevices)
+                }
+                if !streetDevices.isEmpty {
+                    section("С улицы (xray_sr)", devices: streetDevices)
+                }
+
+                Section {
+                    Text("Здесь все устройства сразу: домашние (Flint 4 и роутер), клиенты NextDNS и входы с улицы. Запросы с localhost AdGuard Home уже привязаны к уличному устройству. Выбор сохраняется после перезапуска; «Все устройства» сбрасывает фильтр.")
                         .font(.caption2)
                 }
             }
@@ -146,34 +104,79 @@ struct V5LogDevicePickerSheet: View {
         .presentationDetents([.medium, .large])
     }
 
-    private func row(_ stat: V5DeviceStat) -> some View {
+    private var allRow: some View {
+        Button {
+            pick("")
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "square.stack.3d.up")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(accent)
+                    .frame(width: 24)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Все устройства")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    Text("\(totalEvents) событий · Flint 4 + NextDNS + С улицы")
+                        .font(.system(size: 10).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+                if deviceRaw.isEmpty {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(accent)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func section(_ title: String, devices: [V5JournalDevice]) -> some View {
+        Section {
+            ForEach(devices) { device in
+                Button {
+                    pick(device.id)
+                } label: {
+                    row(device)
+                }
+                .buttonStyle(.plain)
+            }
+        } header: {
+            HStack {
+                Text(title)
+                Spacer()
+                Text("\(devices.count)")
+                    .monospacedDigit()
+            }
+        }
+    }
+
+    private func row(_ device: V5JournalDevice) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: v5DeviceSymbol(stat.name))
+            Image(systemName: device.symbol)
                 .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(accent)
+                .foregroundStyle(device.kind.tint)
                 .frame(width: 24)
 
             VStack(alignment: .leading, spacing: 3) {
-                Text(stat.name)
+                Text(device.name)
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
 
                 HStack(spacing: 5) {
-                    ForEach(stat.sources, id: \.self) { source in
-                        Text(source)
-                            .font(.system(size: 8.5, weight: .bold))
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
-                            .foregroundStyle(source == "NextDNS" ? Color.blue : accent)
-                            .background((source == "NextDNS" ? Color.blue : accent).opacity(0.14),
-                                        in: Capsule())
-                    }
-                    Text("\(stat.total) событий")
+                    Text(device.kind.badge)
+                        .font(.system(size: 8.5, weight: .bold))
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .foregroundStyle(device.kind.tint)
+                        .background(device.kind.tint.opacity(0.14), in: Capsule())
+                    Text(device.countLabel)
                         .font(.system(size: 10).monospacedDigit())
                         .foregroundStyle(.secondary)
-                    if stat.blocked > 0 {
-                        Text("· \(stat.blocked) блок")
+                    if device.blocked > 0 {
+                        Text("· \(device.blocked) блок")
                             .font(.system(size: 10).monospacedDigit())
                             .foregroundStyle(.red.opacity(0.85))
                     }
@@ -183,17 +186,23 @@ struct V5LogDevicePickerSheet: View {
 
             Spacer(minLength: 4)
 
-            if selected == stat.name {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(accent)
+            VStack(alignment: .trailing, spacing: 3) {
+                Text(device.statusText)
+                    .font(.system(size: 10, weight: .semibold, design: .rounded))
+                    .foregroundStyle(device.tint)
+                    .lineLimit(1)
+                if deviceRaw == device.id {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(accent)
+                }
             }
         }
         .contentShape(Rectangle())
     }
 
-    private func pick(_ name: String) {
+    private func pick(_ id: String) {
         Haptics.select()
-        deviceRaw = name
+        deviceRaw = id
         dismiss()
     }
 }
@@ -210,11 +219,22 @@ struct V5LogDevicePickerSheet: View {
 struct V5JournalDevice: Identifiable {
     enum Kind {
         case home
+        case nextdns
         case street
 
         var title: String {
             switch self {
             case .home: return "Дом"
+            case .nextdns: return "NextDNS"
+            case .street: return "С улицы"
+            }
+        }
+
+        /// Короткий бейдж в списке устройств.
+        var badge: String {
+            switch self {
+            case .home: return "Flint 4"
+            case .nextdns: return "NextDNS"
             case .street: return "С улицы"
             }
         }
@@ -222,6 +242,7 @@ struct V5JournalDevice: Identifiable {
         var icon: String {
             switch self {
             case .home: return "house.fill"
+            case .nextdns: return "globe"
             case .street: return "antenna.radiowaves.left.and.right"
             }
         }
@@ -229,7 +250,8 @@ struct V5JournalDevice: Identifiable {
         var tint: Color {
             switch self {
             case .home: return .green
-            case .street: return .blue
+            case .nextdns: return .blue
+            case .street: return .teal
             }
         }
     }
@@ -244,15 +266,26 @@ struct V5JournalDevice: Identifiable {
     var agh: OnlineDevice? = nil
     var router: RouterDevice? = nil
     var street: StreetClient? = nil
+    /// Сколько событий устройства в единой ленте и сколько из них блокировано.
+    var events: Int = 0
+    var blocked: Int = 0
 
     var symbol: String {
         if let router { return router.wired ? "cable.connector" : v5DeviceSymbol(router.shownName) }
+        if kind == .street { return "antenna.radiowaves.left.and.right" }
+        if kind == .nextdns { return "globe" }
         return v5DeviceSymbol(name)
     }
 
     var tint: Color {
         if paused { return .orange }
+        if kind == .nextdns { return kind.tint }
         return online ? kind.tint : .secondary
+    }
+
+    /// «12 событий» или «12 событий · 3 блок» — для пикера.
+    var countLabel: String {
+        events == 1 ? "1 событие" : "\(events) событий"
     }
 
     /// Вторая строка списка: адрес, протокол и порт или Wi-Fi — без лишнего шума.
@@ -261,6 +294,12 @@ struct V5JournalDevice: Identifiable {
             var parts = [street.protocolLabel]
             if let port = street.port, port > 0 { parts.append("порт \(port)") }
             parts.append("\(street.requests_count ?? 0) запр. · \(street.domains_count ?? 0) дом.")
+            return parts.joined(separator: " · ")
+        }
+        if kind == .nextdns {
+            var parts: [String] = []
+            if let ip, !ip.isEmpty { parts.append(ip) }
+            parts.append("журнал NextDNS")
             return parts.joined(separator: " · ")
         }
         var parts: [String] = []
@@ -277,6 +316,7 @@ struct V5JournalDevice: Identifiable {
         if let street {
             return street.isOnline ? "онлайн" : "не в сети"
         }
+        if kind == .nextdns { return "NextDNS" }
         return online ? "онлайн" : "офлайн"
     }
 }
@@ -284,8 +324,9 @@ struct V5JournalDevice: Identifiable {
 /// Сборка списка устройств и статистики по ним.
 @MainActor
 enum V5JournalDevices {
-    /// Все устройства: домашние (AGH + роутер, объединённые по IP) и с улицы.
-    static func all(client: AGHClient, tools: ToolsClient) -> [V5JournalDevice] {
+    /// Домашние устройства: клиенты AdGuard Home и устройства роутера,
+    /// объединённые по IP (у роутера имя точнее).
+    static func homeDevices(client: AGHClient, tools: ToolsClient) -> [V5JournalDevice] {
         var routerByIP: [String: RouterDevice] = [:]
         for device in tools.devices where !device.ip.isEmpty {
             routerByIP[device.ip] = device
@@ -321,21 +362,8 @@ enum V5JournalDevices {
             usedIP.insert(device.ip)
         }
 
-        for item in client.streetClients {
-            let ip = (item.source_ip ?? "").isEmpty ? nil : item.source_ip
-            out.append(V5JournalDevice(id: "street|\(item.id)",
-                                       name: item.name,
-                                       kind: .street,
-                                       ip: ip,
-                                       mac: nil,
-                                       online: item.isOnline,
-                                       paused: false,
-                                       street: item))
-        }
-
         out.sort { lhs, rhs in
             if lhs.online != rhs.online { return lhs.online && !rhs.online }
-            if lhs.kind != rhs.kind { return lhs.kind == .home }
             return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
         }
         return out
@@ -420,286 +448,74 @@ enum V5JournalDevices {
     }
 }
 
-// MARK: - Лента «Устройства»
-
-struct DevicesJournalV5View: View {
-    @EnvironmentObject var client: AGHClient
-    @EnvironmentObject var tools: ToolsClient
-    @EnvironmentObject var theme: ThemeSettings
-
-    @State private var search = ""
-    @State private var onlyOnline = false
-    @State private var kindFilter: V5JournalDevice.Kind? = nil
-    @State private var selected: V5JournalDevice?
-
-    private var accent: Color { theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49) }
-
-    private var all: [V5JournalDevice] {
-        V5JournalDevices.all(client: client, tools: tools)
-    }
-
-    private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-
-    private var shown: [V5JournalDevice] {
-        all.filter { device in
-            if onlyOnline && !device.online { return false }
-            if let kindFilter, device.kind != kindFilter { return false }
-            guard !query.isEmpty else { return true }
-            return device.name.lowercased().contains(query)
-                || (device.ip ?? "").contains(query)
-                || (device.mac ?? "").lowercased().contains(query)
-                || device.subtitle.lowercased().contains(query)
-        }
-    }
-
-    private var homeDevices: [V5JournalDevice] { shown.filter { $0.kind == .home } }
-    private var streetDevices: [V5JournalDevice] { shown.filter { $0.kind == .street } }
-    private var onlineCount: Int { all.filter { $0.online }.count }
-
-    var body: some View {
-        ScrollView {
-            VStack(spacing: 10) {
-                HStack(spacing: 5) {
-                    StatTile(title: "Устройств", value: "\(all.count)",
-                             caption: "дом + улица", tint: accent, icon: "square.grid.2x2")
-                    StatTile(title: "Онлайн", value: "\(onlineCount)",
-                             caption: "прямо сейчас", tint: .green, icon: "dot.radiowaves.left.and.right")
-                    StatTile(title: "С улицы", value: "\(all.filter { $0.kind == .street }.count)",
-                             caption: "вход xray_sr", tint: .blue, icon: "antenna.radiowaves.left.and.right")
-                }
-
-                V5SearchField(placeholder: "Имя, IP или MAC", text: $search, tint: accent)
-
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        V5Chip(title: "Все", icon: "square.grid.2x2", tint: accent,
-                               active: !onlyOnline && kindFilter == nil,
-                               count: all.count) {
-                            onlyOnline = false
-                            kindFilter = nil
-                        }
-                        V5Chip(title: "Онлайн", icon: "dot.radiowaves.left.and.right", tint: .green,
-                               active: onlyOnline, count: onlineCount) {
-                            onlyOnline.toggle()
-                        }
-                        V5Chip(title: "Дома", icon: "house.fill", tint: .green,
-                               active: kindFilter == .home,
-                               count: all.filter { $0.kind == .home }.count) {
-                            kindFilter = kindFilter == .home ? nil : .home
-                        }
-                        V5Chip(title: "С улицы", icon: "antenna.radiowaves.left.and.right", tint: .blue,
-                               active: kindFilter == .street,
-                               count: all.filter { $0.kind == .street }.count) {
-                            kindFilter = kindFilter == .street ? nil : .street
-                        }
-                    }
-                    .padding(.vertical, 1)
-                }
-
-                if all.isEmpty {
-                    Text("Список устройств пуст: AdGuard Home и роутер ещё не ответили. Потяните вниз, чтобы обновить.")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 4)
-                } else if shown.isEmpty {
-                    Text("По запросу «\(search)» никого нет.")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 4)
-                } else {
-                    if !homeDevices.isEmpty {
-                        group("Домашние устройства") {
-                            ForEach(homeDevices) { device in
-                                Button {
-                                    Haptics.tap()
-                                    selected = device
-                                } label: {
-                                    deviceRow(device)
-                                }
-                                .buttonStyle(.plain)
-                                if device.id != homeDevices.last?.id { divider }
-                            }
-                        }
-                    }
-                    if !streetDevices.isEmpty {
-                        group("С улицы (xray_sr)") {
-                            ForEach(streetDevices) { device in
-                                Button {
-                                    Haptics.tap()
-                                    selected = device
-                                } label: {
-                                    deviceRow(device)
-                                }
-                                .buttonStyle(.plain)
-                                if device.id != streetDevices.last?.id { divider }
-                            }
-                        }
-                    }
-                }
-
-                Text("Тап по устройству открывает его карточку: состояние, IP и MAC, протокол и порт, запросы и блокировки, топ-домены и личный журнал с поиском. Клиенты с улицы приходят из журнала xray_sr — у них вместо MAC протокол и порт входа.")
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(.tertiary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 4)
-                    .padding(.top, 2)
-            }
-            .padding(.horizontal, 14)
-            .padding(.bottom, 24)
-            .padding(.top, 2)
-        }
-        .refreshable { await reload() }
-        .task { await reload() }
-        .sheet(item: $selected) { device in
-            V5LogDeviceSheet(device: device)
-                .environmentObject(client)
-                .environmentObject(tools)
-                .environmentObject(theme)
-        }
-    }
-
-    private func reload() async {
-        await client.refreshOnlineDevices()
-        await client.loadStreetClients()
-        if tools.devices.isEmpty { await tools.loadDevices() }
-        if client.queryLog.isEmpty { await client.refreshQueryLogOnly() }
-        if client.routerDeviceNames.isEmpty { await client.loadRouterDeviceNames() }
-    }
-
-    private func group<Content: View>(_ title: String,
-                                      @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            V5GroupHeader(title: title, tint: accent)
-            VStack(spacing: 0) { content() }
-                .glassCard(corner: 18, padding: 4)
-        }
-    }
-
-    private var divider: some View {
-        Divider().opacity(0.28).padding(.leading, 40)
-    }
-
-    private func deviceRow(_ device: V5JournalDevice) -> some View {
-        HStack(spacing: 11) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(device.tint.opacity(0.14))
-                Image(systemName: device.symbol)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(device.tint)
-            }
-            .frame(width: 29, height: 29)
-
-            VStack(alignment: .leading, spacing: 1) {
-                Text(device.name)
-                    .font(.system(size: 13.5, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .lineLimit(1)
-                Text(device.subtitle.isEmpty ? device.kind.title : device.subtitle)
-                    .font(.system(size: 10).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-            }
-
-            Spacer(minLength: 6)
-
-            Text(device.statusText)
-                .font(.system(size: 10.5, weight: .semibold, design: .rounded))
-                .foregroundStyle(device.tint)
-                .lineLimit(1)
-
-            Image(systemName: "chevron.right")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.tertiary)
-        }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 9)
-        .contentShape(Rectangle())
-    }
-}
-
 // MARK: - Подробный экран устройства
 
 /// Единая карточка устройства в стиле Flint 4: состояние, адреса и протокол,
 /// запросы и блокировки, топ-домены и личный журнал с поиском и фильтром.
+///
+/// v5.2.2 (build 45): личный журнал собирается из той же единой ленты
+/// (`V5JournalFeed`) по ключу устройства, поэтому у клиента с улицы здесь
+/// и его соединения xray_sr, и запросы AGH, привязанные с localhost, — без
+/// дублей и в одном стиле с Flint 4. Карточка есть и у клиента NextDNS.
 struct V5LogDeviceSheet: View {
     @EnvironmentObject var client: AGHClient
+    @EnvironmentObject var nextdns: NextDNSClient
     @EnvironmentObject var tools: ToolsClient
     @EnvironmentObject var theme: ThemeSettings
     @Environment(\.dismiss) private var dismiss
 
     let device: V5JournalDevice
 
-    @AppStorage("v5_log_source") private var logSourceRaw = V5LogSource.flint.rawValue
+    @AppStorage("v5_log_device_id") private var logDeviceRaw = ""
     @State private var search = ""
     @State private var onlyBlocked = false
     @State private var sheet: V5DeviceSheet?
     @State private var busy = false
     @State private var note: String?
+    @State private var cache = V5JournalDeviceCache()
 
     private var accent: Color { theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49) }
 
-    /// Живая версия: пока лист открыт, список устройств мог обновиться.
+    /// Свежая лента: пока лист открыт, журнал мог обновиться.
+    private var feed: V5JournalFeed.Result {
+        let key = feedKey
+        if cache.key == key, let result = cache.result { return result }
+        let built = V5JournalFeed.build(client: client, tools: tools, nextdns: nextdns)
+        cache.key = key
+        cache.result = built
+        return built
+    }
+
+    private var feedKey: String {
+        let flint = client.queryLog.first?.id ?? ""
+        let nd = nextdns.logs.first?.liveKey ?? ""
+        let street = client.streetDomains.first.map { "\($0.ts ?? 0)|\($0.domain)" } ?? ""
+        return "\(client.queryLog.count)|\(flint)|\(nextdns.logs.count)|\(nd)|\(client.streetDomains.count)|\(street)|\(client.streetClients.count)|\(tools.devices.count)"
+    }
+
+    /// Живая версия: в ленте уже новые имена, адреса и статусы.
     private var live: V5JournalDevice {
-        if device.kind == .street, let street = device.street {
-            if let fresh = client.streetClients.first(where: { $0.id == street.id }) {
-                return V5JournalDevices.street(fresh)
-            }
-            return device
-        }
-        if let ip = device.ip, let fresh = tools.devices.first(where: { $0.ip == ip }) {
-            return V5JournalDevice(id: device.id, name: fresh.shownName, kind: device.kind,
-                                   ip: device.ip, mac: device.mac,
-                                   online: fresh.online, paused: fresh.paused,
-                                   agh: device.agh, router: fresh)
-        }
-        return device
+        feed.devices.first { $0.id == device.id } ?? device
     }
 
-    private var queries: [QueryLogItem] { V5JournalDevices.queries(for: live, client: client) }
-    private var streetDomains: [StreetDomain] { V5JournalDevices.streetDomains(for: live, client: client) }
-    private var blockedSet: Set<String> { StreetBlockCheck.blockedSet(client: client) }
+    private var deviceRows: [V5MergedRow] {
+        feed.rows.filter { $0.deviceID == device.id }
+    }
 
-    private var filteredQueries: [QueryLogItem] {
+    private var filteredRows: [V5MergedRow] {
         let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return queries.filter { item in
-            if onlyBlocked && !item.isBlocked { return false }
+        return deviceRows.filter { row in
+            if onlyBlocked && !row.blocked { return false }
             guard !q.isEmpty else { return true }
-            return item.question.name.lowercased().contains(q)
+            return row.domain.lowercased().contains(q)
         }
     }
 
-    private var filteredStreet: [StreetDomain] {
-        let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return streetDomains.filter { item in
-            if onlyBlocked && !StreetBlockCheck.isBlocked(item.domain, set: blockedSet) { return false }
-            guard !q.isEmpty else { return true }
-            return item.domain.lowercased().contains(q)
-        }
-    }
-
-    private var totalRequests: Int {
-        if let street = live.street { return street.requests_count ?? 0 }
-        return queries.count
-    }
-
-    /// У клиента с улицы своего счётчика блокировок нет: считаем домены,
-    /// которые AdGuard Home сейчас держит в блоке — та же сверка, что
-    /// в фильтре «Блок» ленты.
-    private var blockedRequests: Int {
-        if live.street != nil {
-            return streetDomains.filter { StreetBlockCheck.isBlocked($0.domain, set: blockedSet) }.count
-        }
-        return queries.filter { $0.isBlocked }.count
-    }
+    private var totalRequests: Int { deviceRows.count }
+    private var blockedRequests: Int { deviceRows.filter { $0.blocked }.count }
+    private var domainCount: Int { Set(deviceRows.map { $0.domain }).count }
 
     private var blockedPercent: Int {
-        if live.street != nil {
-            guard !streetDomains.isEmpty else { return 0 }
-            return Int((Double(blockedRequests) / Double(streetDomains.count) * 100).rounded())
-        }
         guard totalRequests > 0 else { return 0 }
         return Int((Double(blockedRequests) / Double(totalRequests) * 100).rounded())
     }
@@ -738,18 +554,14 @@ struct V5LogDeviceSheet: View {
             }
             .refreshable { await reload() }
             .task {
-                if live.kind == .home && client.queryLog.isEmpty { await client.refreshQueryLogOnly() }
-                if live.kind == .street && client.streetDomains.isEmpty { await client.loadStreetClients() }
+                if client.queryLog.isEmpty { await client.refreshQueryLogOnly() }
+                if live.kind == .nextdns, nextdns.logs.isEmpty { await nextdns.refreshLogsLive() }
+                if live.kind == .street, client.streetDomains.isEmpty { await client.loadStreetClients() }
             }
             .sheet(item: $sheet) { item in
                 switch item {
                 case .request(let row):
                     V5LogDetailSheet(row: row)
-                        .environmentObject(client)
-                        .environmentObject(tools)
-                        .environmentObject(theme)
-                case .streetRequest(let row):
-                    StreetRequestSheet(row: row)
                         .environmentObject(client)
                         .environmentObject(tools)
                         .environmentObject(theme)
@@ -800,8 +612,16 @@ struct V5LogDeviceSheet: View {
         .glassCard(corner: 18, tint: live.tint, padding: 0)
     }
 
+    private var sourceLine: String {
+        switch live.kind {
+        case .street: return "С улицы (xray_sr)"
+        case .nextdns: return "NextDNS"
+        case .home: return "Flint 4"
+        }
+    }
+
     private var headLine: String {
-        var parts = [live.kind == .street ? "С улицы (xray_sr)" : "Flint 4"]
+        var parts = [sourceLine]
         if let ip = live.ip, !ip.isEmpty { parts.append(ip) }
         if let street = live.street { parts.append(street.lastSeenLabel) }
         return parts.joined(separator: " · ")
@@ -826,6 +646,12 @@ struct V5LogDeviceSheet: View {
                     InfoRow(name: "Вход", value: inbound, mono: true)
                 }
                 InfoRow(name: "Последний раз", value: street.lastSeenLabel)
+                if live.ip != nil {
+                    InfoRow(name: "В AdGuard Home", value: "запросы с localhost привязаны сюда",
+                            tint: .green)
+                }
+            } else if live.kind == .nextdns {
+                InfoRow(name: "Источник", value: "NextDNS · журнал профиля")
             } else if let router = live.router {
                 InfoRow(name: "Подключение", value: router.wired ? "кабель" : (router.band.isEmpty ? "Wi-Fi" : "Wi-Fi \(router.band)"))
                 if let signal = router.signalDbm {
@@ -853,15 +679,13 @@ struct V5LogDeviceSheet: View {
             ToolSectionHeader(title: "Запросы", icon: "chart.bar.xaxis", tint: .blue)
             HStack(spacing: 6) {
                 StatTile(title: "Всего", value: "\(totalRequests)",
-                         caption: live.street == nil ? "в загруженном журнале" : "по xray_sr",
+                         caption: "в загруженном журнале",
                          tint: .blue, icon: "arrow.up.arrow.down")
                 StatTile(title: "Заблокировано", value: "\(blockedRequests)",
-                         caption: live.street == nil
-                             ? "\(blockedPercent)% от всех"
-                             : "\(blockedPercent)% из \(streetDomains.count) дом.",
+                         caption: "\(blockedPercent)% от всех",
                          tint: blockedRequests > 0 ? .red : .secondary, icon: "hand.raised.fill")
                 StatTile(title: "Доменов", value: "\(domainCount)",
-                         caption: live.street == nil ? "уникальных" : "за всё время",
+                         caption: "уникальных",
                          tint: .green, icon: "globe")
             }
         }
@@ -869,14 +693,15 @@ struct V5LogDeviceSheet: View {
         .glassCard(corner: 18, tint: .blue, padding: 0)
     }
 
-    private var domainCount: Int {
-        if let street = live.street { return street.domains_count ?? 0 }
-        return Set(queries.map { $0.question.name }).count
-    }
-
     private var tops: [(String, Int)] {
-        if live.street != nil { return V5JournalDevices.domainTops(streetDomains) }
-        return V5JournalDevices.domainTops(queries)
+        var counts: [String: Int] = [:]
+        for row in deviceRows { counts[row.domain, default: 0] += 1 }
+        return counts.sorted { lhs, rhs in
+            if lhs.value != rhs.value { return lhs.value > rhs.value }
+            return lhs.key < rhs.key
+        }
+        .prefix(5)
+        .map { ($0.key, $0.value) }
     }
 
     private var topsCard: some View {
@@ -927,18 +752,15 @@ struct V5LogDeviceSheet: View {
                 .disabled(busy)
                 Divider().opacity(0.28).padding(.leading, 40)
             }
-            if live.kind == .home, let ip = live.ip, !ip.isEmpty {
-                V5RequestActionRow(icon: "list.bullet.rectangle", tint: accent,
-                                   title: "Показать в журнале Flint 4",
-                                   subtitle: "Только запросы этого устройства",
-                                   trailing: nil) {
-                    Haptics.select()
-                    client.openLiveLog(forIP: ip, name: live.name)
-                    logSourceRaw = V5LogSource.flint.rawValue
-                    dismiss()
-                }
-                Divider().opacity(0.28).padding(.leading, 40)
+            V5RequestActionRow(icon: "list.bullet.rectangle", tint: accent,
+                               title: "Показать в журнале",
+                               subtitle: "Все запросы только этого устройства",
+                               trailing: nil) {
+                Haptics.select()
+                logDeviceRaw = live.id
+                dismiss()
             }
+            Divider().opacity(0.28).padding(.leading, 40)
             V5RequestActionRow(icon: "slider.horizontal.3", tint: .green,
                                title: "Правила и блоклисты",
                                subtitle: "Белый и чёрный список дома",
@@ -966,10 +788,10 @@ struct V5LogDeviceSheet: View {
     private var journalCard: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 6) {
-                ToolSectionHeader(title: live.street == nil ? "Журнал устройства" : "Домены устройства",
+                ToolSectionHeader(title: "Журнал устройства",
                                   icon: "list.bullet.rectangle", tint: accent)
                 Spacer(minLength: 4)
-                Text("\(live.street == nil ? filteredQueries.count : filteredStreet.count)")
+                Text("\(filteredRows.count)")
                     .font(.system(size: 10, weight: .semibold).monospacedDigit())
                     .foregroundStyle(.secondary)
             }
@@ -985,54 +807,27 @@ struct V5LogDeviceSheet: View {
                 }
             }
 
-            if live.street == nil {
-                if filteredQueries.isEmpty {
-                    Text(queries.isEmpty
-                         ? "В загруженном журнале Flint 4 запросов этого устройства нет."
-                         : "По запросу «\(search)» ничего нет.")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical, 3)
-                } else {
-                    ForEach(filteredQueries.prefix(150)) { item in
-                        Button {
-                            Haptics.tap()
-                            sheet = .request(V5MergedRow.flint(item, client: client))
-                        } label: {
-                            queryRow(item)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    if filteredQueries.count > 150 {
-                        Text("Показаны первые 150 из \(filteredQueries.count).")
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(.tertiary)
-                    }
-                }
+            if filteredRows.isEmpty {
+                Text(deviceRows.isEmpty
+                     ? "В загруженном журнале запросов этого устройства нет."
+                     : "По запросу «\(search)» ничего нет.")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 3)
             } else {
-                if filteredStreet.isEmpty {
-                    Text(streetDomains.isEmpty
-                         ? "Роутер ещё не отдал домены этого клиента."
-                         : "По запросу «\(search)» ничего нет.")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical, 3)
-                } else {
-                    ForEach(filteredStreet.prefix(150)) { item in
-                        Button {
-                            Haptics.tap()
-                            sheet = .streetRequest(StreetRow(item: item,
-                                                             blocked: StreetBlockCheck.isBlocked(item.domain, set: blockedSet)))
-                        } label: {
-                            streetRow(item)
-                        }
-                        .buttonStyle(.plain)
+                ForEach(filteredRows.prefix(150)) { row in
+                    Button {
+                        Haptics.tap()
+                        sheet = .request(row)
+                    } label: {
+                        queryRow(row)
                     }
-                    if filteredStreet.count > 150 {
-                        Text("Показаны первые 150 из \(filteredStreet.count).")
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(.tertiary)
-                    }
+                    .buttonStyle(.plain)
+                }
+                if filteredRows.count > 150 {
+                    Text("Показаны первые 150 из \(filteredRows.count).")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.tertiary)
                 }
             }
         }
@@ -1040,44 +835,30 @@ struct V5LogDeviceSheet: View {
         .glassCard(corner: 18, tint: accent, padding: 0)
     }
 
-    private func queryRow(_ item: QueryLogItem) -> some View {
+    /// Строка личного журнала — та же, что в единой ленте.
+    private func queryRow(_ row: V5MergedRow) -> some View {
         HStack(spacing: 9) {
-            DomainIconView(domain: item.question.name, size: 20)
+            DomainIconView(domain: row.domain, size: 20)
             VStack(alignment: .leading, spacing: 1) {
-                Text(item.question.name)
-                    .font(.system(size: 12.5, weight: item.isBlocked ? .semibold : .regular))
-                    .foregroundStyle(item.isBlocked ? Color.red : Color.primary)
+                Text(row.domain)
+                    .font(.system(size: 12.5, weight: row.blocked ? .semibold : .regular))
+                    .foregroundStyle(row.blocked ? Color.red : Color.primary)
                     .lineLimit(1)
-                Text("\(item.formattedStamp) · \(item.protocolLabel)")
+                Text(row.stamp ?? row.time)
                     .font(.system(size: 9.5).monospacedDigit())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
-            Text(item.question.type ?? "A")
-                .font(.system(size: 9, weight: .semibold))
-                .padding(.horizontal, 5)
-                .padding(.vertical, 1.5)
-                .background(Color.secondary.opacity(0.16), in: Capsule())
-        }
-        .padding(.vertical, 2)
-        .contentShape(Rectangle())
-    }
-
-    private func streetRow(_ item: StreetDomain) -> some View {
-        HStack(spacing: 9) {
-            DomainIconView(domain: item.domain, size: 20)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(item.domain)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .lineLimit(1)
-                Text("\(item.localStamp) · \(item.port ?? "—")")
-                    .font(.system(size: 9.5).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+            if row.blocked {
+                Text("БЛОК")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .foregroundStyle(.red)
+                    .background(Color.red.opacity(0.15), in: Capsule())
             }
-            Spacer(minLength: 4)
-            Text((item.proto ?? "tcp").uppercased())
+            Text(row.qtype ?? (row.connection ?? "A"))
                 .font(.system(size: 9, weight: .semibold))
                 .padding(.horizontal, 5)
                 .padding(.vertical, 1.5)
@@ -1091,21 +872,27 @@ struct V5LogDeviceSheet: View {
         await client.refreshOnlineDevices()
         await client.loadStreetClients()
         if tools.devices.isEmpty { await tools.loadDevices() }
-        if live.kind == .home { await client.refreshQueryLogOnly() }
+        await client.refreshQueryLogOnly()
+        if live.kind == .nextdns { await nextdns.refreshLogsLive() }
     }
+}
+
+/// Кэш собранной ленты внутри карточки устройства: без него лента строится
+/// несколько раз за кадр.
+final class V5JournalDeviceCache {
+    var key = ""
+    var result: V5JournalFeed.Result?
 }
 
 /// Что открывается из карточки устройства: один лист на всё окно, чтобы
 /// iOS 27 не путал несколько `.sheet(item:)` сразу.
 enum V5DeviceSheet: Identifiable {
     case request(V5MergedRow)
-    case streetRequest(StreetRow)
     case rules
 
     var id: String {
         switch self {
         case .request(let row): return "request|\(row.id)"
-        case .streetRequest(let row): return "street|\(row.id)"
         case .rules: return "rules"
         }
     }

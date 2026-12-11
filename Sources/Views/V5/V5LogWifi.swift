@@ -11,6 +11,7 @@ struct WiFiJournalV5View: View {
     @EnvironmentObject var tools: ToolsClient
     @EnvironmentObject var theme: ThemeSettings
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dismiss) private var dismiss
 
     @State private var showInitial = false
     @State private var lastLoadedAt: Date?
@@ -48,16 +49,25 @@ struct WiFiJournalV5View: View {
     }
 
     var body: some View {
-        List {
-            clientsSection
-            feedSection
-            footerSection
+        NavigationStack {
+            List {
+                clientsSection
+                feedSection
+                footerSection
+            }
+            .miniPlayerInset()
+            .glassListBackground()
+            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .refreshable { await refresh(full: true) }
+            .task(id: scenePhase) { await pollLoop() }
+            .navigationTitle("Журнал Wi-Fi")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Закрыть") { dismiss() }
+                }
+            }
         }
-        .miniPlayerInset()
-        .glassListBackground()
-        .background(AuroraBackground(accent: accent).opacity(0.9))
-        .refreshable { await refresh(full: true) }
-        .task(id: scenePhase) { await pollLoop() }
     }
 
     // MARK: - Кто в Wi-Fi

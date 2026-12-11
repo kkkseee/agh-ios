@@ -3,6 +3,10 @@ import SwiftUI
 struct NextDNSLogView: View {
     @EnvironmentObject var nextdns: NextDNSClient
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dismiss) private var dismiss
+    /// v5.2.2: из «Другое → NextDNS · журнал» экран открывается шторкой,
+    /// и ей нужна кнопка «Закрыть». В классическом интерфейсе — вкладка без неё.
+    var showsCloseButton = false
     @State private var selected: NextDNSLogItem?
     @State private var showDatePicker = false
     @State private var pickedDate = Date()
@@ -59,6 +63,11 @@ struct NextDNSLogView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
                     liveButton
+                }
+                if showsCloseButton {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Закрыть") { dismiss() }
+                    }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {

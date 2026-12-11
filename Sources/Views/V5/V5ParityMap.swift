@@ -315,7 +315,14 @@ struct ParityMapV5View: View {
             ParityItem(group: "Журнал", title: "Источник «Устройства» в журнале", old: "не было", new: "Журнал · Устройства: все устройства одной лентой с общим счётчиком", status: .ready),
             ParityItem(group: "Журнал", title: "Карточка устройства из строки запроса", old: "Устройства · карточка", new: "Журнал · тап по имени устройства (Flint 4, Все, С улицы)", status: .ready),
             ParityItem(group: "Журнал", title: "Подробный экран устройства", old: "Устройства · карточка", new: "Журнал · устройство: статус, IP/MAC/протокол, запросы, блокировки, топ-домены, личный журнал", status: .ready),
-            ParityItem(group: "Журнал", title: "«С улицы» в стиле Flint 4", old: "Сеть · Доступ с улицы · лента", new: "Журнал · С улицы: карточки и бланки как Flint 4, время в поясе iPhone", status: .ready)
+            ParityItem(group: "Журнал", title: "«С улицы» в стиле Flint 4", old: "Сеть · Доступ с улицы · лента", new: "Журнал · карточки и бланки как Flint 4, время в поясе iPhone", status: .ready),
+
+            // BUILD 45: единый журнал всех устройств, localhost → клиент с улицы
+            ParityItem(group: "Журнал", title: "Один пикер «Все устройства» вместо полосы источников", old: "Журнал · чипы источников и отдельное окно «С улицы»", new: "Журнал · кнопка-пикер в шапке, одна лента", status: .ready),
+            ParityItem(group: "Журнал", title: "Все устройства в одном пикере", old: "Журнал · Устройства (только Flint 4 и NextDNS)", new: "Журнал · «Все устройства»: домашние, NextDNS и входы с улицы с бейджами и счётчиками", status: .ready),
+            ParityItem(group: "Журнал", title: "Запросы localhost привязаны к клиенту с улицы", old: "Журнал · устройство «localhost»", new: "Журнал · «My iPhone xhttp улица»: записи AGH с localhost и соединения xray_sr без дублей", status: .ready),
+            ParityItem(group: "Другое", title: "Журнал Wi-Fi доступен из «Другое»", old: "Журнал · чип «Wi-Fi»", new: "Другое · Дом → «Журнал Wi-Fi»", status: .ready),
+            ParityItem(group: "Другое", title: "Журнал NextDNS доступен из «Другое»", old: "Журнал · чип «NextDNS»", new: "Другое · Диагностика и NextDNS → «NextDNS · журнал»", status: .ready)
         ]
     }
 }

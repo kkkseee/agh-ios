@@ -64,7 +64,7 @@ struct MoreV5View: View {
                     // MARK: 5. Приложение
                     appSection
 
-                    Text("v5.2.1: «Сеть» и «Ещё» объединены в эту вкладку — все 43 пункта обеих на месте. Прежний таббар (Обзор, Журнал, Устройства, Управление) включается переключателем «Классический интерфейс».")
+                    Text("v5.2.2: «Сеть» и «Ещё» объединены в эту вкладку — все 43 пункта обеих на месте, плюс журнал Wi-Fi и журнал NextDNS из шапки «Журнала». Прежний таббар (Обзор, Журнал, Устройства, Управление) включается переключателем «Классический интерфейс».")
                         .font(.system(size: 9.5))
                         .foregroundStyle(.tertiary)
                         .padding(.top, 4)
@@ -165,6 +165,14 @@ struct MoreV5View: View {
                      value: tools.guest?.enabled == true ? "включена" : nil,
                      valueTint: .teal, tint: .teal) {
                 sheet = .guestWiFi
+            }
+            divider
+            // v5.2.2: журнал Wi-Fi раньше открывался чипом в шапке «Журнала».
+            // Чипы убраны — экран остался и живёт здесь.
+            V5HubRow(icon: "wifi.exclamationmark", title: "Журнал Wi-Fi",
+                     subtitle: "Подключения, отключения и выбросы роутером",
+                     value: wifiEventsValue, tint: .teal) {
+                sheet = .wifiJournal
             }
             divider
             V5HubRow(icon: "cable.connector", title: "Порты и кабель",
@@ -346,6 +354,14 @@ struct MoreV5View: View {
                      value: nextdns.profiles.isEmpty ? nil : "\(nextdns.profiles.count) профиля",
                      tint: .blue) {
                 sheet = .nextdnsOverview
+            }
+            divider
+            // v5.2.2: журнал NextDNS раньше открывался чипом в «Журнале».
+            V5HubRow(icon: "list.bullet.rectangle", title: "NextDNS · журнал",
+                     subtitle: "Запросы профиля NextDNS, фильтры и Live",
+                     value: nextdns.logs.isEmpty ? nil : "\(nextdns.logs.count)",
+                     tint: .blue) {
+                sheet = .nextdnsLog
             }
             divider
             V5HubRow(icon: "list.bullet.rectangle", title: "NextDNS · списки",
@@ -612,6 +628,12 @@ struct MoreV5View: View {
     private var tailscaleValue: String? {
         guard let info = tools.tailscale else { return nil }
         return "\(info.online ?? 0)/\(info.total ?? 0)"
+    }
+
+    /// Сколько событий в журнале Wi-Fi знает роутер — до открытия экрана.
+    private var wifiEventsValue: String? {
+        guard let events = tools.wifiJournal?.events else { return nil }
+        return events.isEmpty ? nil : "\(events.count)"
     }
 
     private var pingStatus: String? {

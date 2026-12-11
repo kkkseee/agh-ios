@@ -78,6 +78,7 @@ private enum QueryLogSheet: Identifiable {
 
 struct QueryLogView: View {
     @EnvironmentObject var client: AGHClient
+    @EnvironmentObject var nextdns: NextDNSClient
     @EnvironmentObject var tools: ToolsClient
     @EnvironmentObject var theme: ThemeSettings
     @State private var searchText = ""
@@ -346,6 +347,7 @@ struct QueryLogView: View {
                 case .device(let device):
                     V5LogDeviceSheet(device: device)
                         .environmentObject(client)
+                        .environmentObject(nextdns)
                         .environmentObject(tools)
                         .environmentObject(theme)
                 }

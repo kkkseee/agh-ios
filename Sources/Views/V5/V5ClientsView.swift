@@ -19,7 +19,7 @@ struct V5ClientsView: View {
     @Environment(\.dismiss) private var dismiss
 
     @AppStorage("v5_tab") private var v5TabRaw = V5Tab.home.rawValue
-    @AppStorage("v5_log_source") private var v5LogSourceRaw = V5LogSource.all.rawValue
+    @AppStorage("v5_log_device_id") private var v5LogDeviceRaw = ""
 
     @State private var search = ""
     @State private var sheet: V5ClientsSheet?
@@ -355,7 +355,7 @@ struct V5ClientsView: View {
     /// с фильтром по устройству — так же, как это делал прежний `ClientsView`.
     private func openJournal(ip: String, name: String) {
         client.openLiveLog(forIP: ip, name: name)
-        v5LogSourceRaw = V5LogSource.flint.rawValue
+        v5LogDeviceRaw = "home|\(ip)"
         v5TabRaw = V5Tab.log.rawValue
         sheet = nil
         Task {

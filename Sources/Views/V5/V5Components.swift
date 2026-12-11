@@ -272,6 +272,9 @@ enum V5Sheet: String, Identifiable {
     case sleep
     case events
     case safety
+    // v5.2.2: журналы, которые раньше открывались чипами в шапке «Журнала».
+    case wifiJournal
+    case nextdnsLog
 
     var id: String { rawValue }
 }
@@ -348,6 +351,8 @@ struct V5SheetHost: ViewModifier {
                     case .sleep: SleepTimerSheet()
                     case .events: EventsTimelineView()
                     case .safety: SafetySnapshotsView()
+                    case .wifiJournal: WiFiJournalV5View()
+                    case .nextdnsLog: NextDNSLogView(showsCloseButton: true)
                     }
                 }
                 .environmentObject(client)

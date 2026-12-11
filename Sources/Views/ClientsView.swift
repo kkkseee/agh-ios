@@ -11,7 +11,8 @@ struct ClientsView: View {
     /// закрываем шторку и уводим в «Журнал → Flint 4» с фильтром. В классическом
     /// интерфейсе те же значения безвредны: там вкладку переключает `client.selectedTab`.
     @AppStorage("v5_tab") private var v5TabRaw = V5Tab.home.rawValue
-    @AppStorage("v5_log_source") private var v5LogSourceRaw = V5LogSource.all.rawValue
+    /// v5.2.2: журнал фильтрует по ключу устройства, а не по источнику.
+    @AppStorage("v5_log_device_id") private var v5LogDeviceRaw = ""
 
     /// Один лист на два случая: домены клиента с улицы и проверка адресов Cloudflare.
     private enum StreetSheet: Identifiable {
@@ -42,7 +43,7 @@ struct ClientsView: View {
                             Button {
                                 Haptics.select()
                                 client.openLiveLog(forIP: dev.ip, name: displayName)
-                                v5LogSourceRaw = V5LogSource.flint.rawValue
+                                v5LogDeviceRaw = "home|\(dev.ip)"
                                 v5TabRaw = V5Tab.log.rawValue
                                 dismiss()
                             } label: {
