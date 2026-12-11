@@ -373,6 +373,11 @@ struct LogV5View: View {
                     if client.queryLog.isEmpty { await client.refreshQueryLogOnly() }
                     if nextdns.logs.isEmpty { await nextdns.refreshLogsLive() }
                     if client.streetDomains.isEmpty { await client.loadStreetClients() }
+                    // Пикеру нужны домашние устройства: клиенты AGH и список роутера.
+                    if client.onlineDevices.isEmpty || tools.devices.isEmpty {
+                        await client.refreshOnlineDevices()
+                        if tools.devices.isEmpty { await tools.loadDevices() }
+                    }
                     lastTick = Date()
 
                     guard isLive, scenePhase == .active else { return }
@@ -386,7 +391,10 @@ struct LogV5View: View {
                         // Соединения с улицы — раз в десять секунд: CGI роутера
                         // разбирает лог, дёргать его каждые две секунды незачем.
                         tick += 1
-                        if tick % 5 == 0 { await client.loadStreetClients() }
+                        if tick % 5 == 0 {
+                            await client.loadStreetClients()
+                            await client.refreshOnlineDevices()
+                        }
                         lastTick = Date()
                     }
                 }
