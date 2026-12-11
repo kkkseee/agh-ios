@@ -22,6 +22,22 @@ final class AGHClient: ObservableObject {
     @Published var queryLog: [QueryLogItem] = []
     @Published var queryLogOldest: String?
     @Published var isLoadingMoreLog = false
+    // MARK: v5.2.3: журнал за выбранный день
+    /// День, за который догружен журнал AdGuard Home.
+    @Published var dayLogDay: Date?
+    /// Записи AdGuard Home за этот день (только они, без сегодняшних).
+    @Published var dayLogItems: [QueryLogItem] = []
+    /// Сколько записей дня реально лежит в `dayLogItems`.
+    @Published var dayLogLoaded = 0
+    /// Сколько записей журнала просмотрено курсором (для надписи «Догружаю…»).
+    @Published var dayLogScanned = 0
+    /// Дошли ли до начала суток (или журнал кончился).
+    @Published var dayLogDone = false
+    @Published var isLoadingDayLog = false
+
+    /// Защита от гонки: быстрое переключение дат не должно перетирать
+    /// догруженный день ответом старого запроса.
+    private var dayLogToken = UUID()
     @Published var filtering: FilteringStatus?
     @Published var clients: ClientsResponse?
     @Published var dnsInfo: DNSInfo?
@@ -216,6 +232,99 @@ final class AGHClient: ObservableObject {
         let older = decoded.data.filter { !existingIDs.contains($0.id) }
         self.queryLog.append(contentsOf: older)
         self.queryLogOldest = decoded.oldest
+    }
+
+    /// Журнал AdGuard Home за конкретный день.
+    ///
+    /// Поле `older_than` у `/control/querylog` — это курсор по времени, поэтому
+    /// не нужно листать сегодняшние записи: первый запрос сразу прыгает на конец
+    /// выбранных суток, дальше идём назад, пока не соберём `maxItems` записей дня
+    /// или не дойдём до его начала. В памяти остаются только записи этого дня.
+    func loadQueryLogDay(_ day: Date, maxItems: Int = 1200, pageSize: Int = 500) async {
+        let cal = Calendar.current
+        let start = cal.startOfDay(for: day)
+        guard let end = cal.date(byAdding: .day, value: 1, to: start) else { return }
+
+        isLoadingDayLog = true
+        let token = UUID()
+        dayLogToken = token
+        dayLogDay = day
+        dayLogItems = []
+        dayLogLoaded = 0
+        dayLogScanned = 0
+        dayLogDone = false
+        defer { isLoadingDayLog = false }
+
+        var collected: [QueryLogItem] = []
+        var scanned = 0
+        var pages = 0
+        var cursor = Self.aghTimestamp(end)
+
+        while pages < 80 {
+            if Task.isCancelled { return }
+            pages += 1
+            guard let encoded = cursor.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+                  let data = try? await request("/control/querylog?older_than=\(encoded)&limit=\(pageSize)"),
+                  let resp = try? JSONDecoder().decode(QueryLogResponse.self, from: data) else {
+                break
+            }
+            let items = resp.data
+            if dayLogToken != token { return }
+            if items.isEmpty {
+                dayLogDone = true
+                break
+            }
+            scanned += items.count
+            dayLogScanned = scanned
+
+            var reachedBeforeDay = false
+            for item in items {
+                guard let date = item.queryDate else { continue }
+                if date >= start && date < end {
+                    collected.append(item)
+                } else if date < start {
+                    reachedBeforeDay = true
+                }
+            }
+            dayLogItems = collected
+            dayLogLoaded = collected.count
+
+            if reachedBeforeDay {
+                dayLogDone = true
+                break
+            }
+            if collected.count >= maxItems { break }
+            guard let oldest = resp.oldest, !oldest.isEmpty, oldest != cursor else {
+                dayLogDone = true
+                break
+            }
+            cursor = oldest
+        }
+    }
+
+    /// Время для `older_than` — в UTC и в формате, который понимает AdGuard Home.
+    nonisolated static func aghTimestamp(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyy-MM-dd'T'HH:mm:ss'Z'"
+        return formatter.string(from: date)
+    }
+
+    /// Свежие записи, пока выбран день «Сегодня»: живые строки дописываются
+    /// к догруженному журналу дня, чтобы фильтр не откатывался к последним 500.
+    func appendFreshToDayLog(from items: [QueryLogItem]) {
+        guard let day = dayLogDay, Calendar.current.isDateInToday(day), !dayLogItems.isEmpty else { return }
+        let known = Set(dayLogItems.map { $0.id })
+        let fresh = items.filter { !known.contains($0.id) }
+        guard !fresh.isEmpty else { return }
+        var merged = fresh + dayLogItems
+        if merged.count > 4000 {
+            merged = Array(merged.prefix(4000))
+            dayLogDone = false
+        }
+        dayLogItems = merged
+        dayLogLoaded = merged.count
     }
 
     func deviceName(for ip: String) -> String? {

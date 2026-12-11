@@ -322,7 +322,10 @@ struct ParityMapV5View: View {
             ParityItem(group: "Журнал", title: "Все устройства в одном пикере", old: "Журнал · Устройства (только Flint 4 и NextDNS)", new: "Журнал · «Все устройства»: домашние, NextDNS и входы с улицы с бейджами и счётчиками", status: .ready),
             ParityItem(group: "Журнал", title: "Запросы localhost привязаны к клиенту с улицы", old: "Журнал · устройство «localhost»", new: "Журнал · «My iPhone xhttp улица»: записи AGH с localhost и соединения xray_sr без дублей", status: .ready),
             ParityItem(group: "Другое", title: "Журнал Wi-Fi доступен из «Другое»", old: "Журнал · чип «Wi-Fi»", new: "Другое · Дом → «Журнал Wi-Fi»", status: .ready),
-            ParityItem(group: "Другое", title: "Журнал NextDNS доступен из «Другое»", old: "Журнал · чип «NextDNS»", new: "Другое · Диагностика и NextDNS → «NextDNS · журнал»", status: .ready)
+            ParityItem(group: "Другое", title: "Журнал NextDNS доступен из «Другое»", old: "Журнал · чип «NextDNS»", new: "Другое · Диагностика и NextDNS → «NextDNS · журнал»", status: .ready),
+            ParityItem(group: "Журнал", title: "Любая дата в фильтре журнала (календарь)", old: "Журнал · только «Сегодня» и «Вчера»", new: "Журнал · чип «Дата» с календарём: любое число в чипе («10.12»)", status: .ready),
+            ParityItem(group: "Журнал", title: "Журнал за выбранный прошлый день с роутера", old: "Журнал · последние 500 записей AGH", new: "Журнал · журнал дня с роутера (older_than) и кнопка «Загрузить глубже»", status: .ready),
+            ParityItem(group: "Журнал", title: "Ряд фильтров не обрезается слева", old: "Журнал · чип «Все события» обрезан («ытия»)", new: "Журнал · ряд фильтров под заголовком, всегда с начала", status: .ready)
         ]
     }
 }

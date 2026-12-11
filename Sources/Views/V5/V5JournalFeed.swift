@@ -64,10 +64,15 @@ enum V5JournalFeed {
 
     static func build(client: AGHClient,
                       tools: ToolsClient,
-                      nextdns: NextDNSClient) -> Result {
+                      nextdns: NextDNSClient,
+                      flint: [QueryLogItem]? = nil) -> Result {
         var result = Result()
         let owner = activeStreetClient(client.streetClients)
         result.streetOwner = owner
+
+        // v5.2.3: для выбранного дня лента берёт догруженный журнал этого дня,
+        // а не последние 500 записей живой ленты.
+        let flintItems = flint ?? client.queryLog
 
         var streetByID: [String: StreetClient] = [:]
         for item in client.streetClients { streetByID[item.id] = item }
@@ -76,7 +81,7 @@ enum V5JournalFeed {
         // Домены строк, привязанных к улице: по ним склеиваем соединения xray_sr.
         var streetDNSIndex: [String: [Int]] = [:]
 
-        for item in client.queryLog {
+        for item in flintItems {
             var row = V5MergedRow.flint(item, client: client)
             if isLoopback(item.client) {
                 if let owner {

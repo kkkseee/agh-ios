@@ -137,6 +137,70 @@ private enum V5LogSheet: Identifiable {
     }
 }
 
+/// v5.2.3: фильтр даты в «Журнале» — «Все / Сегодня / Вчера» и любая дата
+/// из календаря. Для прошлых дней журнал догружается из AdGuard Home.
+enum V5LogDayFilter: Equatable, Hashable {
+    case all
+    case today
+    case yesterday
+    case day(Date)
+
+    var title: String {
+        switch self {
+        case .all: return "Все"
+        case .today: return "Сегодня"
+        case .yesterday: return "Вчера"
+        case .day(let date): return V5LogDayFilter.shortTitle(date)
+        }
+    }
+
+    static func shortTitle(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "ru_RU")
+        formatter.dateFormat = "dd.MM"
+        return formatter.string(from: date)
+    }
+
+    static func longTitle(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "ru_RU")
+        formatter.dateFormat = "d MMMM"
+        return formatter.string(from: date)
+    }
+
+    /// Какой день нужно взять из догруженного журнала AdGuard Home.
+    /// У «Все» — живая лента (прошлое листается кнопкой), у «Сегодня», «Вчера»
+    /// и выбранной даты — журнал за этот день, иначе AdGuard Home отдаёт только
+    /// последние 500 записей (около часа).
+    var historyDay: Date? {
+        let cal = Calendar.current
+        switch self {
+        case .all:
+            return nil
+        case .today:
+            return cal.startOfDay(for: Date())
+        case .yesterday:
+            return cal.date(byAdding: .day, value: -1, to: Date()).map { cal.startOfDay(for: $0) }
+        case .day(let date):
+            return cal.startOfDay(for: date)
+        }
+    }
+
+    func matches(_ date: Date?) -> Bool {
+        let cal = Calendar.current
+        switch self {
+        case .all:
+            return true
+        case .today:
+            return date.map { cal.isDateInToday($0) } ?? false
+        case .yesterday:
+            return date.map { cal.isDateInYesterday($0) } ?? false
+        case .day(let day):
+            return date.map { cal.isDate($0, inSameDayAs: day) } ?? false
+        }
+    }
+}
+
 /// Кэш собранной ленты — только для того, чтобы не строить её пять раз за кадр.
 private final class V5MergedCache {
     var key = ""
@@ -157,7 +221,10 @@ struct LogV5View: View {
     @AppStorage("v5_log_query") private var search = ""
 
     @State private var onlyBlocked = false
-    @State private var dateFilter: LogDateFilter = .all
+    @State private var dateFilter: V5LogDayFilter = .all
+    /// Календарь: выбранная в шторке дата (до нажатия «Показать»).
+    @State private var showDayPicker = false
+    @State private var pickedDay = Date()
     /// Сколько строк показывать: «Показать ещё 500» поднимает это число
     /// и догружает журнал AdGuard Home с роутера.
     @State private var visibleLimit = 400
@@ -173,10 +240,24 @@ struct LogV5View: View {
     private var feed: V5JournalFeed.Result {
         let key = cacheKey
         if cache.key == key, let result = cache.result { return result }
-        let built = V5JournalFeed.build(client: client, tools: tools, nextdns: nextdns)
+        let built = V5JournalFeed.build(client: client, tools: tools, nextdns: nextdns, flint: flintItems)
         cache.key = key
         cache.result = built
         return built
+    }
+
+    /// День, который надо взять из догруженного журнала AdGuard Home.
+    private var historyDay: Date? { dateFilter.historyDay }
+
+    /// Записи Flint 4 для ленты: для выбранного прошлого дня — журнал этого дня,
+    /// иначе живая лента с роутера.
+    private var flintItems: [QueryLogItem] {
+        guard let day = historyDay,
+              let loaded = client.dayLogDay,
+              Calendar.current.isDate(loaded, inSameDayAs: day) else {
+            return client.queryLog
+        }
+        return client.dayLogItems
     }
 
     private var cacheKey: String {
@@ -187,7 +268,9 @@ struct LogV5View: View {
             .map { "\($0.id):\($0.isOnline ? 1 : 0):\($0.last_seen_ts ?? 0)" }
             .joined(separator: ",")
         let filters = client.filtering?.filters?.count ?? 0
-        return "\(client.queryLog.count)|\(flint)|\(nextdns.logs.count)|\(nd)|\(client.streetDomains.count)|\(street)|\(clients)|\(filters)"
+        let day = historyDay.map { "d\(Int($0.timeIntervalSince1970))" } ?? "live"
+        let dayLog = "\(client.dayLogItems.count)|\(client.dayLogItems.first?.id ?? "")"
+        return "\(client.queryLog.count)|\(flint)|\(nextdns.logs.count)|\(nd)|\(client.streetDomains.count)|\(street)|\(clients)|\(filters)|\(day)|\(dayLog)"
     }
 
     private var selectedDevice: V5JournalDevice? {
@@ -215,13 +298,25 @@ struct LogV5View: View {
         return Array(filtered.prefix(visibleLimit))
     }
 
-    /// Есть ли что догружать: показан весь лимит и журнал AdGuard Home ещё
-    /// знает более старые записи.
+    /// Есть ли что догружать в живой ленте: показан весь лимит и журнал
+    /// AdGuard Home ещё знает более старые записи.
     private var canLoadMore: Bool {
         rows.count >= visibleLimit && !(client.queryLogOldest ?? "").isEmpty
     }
 
+    /// Для выбранного дня — есть ли ещё история в журнале AdGuard Home.
+    private var canLoadDeeper: Bool {
+        guard historyDay != nil, !client.isLoadingDayLog else { return false }
+        return !client.dayLogDone && client.dayLogLoaded > 0
+    }
+
     private var emptyText: String {
+        if let day = historyDay, selectedDevice == nil {
+            if client.isLoadingDayLog {
+                return "Догружаю журнал за \(V5LogDayFilter.longTitle(day))… просмотрено \(client.dayLogScanned) записей."
+            }
+            return "За \(V5LogDayFilter.longTitle(day)) в журнале AdGuard Home записей нет: он держит только последние записи в памяти, и эта дата уже за их границей."
+        }
         if let selectedDevice {
             if onlyBlocked {
                 return "У устройства \(selectedDevice.name) нет блокировок в загруженных записях. Снимите фильтр или выберите другое устройство."
@@ -246,13 +341,9 @@ struct LogV5View: View {
             NavigationStack {
                 List {
                     Section {
-                        filtersRow
-                            .listRowBackground(Color.clear)
-                            .listRowInsets(EdgeInsets(top: 2, leading: 12, bottom: 2, trailing: 12))
-
                         counterRow
                             .listRowBackground(Color.clear)
-                            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 4, trailing: 16))
+                            .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 4, trailing: 16))
 
                         if rows.isEmpty {
                             VStack(alignment: .leading, spacing: 6) {
@@ -336,7 +427,29 @@ struct LogV5View: View {
                                 }
                         }
 
-                        if canLoadMore {
+                        if let day = historyDay {
+                            if canLoadDeeper {
+                                Button {
+                                    Haptics.tap()
+                                    Task { await client.loadQueryLogDay(day, maxItems: client.dayLogLoaded + 1500) }
+                                } label: {
+                                    HStack(spacing: 6) {
+                                        Image(systemName: "clock.arrow.circlepath")
+                                            .font(.system(size: 12, weight: .semibold))
+                                        Text(client.isLoadingDayLog ? "Догружаю…" : "Загрузить глубже")
+                                            .font(.system(size: 12, weight: .semibold))
+                                        Spacer(minLength: 0)
+                                        Text("\(client.dayLogLoaded) за день")
+                                            .font(.system(size: 10).monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .foregroundStyle(accent)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(client.isLoadingDayLog)
+                            }
+                        } else if canLoadMore {
                             Button {
                                 Haptics.tap()
                                 visibleLimit += 500
@@ -365,6 +478,22 @@ struct LogV5View: View {
                 .background(AuroraBackground(accent: accent).opacity(0.9))
                 .navigationTitle(selectedDevice?.name ?? "Все устройства")
                 .navigationBarTitleDisplayMode(.inline)
+                // Ряд фильтров живёт вне List: в строке списка горизонтальный
+                // ScrollView обрезал левый чип («ытия» вместо «Все события»).
+                // Здесь он под заголовком, всегда виден и ничего не режет.
+                .safeAreaInset(edge: .top, spacing: 0) {
+                    filtersRow
+                        .padding(.horizontal, 12)
+                        .padding(.top, 6)
+                        .padding(.bottom, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.ultraThinMaterial)
+                        .overlay(alignment: .bottom) {
+                            Rectangle()
+                                .fill(Color.primary.opacity(0.06))
+                                .frame(height: 0.5)
+                        }
+                }
                 .refreshable {
                     await refreshAll()
                 }
@@ -387,6 +516,9 @@ struct LogV5View: View {
                         if Task.isCancelled { break }
                         guard isLive, scenePhase == .active else { break }
                         await client.refreshQueryLogOnly()
+                        // День «Сегодня» держим живым: новые записи дописываем
+                        // к догруженному журналу дня, а не теряем их.
+                        client.appendFreshToDayLog(from: client.queryLog)
                         await nextdns.refreshLogsLive()
                         // Соединения с улицы — раз в десять секунд: CGI роутера
                         // разбирает лог, дёргать его каждые две секунды незачем.
@@ -436,7 +568,13 @@ struct LogV5View: View {
                             .environmentObject(theme)
                     }
                 }
-                .onChange(of: dateFilter) { _, _ in visibleLimit = 400 }
+                .sheet(isPresented: $showDayPicker) {
+                    dayPickerSheet
+                }
+                .onChange(of: dateFilter) { _, filter in
+                    visibleLimit = 400
+                    Task { await applyDayFilter(filter) }
+                }
                 .onChange(of: deviceRaw) { _, _ in visibleLimit = 400 }
             }
         }
@@ -579,13 +717,89 @@ struct LogV5View: View {
 
                 Divider().frame(height: 16).opacity(0.35)
 
-                ForEach(LogDateFilter.allCases) { filter in
-                    V5Chip(title: filter.title, tint: .blue, active: dateFilter == filter) {
-                        dateFilter = filter
-                    }
+                V5Chip(title: "Все", tint: .blue, active: dateFilter == .all) {
+                    dateFilter = .all
+                }
+                V5Chip(title: "Сегодня", tint: .blue, active: dateFilter == .today) {
+                    dateFilter = .today
+                }
+                V5Chip(title: "Вчера", tint: .blue, active: dateFilter == .yesterday) {
+                    dateFilter = .yesterday
+                }
+                V5Chip(title: dayChipTitle, icon: "calendar", tint: .indigo,
+                       active: isCustomDay) {
+                    if case .day(let date) = dateFilter { pickedDay = date } else { pickedDay = Date() }
+                    showDayPicker = true
                 }
             }
             .padding(.vertical, 1)
+        }
+        .defaultScrollAnchor(.leading)
+    }
+
+    private var isCustomDay: Bool {
+        if case .day = dateFilter { return true }
+        return false
+    }
+
+    /// На чипе календаря — либо «Дата», либо выбранное число («10.12»).
+    private var dayChipTitle: String {
+        if case .day(let date) = dateFilter { return V5LogDayFilter.shortTitle(date) }
+        return "Дата"
+    }
+
+    // MARK: - День из календаря
+
+    private var dayPickerSheet: some View {
+        NavigationStack {
+            List {
+                DatePicker("День журнала", selection: $pickedDay,
+                           in: ...Date(), displayedComponents: .date)
+                    .datePickerStyle(.graphical)
+
+                Section {
+                    Button {
+                        showDayPicker = false
+                        dateFilter = .yesterday
+                    } label: {
+                        Label("Вчера", systemImage: "arrow.uturn.backward")
+                    }
+                } footer: {
+                    Text("AdGuard Home держит журнал ограниченное время: старые дни могут быть уже вытеснены. За выбранный день журнал догружается с роутера.")
+                }
+            }
+            .navigationTitle("Дата в журнале")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Отмена") { showDayPicker = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Показать") {
+                        showDayPicker = false
+                        dateFilter = .day(pickedDay)
+                    }
+                }
+            }
+        }
+        .presentationDetents([.large])
+    }
+
+    /// Что подгрузить при смене фильтра даты: журнал дня из AdGuard Home
+    /// и, для прошлого дня, журнал NextDNS (у него есть свой фильтр по дню).
+    private func applyDayFilter(_ filter: V5LogDayFilter) async {
+        if let day = filter.historyDay {
+            await client.loadQueryLogDay(day)
+        }
+        switch filter {
+        case .all:
+            if nextdns.logDateFilter != .all { await nextdns.setLogDateFilter(.all) }
+        case .today:
+            if nextdns.logDateFilter != .today { await nextdns.setLogDateFilter(.today) }
+        case .yesterday:
+            if nextdns.logDateFilter != .yesterday { await nextdns.setLogDateFilter(.yesterday) }
+        case .day(let date):
+            await nextdns.setLogDateFilter(.day(date))
         }
     }
 
@@ -612,6 +826,13 @@ struct LogV5View: View {
     }
 
     private var counterText: String {
+        if let day = historyDay {
+            if client.isLoadingDayLog {
+                return "Догружаю \(V5LogDayFilter.longTitle(day))… \(client.dayLogScanned) записей"
+            }
+            let total = allRows.count
+            return total == 1 ? "1 событие за \(V5LogDayFilter.longTitle(day))" : "\(total) событий за \(V5LogDayFilter.longTitle(day))"
+        }
         let total = allRows.count
         let shown = rows.count
         if shown < total { return "\(shown) из \(total) событий" }
@@ -734,6 +955,7 @@ struct LogV5View: View {
 
     private func refreshAll() async {
         await client.refreshQueryLogOnly()
+        if let day = historyDay { await client.loadQueryLogDay(day) }
         await nextdns.refreshLogsLive()
         await client.loadStreetClients()
         await client.refreshOnlineDevices()
