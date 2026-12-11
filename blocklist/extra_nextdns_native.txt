@@ -1,10 +1,10 @@
 ! Title: agh-ios — телеметрия Apple/LG/Windows/Xiaomi
-! Generated: 2026-12-10 05:17 UTC
+! Generated: 2026-12-11 05:09 UTC
 ! Компактный список для denylist NextDNS: домены телеметрии из HaGeZi Native
 !   (Apple, LG webOS, Windows/Office, Xiaomi), без EXCLUSIONS.
 ! My🩷 — это список AdGuard Home, в NextDNS его нет, поэтому дубли здесь не мешают:
 !   так телеметрия закрывается и на профиле NextDNS (телефон вне дома).
-! Rules: 1379
+! Rules: 1378
 11-c3.bigdata.ctc.neo.xiaomi.com
 3rdupgrade.pandora.xiaomi.com
 5-c3.bigdata.ctc.neo.xiaomi.com
@@ -134,7 +134,6 @@ app.greengurad.sec.miui.com
 app.migc.xiaomi.com
 app.miui.com
 app.xiaomi.com
-applemediaservices.com
 applicationinsights.azure.com
 applicationinsights.microsoft.com
 appstore.cdn.pandora.xiaomi.com
