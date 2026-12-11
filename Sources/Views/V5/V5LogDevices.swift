@@ -282,6 +282,7 @@ struct V5JournalDevice: Identifiable {
 }
 
 /// Сборка списка устройств и статистики по ним.
+@MainActor
 enum V5JournalDevices {
     /// Все устройства: домашние (AGH + роутер, объединённые по IP) и с улицы.
     static func all(client: AGHClient, tools: ToolsClient) -> [V5JournalDevice] {
@@ -684,12 +685,21 @@ struct V5LogDeviceSheet: View {
         return queries.count
     }
 
+    /// У клиента с улицы своего счётчика блокировок нет: считаем домены,
+    /// которые AdGuard Home сейчас держит в блоке — та же сверка, что
+    /// в фильтре «Блок» ленты.
     private var blockedRequests: Int {
-        if live.street != nil { return 0 }
+        if live.street != nil {
+            return streetDomains.filter { StreetBlockCheck.isBlocked($0.domain, set: blockedSet) }.count
+        }
         return queries.filter { $0.isBlocked }.count
     }
 
     private var blockedPercent: Int {
+        if live.street != nil {
+            guard !streetDomains.isEmpty else { return 0 }
+            return Int((Double(blockedRequests) / Double(streetDomains.count) * 100).rounded())
+        }
         guard totalRequests > 0 else { return 0 }
         return Int((Double(blockedRequests) / Double(totalRequests) * 100).rounded())
     }
@@ -846,7 +856,9 @@ struct V5LogDeviceSheet: View {
                          caption: live.street == nil ? "в загруженном журнале" : "по xray_sr",
                          tint: .blue, icon: "arrow.up.arrow.down")
                 StatTile(title: "Заблокировано", value: "\(blockedRequests)",
-                         caption: live.street == nil ? "\(blockedPercent)% от всех" : "нет признака",
+                         caption: live.street == nil
+                             ? "\(blockedPercent)% от всех"
+                             : "\(blockedPercent)% из \(streetDomains.count) дом.",
                          tint: blockedRequests > 0 ? .red : .secondary, icon: "hand.raised.fill")
                 StatTile(title: "Доменов", value: "\(domainCount)",
                          caption: live.street == nil ? "уникальных" : "за всё время",

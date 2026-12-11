@@ -262,6 +262,7 @@ extension V5MergedRow {
     /// Строка общей ленты из запроса Flint 4. Одна на ленту, карточку запроса
     /// и личный журнал устройства — чтобы правило, протокол и «ответ за»
     /// выглядели одинаково везде.
+    @MainActor
     static func flint(_ item: QueryLogItem, client: AGHClient) -> V5MergedRow {
         V5MergedRow(id: "agh|\(item.id)",
                     date: item.queryDate,

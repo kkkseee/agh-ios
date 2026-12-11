@@ -43,6 +43,7 @@ enum StreetLogFilter: String, CaseIterable, Identifiable {
 
 /// Сверка домена с журналом AdGuard Home: другого признака блокировки у
 /// туннеля нет. Одна на ленту, карточку клиента и карточку запроса.
+@MainActor
 enum StreetBlockCheck {
     static func blockedSet(client: AGHClient) -> Set<String> {
         Set(client.queryLog.filter { $0.isBlocked }.map { $0.question.name.lowercased() })
