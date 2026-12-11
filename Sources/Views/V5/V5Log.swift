@@ -295,7 +295,10 @@ struct LogV5View: View {
                 || row.device.lowercased().contains(q)
                 || (row.ip ?? "").contains(q)
         }
-        return Array(filtered.prefix(visibleLimit))
+        // Для выбранного дня лимит не нужен: он уже ограничен догруженным
+        // журналом дня, а строки в List строятся лениво.
+        let limit = historyDay == nil ? visibleLimit : Int.max
+        return Array(filtered.prefix(limit))
     }
 
     /// Есть ли что догружать в живой ленте: показан весь лимит и журнал
