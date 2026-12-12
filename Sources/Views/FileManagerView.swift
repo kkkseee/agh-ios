@@ -173,6 +173,14 @@ struct FileManagerView: View {
     }
 
     var body: some View {
+        dialogsScreen
+            .overlay(alignment: .bottom) { toastBadge }
+    }
+
+    // MARK: - Экран (каждое выражение отдельно: иначе type-check timeout)
+
+    /// Каркас без окон: список, шапка и панель.
+    private var baseScreen: some View {
         NavigationStack {
             ScrollView {
                 contentStack
@@ -180,70 +188,104 @@ struct FileManagerView: View {
                     .padding(.bottom, 28)
             }
             .miniPlayerInset(extra: 28)
-            .background {
-                ZStack {
-                    Color(.systemGroupedBackground)
-                    AuroraBackground(accent: accent).opacity(0.9)
-                }
-                .ignoresSafeArea()
-            }
+            .background(backgroundLayer)
             .presentationBackground(Color(.systemGroupedBackground))
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 MiniPlayerBar()
                     .environmentObject(theme)
             }
-            .navigationTitle(scope == .torrents ? "Поиск раздач"
-                             : (isSearching ? "Поиск по SSD" : titleForPath))
+            .navigationTitle(navigationTitle)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Закрыть") { dismiss() }
-                }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button {
-                        Haptics.select()
-                        scope = .torrents
-                    } label: {
-                        Image(systemName: "sparkle.magnifyingglass")
-                    }
-                    Button {
-                        Haptics.tap()
-                        showOffline = true
-                    } label: {
-                        Image(systemName: library.offlineItems().isEmpty
-                              ? "arrow.down.circle" : "arrow.down.circle.fill")
-                    }
-                    Menu {
-                        Button {
-                            folderName = "Новая папка"
-                            showNewFolder = true
-                        } label: { Label("Новая папка", systemImage: "folder.badge.plus") }
-                        Button {
-                            showImporter = true
-                        } label: { Label("Загрузить файл", systemImage: "doc.badge.plus") }
-                        PhotosPicker(selection: $photoItem, matching: .images) {
-                            Label("Фото с iPhone", systemImage: "photo.badge.plus")
-                        }
-                        Divider()
-                        Button {
-                            Haptics.tap()
-                            cameraMode = .photo
-                            showCamera = true
-                        } label: { Label("Снять фото", systemImage: "camera") }
-                        Button {
-                            Haptics.tap()
-                            cameraMode = .video
-                            showCamera = true
-                        } label: { Label("Снять видео", systemImage: "video") }
-                        Divider()
-                        Button {
-                            Task { await tools.loadFiles(path: path) }
-                        } label: { Label("Обновить", systemImage: "arrow.clockwise") }
-                    } label: {
-                        Image(systemName: "plus.circle")
-                    }
-                }
+            .toolbar { fileManagerToolbar }
+        }
+    }
+
+    private var navigationTitle: String {
+        scope == .torrents ? "Поиск раздач" : (isSearching ? "Поиск по SSD" : titleForPath)
+    }
+
+    private var backgroundLayer: some View {
+        ZStack {
+            Color(.systemGroupedBackground)
+            AuroraBackground(accent: accent).opacity(0.9)
+        }
+        .ignoresSafeArea()
+    }
+
+    @ToolbarContentBuilder
+    private var fileManagerToolbar: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Button("Закрыть") { dismiss() }
+        }
+        ToolbarItemGroup(placement: .topBarTrailing) {
+            Button {
+                Haptics.select()
+                scope = .torrents
+            } label: {
+                Image(systemName: "sparkle.magnifyingglass")
             }
+            Button {
+                Haptics.tap()
+                showOffline = true
+            } label: {
+                Image(systemName: library.offlineItems().isEmpty
+                      ? "arrow.down.circle" : "arrow.down.circle.fill")
+            }
+            addMenu
+        }
+    }
+
+    private var addMenu: some View {
+        Menu {
+            Button {
+                folderName = "Новая папка"
+                showNewFolder = true
+            } label: { Label("Новая папка", systemImage: "folder.badge.plus") }
+            Button {
+                showImporter = true
+            } label: { Label("Загрузить файл", systemImage: "doc.badge.plus") }
+            PhotosPicker(selection: $photoItem, matching: .images) {
+                Label("Фото с iPhone", systemImage: "photo.badge.plus")
+            }
+            Divider()
+            Button {
+                openCamera(.photo)
+            } label: { Label("Снять фото", systemImage: "camera") }
+            Button {
+                openCamera(.video)
+            } label: { Label("Снять видео", systemImage: "video") }
+            Divider()
+            Button {
+                Task { await tools.loadFiles(path: path) }
+            } label: { Label("Обновить", systemImage: "arrow.clockwise") }
+        } label: {
+            Image(systemName: "plus.circle")
+        }
+    }
+
+    private func openCamera(_ mode: SSDCaptureMode) {
+        Haptics.tap()
+        cameraMode = mode
+        showCamera = true
+    }
+
+    private var toastBadge: some View {
+        Group {
+            if let toast {
+                Text(toast)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .glassPill(tint: mediaTint, active: true)
+                    .padding(.bottom, 20)
+                    .transition(.opacity)
+            }
+        }
+    }
+
+    /// Жизненный цикл и загрузки — отдельным выражением от окон.
+    private var lifecycleScreen: some View {
+        baseScreen
             .task {
                 await tools.loadFiles(path: path)
                 if recentAdded.isEmpty {
@@ -287,9 +329,15 @@ struct FileManagerView: View {
                     }
                 }
             }
-            .fileImporter(isPresented: $showImporter, allowedContentTypes: [.data, .audio, .image, .movie]) { result in
+            .fileImporter(isPresented: $showImporter,
+                          allowedContentTypes: [.data, .audio, .image, .movie]) { result in
                 handleImport(result)
             }
+    }
+
+    /// Окна, шторки и предупреждения — последним выражением.
+    private var dialogsScreen: some View {
+        lifecycleScreen
             .alert("Переименовать", isPresented: Binding(
                 get: { renameTarget != nil },
                 set: { if !$0 { renameTarget = nil } }
@@ -338,9 +386,7 @@ struct FileManagerView: View {
                      : "Файл удалится с SSD. Это необратимо.")
             }
             .sheet(item: $shareItem) { entry in
-                if let url = tools.downloadURL(entry) {
-                    ActivityView(items: [url])
-                }
+                shareSheet(entry)
             }
             .sheet(item: $previewItem) { entry in
                 FilePreviewSheet(entry: entry)
@@ -380,17 +426,12 @@ struct FileManagerView: View {
             } message: { media in
                 Text("В прошлый раз остановились на \(NowPlayingView.clock(player.savedPosition(for: media.path))).")
             }
-            .overlay(alignment: .bottom) {
-                if let toast {
-                    Text(toast)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .glassPill(tint: mediaTint, active: true)
-                        .padding(.bottom, 20)
-                        .transition(.opacity)
-                }
-            }
+    }
+
+    @ViewBuilder
+    private func shareSheet(_ entry: FileEntry) -> some View {
+        if let url = tools.downloadURL(entry) {
+            ActivityView(items: [url])
         }
     }
 
