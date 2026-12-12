@@ -66,11 +66,16 @@ struct ContentView: View {
         .onAppear {
             wireTools()
             route.start()
+            // v5.2.4: очередь съёмки живёт между запусками — докачиваем при старте.
+            UploadQueue.shared.load()
+            UploadQueue.shared.resume(tools: tools)
         }
         .onChange(of: scenePhase) { _, phase in
             // При выходе из фона сразу проверяем, где мы: домашний Wi-Fi или Tailscale.
             guard phase == .active else { return }
             Task { await route.resolve(force: true) }
+            UploadQueue.shared.load()
+            UploadQueue.shared.resume(tools: tools)
         }
         .onReceive(NotificationCenter.default.publisher(for: .routeChanged)) { _ in
             wireTools()

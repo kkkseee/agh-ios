@@ -115,6 +115,11 @@ struct FileManagerView: View {
 
     @ObservedObject private var player = MediaPlayer.shared
     @ObservedObject private var library = MediaLibrary.shared
+    // v5.2.4: снимки и 4K-видео ждут отправки на SSD, пока роутер не подтвердит файл.
+    @ObservedObject private var uploads = UploadQueue.shared
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var showCamera = false
+    @State private var cameraMode: SSDCaptureMode = .photo
 
     @State private var path = ""
     @State private var showImporter = false
@@ -172,6 +177,7 @@ struct FileManagerView: View {
             ScrollView {
                 LazyVStack(spacing: 8) {
                     spaceCard
+                    if !uploads.items.isEmpty { uploadQueueCard }
                     searchBar
                     if scope == .torrents {
                         TorrentSearchPanel(initialQuery: searchText,
@@ -244,6 +250,17 @@ struct FileManagerView: View {
                         }
                         Divider()
                         Button {
+                            Haptics.tap()
+                            cameraMode = .photo
+                            showCamera = true
+                        } label: { Label("Снять фото", systemImage: "camera") }
+                        Button {
+                            Haptics.tap()
+                            cameraMode = .video
+                            showCamera = true
+                        } label: { Label("Снять видео", systemImage: "video") }
+                        Divider()
+                        Button {
                             Task { await tools.loadFiles(path: path) }
                         } label: { Label("Обновить", systemImage: "arrow.clockwise") }
                     } label: {
@@ -256,6 +273,16 @@ struct FileManagerView: View {
                 if recentAdded.isEmpty {
                     recentAdded = await tools.recentFiles(days: 14, limit: 40)
                 }
+                uploads.load()
+                uploads.resume(tools: tools)
+            }
+            .onChange(of: uploads.finishedCount) { _, _ in
+                Task { await tools.loadFiles(path: path) }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                guard phase == .active else { return }
+                uploads.load()
+                uploads.resume(tools: tools)
             }
             .onChange(of: photoItem) { item in
                 guard let item else { return }
@@ -353,6 +380,11 @@ struct FileManagerView: View {
             }
             .fullScreenCover(isPresented: $videoPlaying) {
                 VideoPlayerScreen()
+                    .environmentObject(theme)
+            }
+            .fullScreenCover(isPresented: $showCamera) {
+                SSDCameraView(directory: path, initialMode: cameraMode)
+                    .environmentObject(tools)
                     .environmentObject(theme)
             }
             .alert("Продолжить просмотр?", isPresented: Binding(
@@ -739,6 +771,90 @@ struct FileManagerView: View {
                          caption: "кусками по 48 КБ", tint: .blue, icon: "arrow.up.doc")
             }
         }
+    }
+
+    // MARK: - Очередь съёмки (v5.2.4)
+
+    /// Снятые фото и видео: прогресс идёт кусками, файл удаляется только после
+    /// подтверждения роутера, а после обрыва связи продолжается с того же места.
+    private var uploadQueueCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 5) {
+                Image(systemName: uploads.busy ? "arrow.up.circle.fill" : "arrow.up.circle")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(mediaTint)
+                Text(uploads.busy ? "Отправляю на SSD" : "Ждёт отправки на SSD")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                if uploads.items.contains(where: { $0.failed != nil }) {
+                    Button {
+                        Haptics.select()
+                        uploads.retryAll()
+                        uploads.resume(tools: tools)
+                    } label: {
+                        Text("Повторить")
+                            .font(.system(size: 9.5, weight: .bold))
+                            .foregroundStyle(.orange)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            ForEach(uploads.items) { item in
+                HStack(spacing: 8) {
+                    Image(systemName: item.kind == "photo" ? "photo" : "video")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(item.failed == nil ? mediaTint : .orange)
+                        .frame(width: 18)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(item.name)
+                            .font(.system(size: 11.5, weight: .medium))
+                            .lineLimit(1)
+                        if let failed = item.failed {
+                            Text(failed)
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.orange)
+                                .lineLimit(2)
+                        } else {
+                            ProgressView(value: item.progress)
+                                .progressViewStyle(.linear)
+                                .tint(mediaTint)
+                                .frame(height: 3)
+                            Text(item.progress > 0 ? item.sentText : "Начну отправку…")
+                                .font(.system(size: 9))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if item.failed != nil {
+                        Button {
+                            Haptics.select()
+                            uploads.retry(item)
+                            uploads.resume(tools: tools)
+                        } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(mediaTint)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Button {
+                        Haptics.warning()
+                        uploads.cancel(item, tools: tools)
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            Text("Файл лежит внутри приложения, пока роутер не подтвердит его целиком — свернёшь или закроешь, докачка продолжится.")
+                .font(.system(size: 9))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 9)
+        .glassCard(corner: 14, tint: mediaTint, padding: 0)
     }
 
     private var crumbs: some View {

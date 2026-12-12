@@ -47,5 +47,9 @@
     <string>Приложению нужен доступ к локальной сети для подключения к AdGuard Home на роутере.</string>
     <key>NSFaceIDUsageDescription</key>
     <string>Face ID подтверждает вход в приложение и восстановление конфигов роутера из слепка.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Для съёмки фото и видео и отправки на SSD роутера.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Для записи звука при съёмке видео на SSD роутера.</string>
 </dict>
 </plist>
