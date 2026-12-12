@@ -175,33 +175,9 @@ struct FileManagerView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                LazyVStack(spacing: 8) {
-                    spaceCard
-                    if !uploads.items.isEmpty { uploadQueueCard }
-                    searchBar
-                    if scope == .torrents {
-                        TorrentSearchPanel(initialQuery: searchText,
-                                           initialCategory: torrentCategory,
-                                           embedded: true)
-                    } else {
-                        filterChips
-                        if isSearching {
-                            searchSection
-                        } else {
-                            if !library.favorites.isEmpty || !library.recent.isEmpty
-                                || !recentAdded.isEmpty {
-                                quickSection
-                            }
-                            crumbs
-                            if !audioQueue.isEmpty {
-                                playFolderCard
-                            }
-                            fileList
-                        }
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.bottom, 28)
+                contentStack
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 28)
             }
             .miniPlayerInset(extra: 28)
             .background {
@@ -415,6 +391,48 @@ struct FileManagerView: View {
                         .transition(.opacity)
                 }
             }
+        }
+    }
+
+    // MARK: - Содержимое (вынесено из body: большое выражение долго типизируется)
+
+    @ViewBuilder
+    private var contentStack: some View {
+        LazyVStack(spacing: 8) {
+            topCards
+            if scope == .torrents {
+                TorrentSearchPanel(initialQuery: searchText,
+                                   initialCategory: torrentCategory,
+                                   embedded: true)
+            } else {
+                diskStack
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var topCards: some View {
+        spaceCard
+        if !uploads.items.isEmpty {
+            uploadQueueCard
+        }
+        searchBar
+    }
+
+    @ViewBuilder
+    private var diskStack: some View {
+        filterChips
+        if isSearching {
+            searchSection
+        } else {
+            if !library.favorites.isEmpty || !library.recent.isEmpty || !recentAdded.isEmpty {
+                quickSection
+            }
+            crumbs
+            if !audioQueue.isEmpty {
+                playFolderCard
+            }
+            fileList
         }
     }
 

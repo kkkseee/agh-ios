@@ -221,7 +221,13 @@ final class UploadQueue: ObservableObject {
         defer { try? handle.close() }
 
         // 1. Начать или продолжить сессию: роутер сам скажет, сколько принял.
-        guard let begin = try await beginSession(item, base: base) else {
+        let sessionReply: UploadReply?
+        do {
+            sessionReply = try await beginSession(item, base: base)
+        } catch {
+            sessionReply = nil
+        }
+        guard let begin = sessionReply else {
             markFailed(item, lastMessage ?? "Роутер не принял начало загрузки")
             return false
         }
