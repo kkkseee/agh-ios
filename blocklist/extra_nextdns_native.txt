@@ -1,10 +1,10 @@
 ! Title: agh-ios — телеметрия Apple/LG/Windows/Xiaomi
-! Generated: 2026-12-12 04:57 UTC
+! Generated: 2026-12-13 05:37 UTC
 ! Компактный список для denylist NextDNS: домены телеметрии из HaGeZi Native
 !   (Apple, LG webOS, Windows/Office, Xiaomi), без EXCLUSIONS.
 ! My🩷 — это список AdGuard Home, в NextDNS его нет, поэтому дубли здесь не мешают:
 !   так телеметрия закрывается и на профиле NextDNS (телефон вне дома).
-! Rules: 1378
+! Rules: 1325
 11-c3.bigdata.ctc.neo.xiaomi.com
 3rdupgrade.pandora.xiaomi.com
 5-c3.bigdata.ctc.neo.xiaomi.com
@@ -20,7 +20,6 @@ abroad.api.comm.intl.miui.com
 ac2.msn.com
 ac3.msn.com
 acfeedbackws.icloud.com
-activity.browser.intl.miui.com
 activity.hybrid.xiaomi.com
 activity.windows.com
 ad.eu.xiaomi.com
@@ -45,6 +44,7 @@ ads.lgtvcommon.com
 ads.mi.com
 ads.microsoft.com
 ads.msn.com
+ads.trafficmanager.net
 ads1.msn.com
 ads2.msn.com
 adsdk.microsoft.com
@@ -85,7 +85,6 @@ am-rdx2-lgtvsdp-com.aws-prd.net
 analytics-dev-lleap-events.servicebus.windows.net
 analytics-dev-simpad-events.servicebus.windows.net
 analytics-listener.trafficmanager.net
-analytics.ff.avast.sec.miui.com
 analytics.live.com
 analytics.msn.com
 analytics.msnbc.msn.com
@@ -99,11 +98,9 @@ ao-rdx2-lgtvsdp-com.aws-prd.net
 api-adservices.apple.com
 api-rec.stellar.intl.miui.com
 api.accelerator.intl.miui.com
-api.account.preview.n.xiaomi.net
 api.ads.xiaomi.com
 api.aurogon.intl.miui.com
 api.bbs.miui.com
-api.browser.intl.miui.com
 api.brs.intl.miui.com
 api.calendar.intl.miui.com
 api.collect.data.intl.miui.com
@@ -128,7 +125,6 @@ api.setting.intl.miui.com
 api.sms.intl.miui.com
 api.xmpush.global.xiaomi.com
 api.xmpush.xiaomi.com
-apkrep.ff.avast.sec.miui.com
 app-events.infoapps.apple.com
 app.greengurad.sec.miui.com
 app.migc.xiaomi.com
@@ -155,12 +151,10 @@ at.tv.global.mi.com
 au-ad-lgsmartad-com.aws-prd.net
 au-info-lgsmartad-com.aws-prd.net
 au-rdx2-lgtvsdp-com.aws-prd.net
-au.ff.avast.sec.miui.com
 au.tv.global.mi.com
 auc-visio-telemetry.officeapps.live.com
 auth.api.gitv.tv
 auth.be.sec.miui.com
-auth.ff.avast.sec.miui.com
 authbe.sec.intl.miui.com
 aw-ad-lgsmartad-com.aws-prd.net
 aw-info-lgsmartad-com.aws-prd.net
@@ -226,7 +220,6 @@ bs-info-lgsmartad-com.aws-prd.net
 bs-rdx2-lgtvsdp-com.aws-prd.net
 bsp.sasdc.pandora.xiaomi.com
 bss.pandora.xiaomi.com
-bugreport.pt.xiaomi.com
 bugreport.xiaomi.net
 bw-ad-lgsmartad-com.aws-prd.net
 bw-info-lgsmartad-com.aws-prd.net
@@ -355,7 +348,6 @@ collector.azure.microsoft.cloud
 comc4l7.pandora.xiaomi.com
 commerce.bing.com
 confiant.msn.com
-console.admin.xmpush.xiaomi.com
 controller.india.xiaomi.com
 cr-ad-lgsmartad-com.aws-prd.net
 cr-info-lgsmartad-com.aws-prd.net
@@ -394,7 +386,6 @@ de.tv.global.mi.com
 dec-visio-telemetry.officeapps.live.com
 dev.api.zhuti.n.xiaomi.com
 dev.market.n.xiaomi.com
-dev.staging.api.developer.n.xiaomi.com
 diagassets.apple.com
 diagassets.g.aaplimg.com
 diagnostics-eudb.office.com
@@ -414,7 +405,6 @@ do-rdx2-lgtvsdp-com.aws-prd.net
 drm.market.xiaomi.com
 dsp-ad-cache-tm.trafficmanager.net
 dual-s-ring.msedge.net
-dvb.pandora.xiaomi.com
 dvb.pre.pandora.xiaomi.com
 dz-ad-lgsmartad-com.aws-prd.net
 dz-info-lgsmartad-com.aws-prd.net
@@ -425,7 +415,6 @@ eaus2watcab02.blob.core.windows.net
 ec-ad-lgsmartad-com.aws-prd.net
 ec-info-lgsmartad-com.aws-prd.net
 ec-rdx2-lgtvsdp-com.aws-prd.net
-ecs.nel.measure.office.net.homeonair.net
 ee-ad-lgsmartad-com.aws-prd.net
 ee-info-lgsmartad-com.aws-prd.net
 ee-rdx2-lgtvsdp-com.aws-prd.net
@@ -467,22 +456,14 @@ events.miui.com
 eventservice.trafficmanager.net
 excel-telemetry.officeapps.live.com
 excel-telemetry.wac.trafficmanager.net
-excelonline.nel.measure.office.net.homeonair.net
 experiments.apple.com
 experiments.apple.com.edgekey.net
 extranet.ap-south-1.miui-l7-feedback.gualne84bg.elb.xiaomi.com
 extranet.ap-south-1.miui-l7-feedback.y5qvxdjy6g.elb.xiaomi.com
-extranet.ap-southeast-1.miui-l7-feedback.d6ocem01vo.elb.xiaomi.com
 extranet.ap-southeast-1.miui-l7-feedback.qkou0akepj.elb.xiaomi.com
 extranet.ap-southeast-1.miui-l7-feedback.s3hawgekth.elb.xiaomi.com
 extranet.c3.bigdata-l7-dp-lan.x0x8wmy6im.elb.xiaomi.com
-extranet.c3.bigdata-l7-trackservice.nbnpzmfyom.elb.xiaomi.com
 extranet.c3.feedback.2ddfrkx42q.elb.xiaomi.com
-extranet.c3.miui-l7-feedback.1irknwwveg.elb.xiaomi.com
-extranet.c4.miui-l7-feedback.izsagsovue.elb.xiaomi.com
-extranet.c4.miui-l7-feedback.q2fo3bs76f.elb.xiaomi.com
-extranet.eu-east-1.miui-l7-feedback.c7qiwffdmn.elb.xiaomi.com
-extranet.eu-east-1.miui-l7-feedback.fvlyh0lisv.elb.xiaomi.com
 fbs.smoot.apple.com
 feedback.miui.com
 feedback.search.microsoft.com
@@ -607,7 +588,6 @@ id-info-lgsmartad-com.aws-prd.net
 id-miuilog.sms.intl.xiaomi.com
 id-rdx2-lgtvsdp-com.aws-prd.net
 id.tv.global.mi.com
-identity.nel.measure.office.net.intern.schreinereistumpf.de
 idiagnostics-mdn1.apple.com
 idiagnostics.apple.com
 idiagnostics.apple.com.akadns.net
@@ -648,9 +628,7 @@ ingest.appcenter.ms
 inputsuggestions.msdxcdn.microsoft.com
 internalcheck.apple.com
 intl.up.w.xk.miui.com
-intranet.c3.bigdata-l7-trackservice.eup4xvxeqr.elb.xiaomi.com
 invoice.netroam.mihome.xiaomi.net
-ip-info.ff.avast.sec.miui.com
 ip.ptqy.gitv.tv
 iphonesubmissions-old.apple.com
 iphonesubmissions.apple.com
@@ -703,6 +681,7 @@ ke-rdx2-lgtvsdp-com.aws-prd.net
 kg-ad-lgsmartad-com.aws-prd.net
 kg-info-lgsmartad-com.aws-prd.net
 kg-legacy-analytics.servicebus.windows.net
+kg-rdx2-lgtvsdp-com.aws-prd.net
 kh-ad-lgsmartad-com.aws-prd.net
 kh-info-lgsmartad-com.aws-prd.net
 kh-rdx2-lgtvsdp-com.aws-prd.net
@@ -737,9 +716,7 @@ location-microsoft-com.b-0005.b-msedge.net
 location.live.net
 location.microsoft.com
 log-abroad.avlyun.sec.miui.com
-log.pt.xiaomi.com
 logs.appsource.microsoft.com
-logs.n.xiaomi.com
 logupdate.avlyun.sec.miui.com
 ls-ad-lgsmartad-com.aws-prd.net
 ls-info-lgsmartad-com.aws-prd.net
@@ -756,7 +733,6 @@ ly-ad-lgsmartad-com.aws-prd.net
 ly-info-lgsmartad-com.aws-prd.net
 ly-rdx2-lgtvsdp-com.aws-prd.net
 m.beehive.in.intl.miui.com
-m365cdn.nel.measure.office.net.homeonair.net
 ma-ad-lgsmartad-com.aws-prd.net
 ma-info-lgsmartad-com.aws-prd.net
 ma-rdx2-lgtvsdp-com.aws-prd.net
@@ -774,6 +750,8 @@ measure.office.com
 measure.office.com.akamaized.net
 measure.office.net
 measure.office.net.edgesuite.net
+measure.office.net.homeonair.net
+measure.office.net.intern.schreinereistumpf.de
 media.pre.pandora.xiaomi.com
 metok.sys.miui.com
 metric.appex-rf.msn.com
@@ -786,9 +764,7 @@ mi4crawler.pandora.xiaomi.com
 mibi.api.xiaomi.com
 mibi.stat.pt.xiaomi.com
 mibi.xiaomi.com
-micloudevents.preview.n.xiaomi.com
 migc.g.mi.com
-milink.pandora.xiaomi.com
 mis.g.mi.com
 misc.pandora.xiaomi.com
 mishop.cdn.pandora.xiaomi.com
@@ -825,9 +801,7 @@ mob.pandora.xiaomi.com
 mobileads.msn.com
 mobileleads.msn.com
 mon.be.xiaomi.com
-mon.n.xiaomi.com
 monitor.pt.ai.xiaomi.com
-monitor.scf.pt.xiaomi.com
 mqs-log.miui.com
 mr-ad-lgsmartad-com.aws-prd.net
 msads.net
@@ -858,7 +832,6 @@ mz-ad-lgsmartad-com.aws-prd.net
 mz-info-lgsmartad-com.aws-prd.net
 na-ad-lgsmartad-com.aws-prd.net
 na-info-lgsmartad-com.aws-prd.net
-nav.sec.miui.com
 ne-rdx2-lgtvsdp-com.aws-prd.net
 netcheck.pandora.xiaomi.com
 news-app-events.apple.com
@@ -900,7 +873,6 @@ om-ad-lgsmartad-com.aws-prd.net
 om-info-lgsmartad-com.aws-prd.net
 om-rdx2-lgtvsdp-com.aws-prd.net
 oms-analytics.trafficmanager.net
-onenoteonline.nel.measure.office.net.homeonair.net
 openapi.vip.ptqy.gitv.tv
 ota.cdn.pandora.xiaomi.com
 ota.ptqy.gitv.tv
@@ -917,7 +889,6 @@ pandora.mi.com
 partiality.itunes-apple.com.akadns.net
 partiality.itunes.apple.com
 partiality.itunes.apple.com.edgekey.net
-partnerfraudevents.trafficmanager.net
 pb.bi.gitv.tv
 pe-ad-lgsmartad-com.aws-prd.net
 pe-info-lgsmartad-com.aws-prd.net
@@ -980,7 +951,6 @@ pl-ad-lgsmartad-com.aws-prd.net
 pl-info-lgsmartad-com.aws-prd.net
 pl-rdx2-lgtvsdp-com.aws-prd.net
 pl.tv.global.mi.com
-pmir.sec.miui.com
 popup.msn.com
 port.sec.intl.miui.com
 port.sec.miui.com
@@ -1012,7 +982,6 @@ prod-event-relay-weather-api.v.aaplimg.com
 prod-eventhub-analytics.servicebus.windows.net
 prod-iwork-events.v.aaplimg.com
 prod-news-notification-events.v.aaplimg.com
-prod.editor.ads.trafficmanager.net
 production-jobactivity-analytics.servicebus.windows.net
 protect.dev.sec.intl.miui.com
 protect.dev.sec.miui.com
@@ -1033,7 +1002,6 @@ qiye.xiaomi.com
 qwapi.com
 r.browser.intl.miui.com
 r.msn.com
-r.sg.sec.miui.com
 rad.live.com
 rad.microsoft.com
 radarsubmissions.apple.com
@@ -1069,7 +1037,6 @@ redir.metaservices.microsoft.com
 redirect.pandora.xiaomi.com
 register.xmpush.global.xiaomi.com
 rel.msn.com
-report.n.xiaomi.com
 resolver.gslb.mi-idc.com
 resolver.mi.xiaomi.com
 resolver.msg.global.xiaomi.net
@@ -1123,7 +1090,6 @@ search.miui.com
 searchads.apple.com
 searchads.apple.com.edgesuite.net
 searchads.lb-apple.com.akadns.net
-sec-cdn.static.intl.xiaomi.net
 sec-cdn.static.xiaomi.net
 sec.resource.xiaomi.net
 secure.report.iss.xiaomi.com
@@ -1134,10 +1100,8 @@ securemetrics.v.aaplimg.com
 securemvt.apple.com
 securemvt.v.aaplimg.com
 self-events-data.trafficmanager.net
-sentry.be.xiaomi.com
 sentry.pay.xiaomi.com
 sentry.pt.xiaomi.com
-sentry.sec.miui.com
 sg-ad-lgsmartad-com.aws-prd.net
 sg-info-lgsmartad-com.aws-prd.net
 sg-rdx2-lgtvsdp-com.aws-prd.net
@@ -1161,7 +1125,6 @@ smoot-feedback.v.aaplimg.com
 sn-ad-lgsmartad-com.aws-prd.net
 sn-info-lgsmartad-com.aws-prd.net
 sn-rdx2-lgtvsdp-com.aws-prd.net
-spo.nel.measure.office.net.homeonair.net
 spynet2.microsoft.com
 spynetalt.microsoft.com
 sr-ad-lgsmartad-com.aws-prd.net
@@ -1174,11 +1137,7 @@ ss-telemetry.servicebus.windows.net
 ssp-prod-eastus-nonmutt.trafficmanager.net
 ssp.xiaomi.com
 ssw.live.com
-staging-analyze.pt.xiaomi.com
-staging.api.zhuti.n.xiaomi.com
-staging.appapi.n.xiaomi.com
 staging.market.n.xiaomi.com
-staging.stat.pt.xiaomi.com
 stat.miui.com
 stat.pandora.xiaomi.com
 stat.www.xiaomi.com
@@ -1192,7 +1151,6 @@ statsfe2.ws.microsoft.com
 statusapi.micloud.xiaomi.net
 stjjp.msn.com
 stocks-analytics-events.apple.com
-streamback.ff.avast.sec.miui.com
 supportmetrics.apple.com
 supportmetrics.v.aaplimg.com
 sv-ad-lgsmartad-com.aws-prd.net
@@ -1220,7 +1178,6 @@ t5.market.xiaomi.com
 t7.market.xiaomi.com
 td-rdx2-lgtvsdp-com.aws-prd.net
 teams-events-data.trafficmanager.net
-teams.nel.measure.office.net.homeonair.net
 telecommandsvc.microsoft.com
 telem-edge.smartscreen.microsoft.com
 telemetry-lcp.trafficmanager.net
@@ -1230,7 +1187,6 @@ telemetry.microsoft.us
 telemetry.urs.microsoft.com
 telemetry.visualstudio.microsoft.com
 telemetrycollector.microsoft.com
-test.admin.xmpush.xiaomi.com
 testit.miui.com
 tg-ad-lgsmartad-com.aws-prd.net
 tg-info-lgsmartad-com.aws-prd.net
@@ -1246,16 +1202,7 @@ thinqrecommend.lgtvcommon.com
 thm.market.xiaomi.com
 time.video.ptqy.gitv.tv
 tj-rdx2-lgtvsdp-com.aws-prd.net
-tj1-new.scf.pt.xiaomi.com
-tj1.master.pt.xiaomi.com
-tj1.payment.pt.xiaomi.com
-tj1.scf.pt.xiaomi.com
-tj1.staging.ins.pt.xiaomi.com
-tj1.staging.mifi.pt.xiaomi.com
-tj1.staging.nfcpay.xiaomi.com
-tj1.staging.pay.xiaomi.com
 tj1.stagingouter.pay.xiaomi.com
-tj1.test.pay.xiaomi.com
 tm-ad-lgsmartad-com.aws-prd.net
 tm-analytics-pr.trafficmanager.net
 tm-enrollment-telemetry-datacore.trafficmanager.net
