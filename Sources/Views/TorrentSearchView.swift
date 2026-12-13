@@ -114,6 +114,10 @@ struct TorrentSearchPanel: View {
                 searchBar
                 categoryChips
                 qualityChips
+                // v5.2.6: RuTracker в Safari — там вход и Cloudflare пускает,
+                // а с роутера он часто закрыт. Кнопка есть всегда: и когда
+                // раздачи нашлись, и когда «Ничего не нашлось».
+                ruTrackerButton
                 if searching {
                     HStack(spacing: 7) {
                         ProgressView().scaleEffect(0.7)
@@ -230,6 +234,61 @@ struct TorrentSearchPanel: View {
         .padding(.horizontal, 11)
         .padding(.vertical, 8)
         .glassCard(corner: 14, padding: 0)
+    }
+
+    // MARK: RuTracker в Safari
+
+    /// Запрос для RuTracker: то, что набрано в строке поиска сейчас.
+    private var ruTrackerQuery: String {
+        query.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var ruTrackerButton: some View {
+        HStack(spacing: 8) {
+            Button {
+                Haptics.tap()
+                openRuTracker()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "safari")
+                        .font(.system(size: 11, weight: .semibold))
+                    Text("Открыть в RuTracker")
+                        .font(.system(size: 11, weight: .semibold))
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 8, weight: .bold))
+                        .opacity(0.75)
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 6)
+                .foregroundStyle(accent)
+                .glassPill(tint: accent)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(ruTrackerQuery.isEmpty
+                                ? "Открыть RuTracker в Safari"
+                                : "Открыть RuTracker в Safari с запросом \(ruTrackerQuery)")
+            Spacer(minLength: 4)
+            Text(ruTrackerQuery.isEmpty ? "главная страница" : "поиск «\(ruTrackerQuery.prefix(18))»")
+                .font(.system(size: 9))
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+        }
+    }
+
+    /// Открывает RuTracker в системном Safari: там пользователь залогинен,
+    /// а Cloudflare не считает запрос ботом, как запросы с роутера.
+    private func openRuTracker() {
+        let text = ruTrackerQuery
+        let url: URL?
+        if text.isEmpty {
+            url = URL(string: "https://rutracker.org/forum/index.php")
+        } else {
+            var components = URLComponents(string: "https://rutracker.org/forum/tracker.php")
+            components?.queryItems = [URLQueryItem(name: "nm", value: text)]
+            url = components?.url
+        }
+        guard let url else { return }
+        UIApplication.shared.open(url)
     }
 
     private var categoryChips: some View {

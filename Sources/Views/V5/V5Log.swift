@@ -52,6 +52,50 @@ struct V5MergedRow: Identifiable {
 }
 
 extension V5MergedRow {
+    /// Время отклика числом. AdGuard Home отдаёт `elapsedMs` строкой
+    /// (`"0.734819"` — секунды, умноженные на 1000), а соединения xray_sr
+    /// и NextDNS замера не дают вовсе.
+    var elapsedValue: Double? {
+        guard let raw = elapsed?.trimmingCharacters(in: .whitespaces), !raw.isEmpty else {
+            return nil
+        }
+        return Double(raw.replacingOccurrences(of: ",", with: "."))
+    }
+
+    /// «0.8 мс», «14 мс», «1.2 с» — коротко, без выдуманных нулей:
+    /// нет замера — нет и подписи.
+    var elapsedLabel: String? {
+        guard let value = elapsedValue else { return nil }
+        return Self.formatElapsed(value)
+    }
+
+    static func formatElapsed(_ value: Double) -> String {
+        if value <= 0 { return "0 мс" }
+        if value < 0.1 { return "<0.1 мс" }
+        if value < 1 { return String(format: "%.1f мс", value) }
+        if value < 1000 { return "\(Int(value.rounded())) мс" }
+        return String(format: "%.1f с", value / 1000)
+    }
+
+    /// Цвет задержки: до миллисекунды — нейтральный, чтобы строка не пестрела;
+    /// дальше зелёный → оранжевый → красный.
+    var elapsedTint: Color {
+        guard let value = elapsedValue else { return .secondary }
+        if value < 1 { return .secondary }
+        if value < 50 { return .green }
+        if value < 150 { return .orange }
+        return .red
+    }
+
+    /// Тип записи или соединение с улицы — правая подпись строки.
+    var detailText: String? {
+        if let connection, !connection.isEmpty { return connection }
+        if let qtype, !qtype.isEmpty { return qtype }
+        return nil
+    }
+}
+
+extension V5MergedRow {
     /// Строка общей ленты из запроса Flint 4. Одна на ленту, карточку запроса
     /// и личный журнал устройства — чтобы правило, протокол и «ответ за»
     /// выглядели одинаково везде.
@@ -899,15 +943,26 @@ struct LogV5View: View {
                     .font(.system(size: 10).monospacedDigit())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                if let connection = row.connection {
-                    Text(connection)
-                        .font(.system(size: 8.5, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                } else if let qtype = row.qtype, !qtype.isEmpty {
-                    Text(qtype)
-                        .font(.system(size: 8.5, weight: .semibold))
-                        .foregroundStyle(.tertiary)
+                // v5.2.6: время отклика прямо в строке — «0.8 мс · A».
+                // У соединений xray_sr замера нет, поэтому там только «TCP :443».
+                HStack(spacing: 3) {
+                    if let latency = row.elapsedLabel {
+                        Text(latency)
+                            .font(.system(size: 8.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(row.elapsedTint)
+                            .lineLimit(1)
+                    }
+                    if let detail = row.detailText {
+                        if row.elapsedLabel != nil {
+                            Text("·")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(.quaternary)
+                        }
+                        Text(detail)
+                            .font(.system(size: 8.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                    }
                 }
             }
         }
@@ -1048,7 +1103,7 @@ struct V5LogDetailSheet: View {
                 InfoRow(name: "Протокол", value: proto)
             }
             if let elapsed = elapsedText {
-                InfoRow(name: "Ответ за", value: elapsed, mono: true)
+                InfoRow(name: "Ответ за", value: elapsed, tint: row.elapsedTint, mono: true)
             }
             if let upstream = row.upstream, !upstream.isEmpty {
                 InfoRow(name: "Upstream", value: upstream, mono: true)
@@ -1064,9 +1119,11 @@ struct V5LogDetailSheet: View {
     }
 
     private var elapsedText: String? {
-        guard let raw = row.elapsed, !raw.isEmpty else { return nil }
-        guard let value = Double(raw) else { return raw }
-        return String(format: "%.1f мс", value)
+        guard let raw = row.elapsed?.trimmingCharacters(in: .whitespaces), !raw.isEmpty else {
+            return nil
+        }
+        guard let value = row.elapsedValue else { return raw }
+        return V5MergedRow.formatElapsed(value)
     }
 
     // MARK: - Ответы DNS
