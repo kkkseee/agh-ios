@@ -381,8 +381,19 @@ struct HomeEvent: Decodable, Identifiable, Hashable {
     var title: String
     var detail: String
     var icon: String
+    /// v5.2.7: уровень события из ленты на SSD — info / warn / critical / ok.
+    var level: String?
+    /// v5.2.7: кто записал событие (watch_net, notify-build, app, legacy…).
+    var source: String?
     var id: String { "\(ts)-\(title)-\(detail)" }
     var date: Date { Date(timeIntervalSince1970: TimeInterval(ts)) }
+
+    /// Уровень с разумным значением по умолчанию: сервер шлёт его всегда,
+    /// но старые ответы его не знали.
+    var eventLevel: String {
+        let value = (level ?? "").lowercased()
+        return ["info", "warn", "critical", "ok"].contains(value) ? value : "info"
+    }
 
     var tint: String {
         switch kind {
@@ -392,9 +403,10 @@ struct HomeEvent: Decodable, Identifiable, Hashable {
         case "preset": return "orange"
         case "backup": return "indigo"
         case "files": return "green"
-        case "pc": return "gray"
+        case "pc", "pc_rescue": return "gray"
         case "qos": return "pink"
         case "ports": return "red"
+        case "network", "wifi", "services", "builds", "security", "system": return "blue"
         default: return "secondary"
         }
     }
@@ -405,6 +417,13 @@ struct EventsResponse: Decodable {
     var count: Int?
     var events: [HomeEvent]?
     var error: String?
+    /// v5.2.7: есть ли ещё более старые события за последней строкой.
+    var hasMore: Bool?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, count, events, error
+        case hasMore = "has_more"
+    }
 }
 
 // MARK: - Логи ошибок

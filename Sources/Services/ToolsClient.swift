@@ -793,12 +793,39 @@ final class ToolsClient: ObservableObject {
         } catch { fail("preset", error); Haptics.error(); return false }
     }
 
-    func loadEvents() async {
-        isLoadingEvents = true
-        defer { isLoadingEvents = false }
+    @Published var eventsHasMore = false
+    @Published var eventsLoadingMore = false
+
+    /// v5.2.7: лента с фильтрами и пагинацией. Сервер (`/cgi-bin/events`)
+    /// сам отбирает по категории, периоду, дате и поиску, а `before_ts`
+    /// отдаёт следующую страницу — так телефон не тянет 90 дней сразу.
+    func loadEvents(limit: Int = 120, kind: String = "all", q: String = "",
+                    days: Int = 0, date: String = "", beforeTs: Int? = nil,
+                    append: Bool = false) async {
+        if append { eventsLoadingMore = true } else { isLoadingEvents = true }
+        defer {
+            if append { eventsLoadingMore = false } else { isLoadingEvents = false }
+        }
+        var parts = ["limit=\(limit)", "kind=\(kind)"]
+        let needle = q.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !needle.isEmpty,
+           let escaped = needle.addingPercentEncoding(withAllowedCharacters: .alphanumerics) {
+            parts.append("q=\(escaped)")
+        }
+        if days > 0 { parts.append("days=\(days)") }
+        if !date.isEmpty { parts.append("date=\(date)") }
+        if let beforeTs, beforeTs > 0 { parts.append("before_ts=\(beforeTs)") }
         do {
-            let res = try await get(EventsResponse.self, "/cgi-bin/events?limit=80")
-            events = res.events ?? []
+            let res = try await get(EventsResponse.self,
+                                    "/cgi-bin/events?" + parts.joined(separator: "&"))
+            let fresh = res.events ?? []
+            if append {
+                let known = Set(events.map(\.id))
+                events.append(contentsOf: fresh.filter { !known.contains($0.id) })
+            } else {
+                events = fresh
+            }
+            eventsHasMore = res.hasMore ?? false
         } catch { fail("events", error) }
     }
 
@@ -806,6 +833,7 @@ final class ToolsClient: ObservableObject {
         do {
             _ = try await post(EventsResponse.self, "/cgi-bin/events", ["action": "clear"])
             events = []
+            eventsHasMore = false
         } catch { fail("events_clear", error) }
     }
 
