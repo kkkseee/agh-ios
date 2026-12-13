@@ -62,6 +62,20 @@ enum V5JournalFeed {
             .max { ($0.last_seen_ts ?? 0) < ($1.last_seen_ts ?? 0) }
     }
 
+    /// Устройство с улицы, которое открывало домен в те же пять секунд.
+    static func nearestStreetID(domain: String, at date: Date?,
+                                conns: [String: [(ts: Double, id: String)]]) -> String? {
+        guard let date, let list = conns[domain] else { return nil }
+        let ts = date.timeIntervalSince1970
+        var best: (delta: Double, id: String)? = nil
+        for item in list {
+            let delta = abs(item.ts - ts)
+            guard delta <= 5 else { continue }
+            if best == nil || delta < best!.delta { best = (delta, item.id) }
+        }
+        return best?.id
+    }
+
     static func build(client: AGHClient,
                       tools: ToolsClient,
                       nextdns: NextDNSClient,
@@ -77,6 +91,18 @@ enum V5JournalFeed {
         var streetByID: [String: StreetClient] = [:]
         for item in client.streetClients { streetByID[item.id] = item }
 
+        // v5.2.5: соединения xray_sr по домену — чтобы запрос DNS с localhost
+        // уходил тому устройству с улицы, которое в этот момент открывало
+        // этот же домен, а не «первому попавшемуся» клиенту.
+        var connsByDomain: [String: [(ts: Double, id: String)]] = [:]
+        for item in client.streetDomains {
+            guard let ts = item.ts else { continue }
+            let rawEmail = (item.email ?? "").trimmingCharacters(in: .whitespaces)
+            guard !rawEmail.isEmpty else { continue }
+            connsByDomain[item.domain.lowercased(), default: []]
+                .append((Double(ts), rawEmail))
+        }
+
         // --- 1. Flint 4 (AdGuard Home) -------------------------------------
         // Домены строк, привязанных к улице: по ним склеиваем соединения xray_sr.
         var streetDNSIndex: [String: [Int]] = [:]
@@ -84,11 +110,16 @@ enum V5JournalFeed {
         for item in flintItems {
             var row = V5MergedRow.flint(item, client: client)
             if isLoopback(item.client) {
-                if let owner {
-                    row.device = owner.name
-                    row.deviceID = "street|\(owner.id)"
+                // Кому принадлежит запрос: устройству, которое открывало этот
+                // домен в те же 5 секунд, иначе — активному клиенту с улицы.
+                let nearID = nearestStreetID(domain: row.domain.lowercased(),
+                                             at: row.date, conns: connsByDomain)
+                let near = nearID.flatMap { streetByID[$0] }
+                if let street = near ?? owner {
+                    row.device = street.name
+                    row.deviceID = "street|\(street.id)"
                     row.source = "С улицы"
-                    let ip = (owner.source_ip ?? "").trimmingCharacters(in: .whitespaces)
+                    let ip = (street.source_ip ?? "").trimmingCharacters(in: .whitespaces)
                     row.ip = ip.isEmpty ? nil : ip
                 } else {
                     row.device = localDeviceName
@@ -130,8 +161,12 @@ enum V5JournalFeed {
                     if best == nil || delta < best!.delta { best = (index, delta) }
                 }
                 if let best {
-                    usedDNS.insert(best.index)
-                    continue
+                    // Это тот же запрос, только если DNS-строка привязана
+                    // к этому же устройству — иначе показываем оба.
+                    if result.rows[best.index].deviceID == "street|\(clientID)" {
+                        usedDNS.insert(best.index)
+                        continue
+                    }
                 }
             }
 

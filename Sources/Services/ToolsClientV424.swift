@@ -25,29 +25,66 @@ extension ToolsClient {
     }
 
     /// Новый UUID с именем устройства («iPhone девушки»).
+    /// v5.2.5: имя для журнала, имя ссылки в клиенте, транспорт и 7 разрешений.
     @discardableResult
-    func addVlessDevice(name: String) async -> Bool {
+    func addVlessDevice(name: String, linkName: String = "", transport: String = "xhttp",
+                        preset: String = "friend", perms: VLESSPerms? = nil) async -> Bool {
         let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard clean.count >= 1 else {
-            lastError = "нужно имя устройства"
+            lastError = "нужно имя для журнала"
             return false
         }
+        let link = linkName.trimmingCharacters(in: .whitespacesAndNewlines)
+        var body: [String: Any] = ["action": "add_device", "name": clean,
+                                   "transport": transport, "preset": preset]
+        if !link.isEmpty { body["link_name"] = link }
+        if let perms { body["perms"] = perms.dict }
         vlessWorking = true
         defer { vlessWorking = false }
         do {
             let res = try await post(VLESSDeviceResult.self, "/cgi-bin/vless_gen",
-                                     ["action": "add_device", "name": clean],
-                                     timeout: 60)
+                                     body, timeout: 70)
             if res.ok == false {
-                lastError = res.error ?? "устройство не добавилось"
+                lastError = res.error ?? "ссылка не создалась"
                 Haptics.error()
+                await loadVlessDevices()
                 return false
             }
-            message = "Устройство «\(res.name ?? clean)» добавлено"
+            message = "Ссылка «\(res.name ?? clean)» создана"
             Haptics.success()
             await loadVlessDevices()
             return true
         } catch { fail("vless_add", error); Haptics.error(); return false }
+    }
+
+    /// Переключить разрешения ссылки: роутер сразу пересобирает правила xray
+    /// и перезапускает вход на пару секунд.
+    @discardableResult
+    func updateVlessDevice(_ device: VLESSDevice, perms: VLESSPerms,
+                           name: String? = nil, linkName: String? = nil) async -> Bool {
+        let newName = (name ?? device.name).trimmingCharacters(in: .whitespacesAndNewlines)
+        let newLink = (linkName ?? device.linkName ?? device.name)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        var body: [String: Any] = ["action": "update_perms", "email": device.email,
+                                   "perms": perms.dict]
+        if !newName.isEmpty { body["name"] = newName }
+        if !newLink.isEmpty { body["link_name"] = newLink }
+        vlessWorking = true
+        defer { vlessWorking = false }
+        do {
+            let res = try await post(VLESSDeviceResult.self, "/cgi-bin/vless_gen",
+                                     body, timeout: 70)
+            if res.ok == false {
+                lastError = res.error ?? "разрешения не применились"
+                Haptics.error()
+                await loadVlessDevices()
+                return false
+            }
+            message = "Разрешения «\(res.name ?? device.name)» сохранены"
+            Haptics.success()
+            await loadVlessDevices()
+            return true
+        } catch { fail("vless_perms", error); Haptics.error(); return false }
     }
 
     @discardableResult
