@@ -152,6 +152,18 @@ enum EventCatalog {
         }
     }
 
+    /// Сервер присылает SF-символ вместе с событием; если такого символа нет
+    /// в системе, показываем нейтральный кружок, а не пустое место.
+    static func symbol(_ name: String) -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "circle" }
+        #if canImport(UIKit)
+        return UIImage(systemName: trimmed) != nil ? trimmed : "circle"
+        #else
+        return trimmed
+        #endif
+    }
+
     static func levelTint(_ level: String) -> Color {
         switch level {
         case "critical": return .red
@@ -201,7 +213,6 @@ struct EventsTimelineView: View {
     @State private var search = ""
     @State private var selected: HomeEvent?
     @State private var confirmClear = false
-    @State private var reloadTick = 0
 
     private var accent: Color { theme.accent ?? Color(red: 0.95, green: 0.60, blue: 0.25) }
 
@@ -242,7 +253,7 @@ struct EventsTimelineView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Button {
-                            reloadTick += 1
+                            Task { await reload() }
                         } label: {
                             Label("Обновить", systemImage: "arrow.clockwise")
                         }
@@ -455,7 +466,7 @@ struct EventsTimelineView: View {
             selected = event
         } label: {
             HStack(alignment: .top, spacing: 10) {
-                Image(systemName: event.icon.isEmpty ? "circle" : event.icon)
+                Image(systemName: EventCatalog.symbol(event.icon))
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(EventCatalog.levelTint(event.eventLevel))
                     .frame(width: 30, height: 30)
@@ -631,7 +642,7 @@ struct EventDetailSheet: View {
 
     private var header: some View {
         HStack(alignment: .top, spacing: 12) {
-            Image(systemName: event.icon.isEmpty ? "circle" : event.icon)
+            Image(systemName: EventCatalog.symbol(event.icon))
                 .font(.system(size: 18, weight: .semibold))
                 .foregroundStyle(EventCatalog.levelTint(event.eventLevel))
                 .frame(width: 46, height: 46)
