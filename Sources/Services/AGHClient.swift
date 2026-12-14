@@ -66,6 +66,19 @@ final class AGHClient: ObservableObject {
     @Published var streetClients: [StreetClient] = []
     @Published var streetDomains: [StreetDomain] = []
     @Published var isLoadingStreet = false
+    // MARK: v5.3.2: маршрут и реальный выходной IP (`cgi-bin/route_map`)
+    /// Сопоставление домена с правилом, группой и узлом — по домену запроса.
+    @Published var routeMatches: [String: RouteMatch] = [:]
+    /// Состояние групп OpenClash из последнего ответа (узлы и их выходные IP).
+    @Published var routeGroups: [String: RouteTargetInfo] = [:]
+    /// Внешний IP МТС (DIRECT) из последнего ответа.
+    @Published var routeDirectIP: String?
+    /// Когда по каждому домену последний раз спрашивали роутер.
+    private var routeMapLoadedAt: [String: Date] = [:]
+    /// Какие домены уже в запросе — чтобы не дублировать загрузку с двух экранов.
+    private var routeMapInFlight: Set<String> = []
+    /// Ответ route_map живёт минуту: узел может смениться, а IP МТС — тем более.
+    static let routeMapTTL: TimeInterval = 60
     /// Когда последний раз тянули имена устройств с роутера.
     private var lastRouterNamesLoad = Date.distantPast
     private var lastTempPrune = Date.distantPast
@@ -494,6 +507,47 @@ final class AGHClient: ObservableObject {
         }
         if let c = decoded.clients { self.streetClients = c }
         if let d = decoded.domains { self.streetDomains = d }
+    }
+
+    // MARK: - v5.3.2: маршрут запроса и реальный выходной IP
+
+    /// Маршрут домена из кэша: что показать в карточке без ожидания сети.
+    func routeMatch(for domain: String) -> RouteMatch? {
+        routeMatches[domain.lowercased()]
+    }
+
+    /// Спросить роутер, куда уйдёт этот домен, и какой у узла реальный выходной IP.
+    /// Кэш минуту: узел может смениться, а внешний IP МТС — тем более. `force`
+    /// нужен кнопке «Обновить».
+    func loadRouteMap(for domain: String, force: Bool = false) async {
+        let key = domain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !key.isEmpty else { return }
+        if !force, let at = routeMapLoadedAt[key],
+           Date().timeIntervalSince(at) < Self.routeMapTTL { return }
+        if routeMapInFlight.contains(key) { return }
+        routeMapInFlight.insert(key)
+        defer { routeMapInFlight.remove(key) }
+
+        let baseRouter = (config?.routerURL.isEmpty == false ? config?.routerURL : nil) ?? "http://192.168.8.1"
+        let clean = RouteManager.shared.rewrite(baseRouter)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        guard var comp = URLComponents(string: "\(clean):8089/cgi-bin/route_map") else { return }
+        var items = [URLQueryItem(name: "domain", value: key)]
+        if force { items.append(URLQueryItem(name: "refresh", value: "1")) }
+        comp.queryItems = items
+        guard let url = comp.url else { return }
+        guard let (data, resp) = try? await session.data(from: url),
+              let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+              let decoded = try? JSONDecoder().decode(RouteMapResponse.self, from: data),
+              decoded.ok == true else {
+            return
+        }
+        if let groups = decoded.groups { self.routeGroups = groups }
+        if let direct = decoded.direct { self.routeDirectIP = direct.exitIP }
+        if let match = decoded.match {
+            self.routeMatches[key] = match
+        }
+        routeMapLoadedAt[key] = Date()
     }
 
     func openLiveLog(forIP ip: String, name: String) {

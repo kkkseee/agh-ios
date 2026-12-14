@@ -1229,6 +1229,10 @@ struct V5LogDetailSheet: View {
 
     let row: V5MergedRow
 
+    /// v5.3.2: замер выходного IP идёт своим ходом — кнопка «обновить» и надпись
+    /// «обновляется…» должны быть живыми, поэтому состояние здесь.
+    @State private var routeRefreshing = false
+
     private var accent: Color { theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49) }
     private var tracker: TrackerInfo? { TrackerLookup.find(row.domain) }
 
@@ -1237,6 +1241,9 @@ struct V5LogDetailSheet: View {
             ScrollView {
                 VStack(spacing: 10) {
                     headCard
+                    if row.source != "NextDNS" {
+                        routeCard
+                    }
                     detailsCard
                     if !row.answers.isEmpty {
                         answersCard
@@ -1260,6 +1267,64 @@ struct V5LogDetailSheet: View {
             }
         }
         .presentationDetents([.medium, .large])
+        .task {
+            // Маршрут и настоящий выходной IP — только у домашних запросов
+            // и «с улицы»: у NextDNS трафик идёт мимо OpenClash.
+            guard row.source != "NextDNS" else { return }
+            await client.loadRouteMap(for: row.domain)
+        }
+    }
+
+    // MARK: - Маршрут и выходной IP
+
+    private var route: RouteMatch? { client.routeMatch(for: row.domain) }
+
+    /// «DIRECT · МТС» или «YouTube → Albania-AWG» и адрес, с которого этот
+    /// узел сейчас выходит в интернет. Строка одна на все экраны журнала.
+    private var routeCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                ToolSectionHeader(title: "Маршрут и выход", icon: "arrow.triangle.branch",
+                                  tint: .purple)
+                Spacer(minLength: 4)
+                Button {
+                    Haptics.tap()
+                    Task {
+                        routeRefreshing = true
+                        await client.loadRouteMap(for: row.domain, force: true)
+                        routeRefreshing = false
+                    }
+                } label: {
+                    Image(systemName: routeRefreshing ? "arrow.triangle.2.circlepath" : "arrow.clockwise")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .disabled(routeRefreshing)
+                .accessibilityLabel("Обновить маршрут и выходной IP")
+            }
+            if let route {
+                InfoRow(name: "Маршрут", value: route.routeTitle, tint: route.isRejected ? .red : (route.isDirect ? .green : .primary), mono: true)
+                if !route.isRejected {
+                    InfoRow(name: "Выходной IP", value: exitText(route), tint: route.exitIP == nil ? .secondary : .primary, mono: true)
+                }
+                if let chain = route.chainTitle {
+                    InfoRow(name: "Цепочка", value: chain, tint: .secondary, mono: true)
+                }
+                if let rule = route.rule, !rule.isEmpty {
+                    InfoRow(name: "Правило", value: rule, tint: .secondary, mono: true)
+                }
+            } else {
+                InfoRow(name: "Маршрут", value: "Запрашиваю…", tint: .secondary)
+            }
+        }
+        .padding(12)
+        .glassCard(corner: 18, tint: .purple, padding: 0)
+    }
+
+    private func exitText(_ route: RouteMatch) -> String {
+        if let ip = route.exitIP, !ip.isEmpty { return ip }
+        return routeRefreshing ? "обновляется…" : "—"
     }
 
     // MARK: - Шапка

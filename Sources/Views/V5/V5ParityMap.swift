@@ -213,6 +213,7 @@ struct ParityMapV5View: View {
             ParityItem(group: "Журнал", title: "«Почему так?» по домену", old: "Журнал · меню", new: "Журнал · меню строки (Все и Flint 4)", status: .ready),
             ParityItem(group: "Журнал", title: "Маршрут в 1 тап", old: "Журнал · меню", new: "Журнал · меню строки (Все и Flint 4)", status: .ready),
             ParityItem(group: "Журнал", title: "Временное разрешение на 15 минут", old: "Журнал · меню", new: "Журнал · карточка запроса", status: .ready),
+            ParityItem(group: "Журнал", title: "Маршрут и реальный выходной IP в карточке", old: "не было", new: "Журнал · карточка запроса: «Маршрут» и «Выходной IP» (cgi-bin/route_map)", status: .ready),
             ParityItem(group: "Журнал", title: "Даты, «ещё 500», правило в общей ленте", old: "Журнал · Flint 4", new: "Журнал · Все: чипы дат, «Показать ещё 500», правило", status: .ready),
             ParityItem(group: "Журнал", title: "Чип источника записи с числом", old: "не было", new: "Журнал · Все: чипы «Flint 4 N · NextDNS M»", status: .ready),
 
