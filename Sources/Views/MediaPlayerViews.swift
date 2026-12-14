@@ -812,8 +812,6 @@ struct NowPlayingView: View {
                     .lineLimit(1)
             }
 
-            Spacer(minLength: 6)
-
             Button {
                 Haptics.select()
                 if let item = player.current { library.toggleFavorite(item) }
