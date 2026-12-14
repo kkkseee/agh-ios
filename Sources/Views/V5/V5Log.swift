@@ -245,6 +245,26 @@ enum V5LogDayFilter: Equatable, Hashable {
     }
 }
 
+/// v5.2.8: что показывать в ленте — всё, только блокировки или только разрешённые.
+/// Один выбор вместо двух флагов: одновременно «блокировки» и «разрешённые»
+/// не имеют смысла, а третий чип в ряду быстрых фильтров должен быть
+/// взаимоисключающим с «Только блокировки».
+enum V5LogTrafficFilter: Hashable {
+    case all
+    case blocked
+    case allowed
+
+    /// Подходит ли строка под фильтр. `V5MergedRow.blocked` — уже готовый
+    /// признак блокировки от источника (Flint 4, NextDNS или правило AGH).
+    func matches(_ row: V5MergedRow) -> Bool {
+        switch self {
+        case .all: return true
+        case .blocked: return row.blocked
+        case .allowed: return !row.blocked
+        }
+    }
+}
+
 /// Кэш собранной ленты — только для того, чтобы не строить её пять раз за кадр.
 private final class V5MergedCache {
     var key = ""
@@ -264,7 +284,7 @@ struct LogV5View: View {
     @AppStorage("v5_log_live") private var isLive = true
     @AppStorage("v5_log_query") private var search = ""
 
-    @State private var onlyBlocked = false
+    @State private var logFilter: V5LogTrafficFilter = .all
     @State private var dateFilter: V5LogDayFilter = .all
     /// Календарь: выбранная в шторке дата (до нажатия «Показать»).
     @State private var showDayPicker = false
@@ -333,15 +353,18 @@ struct LogV5View: View {
         let deviceID = selectedDevice?.id
         let filtered = allRows.filter { row in
             if let deviceID, row.deviceID != deviceID { return false }
-            if onlyBlocked && !row.blocked { return false }
+            if !logFilter.matches(row) { return false }
             guard !q.isEmpty else { return true }
             return row.domain.lowercased().contains(q)
                 || row.device.lowercased().contains(q)
                 || (row.ip ?? "").contains(q)
         }
         // Для выбранного дня лимит не нужен: он уже ограничен догруженным
-        // журналом дня, а строки в List строятся лениво.
-        let limit = historyDay == nil ? visibleLimit : Int.max
+        // журналом дня, а строки в List строятся лениво. У NextDNS-устройства
+        // лимит тоже не нужен: страницы приходят по курсору, и всё догруженное
+        // должно быть видно.
+        let unlimited = historyDay != nil || selectedDevice?.kind == .nextdns
+        let limit = unlimited ? Int.max : visibleLimit
         return Array(filtered.prefix(limit))
     }
 
@@ -357,20 +380,116 @@ struct LogV5View: View {
         return !client.dayLogDone && client.dayLogLoaded > 0
     }
 
+    /// Что можно догрузить внизу ленты. Источники считаются отдельно: журнал
+    /// AdGuard Home листается страницами по 500, а NextDNS — своим курсором
+    /// профиля, и в одной его странице может не быть ни одной строки выбранного
+    /// устройства, поэтому `rows.count` к NextDNS не применим.
+    private struct LoadMoreState {
+        /// Живой журнал Flint 4: показан весь лимит, а AGH знает более старые.
+        var flint = false
+        /// Журнал выбранного дня из AdGuard Home.
+        var flintDay = false
+        /// Следующая страница профиля NextDNS по курсору.
+        var nextdns = false
+
+        var isEmpty: Bool { !flint && !flintDay && !nextdns }
+    }
+
+    private var loadMoreState: LoadMoreState {
+        var state = LoadMoreState()
+        let kind = selectedDevice?.kind
+        // Когда выбран профиль NextDNS, строки Flint 4 отфильтрованы — его
+        // журнал листается только курсором NextDNS.
+        if kind != .nextdns {
+            if historyDay != nil {
+                state.flintDay = canLoadDeeper || client.isLoadingDayLog
+            } else {
+                state.flint = canLoadMore
+            }
+        }
+        if kind == .nextdns || selectedDevice == nil {
+            // Пока API отдал курсор, следующая страница есть — даже если в этой
+            // не было записей выбранного устройства. Пока страница грузится,
+            // кнопка остаётся на месте и показывает «Загружаю…».
+            state.nextdns = nextdns.logCursor != nil || nextdns.isLoadingLogs
+        }
+        return state
+    }
+
+    private var isLoadingMore: Bool {
+        let state = loadMoreState
+        return (state.flint && client.isLoadingMoreLog)
+            || (state.flintDay && client.isLoadingDayLog)
+            || (state.nextdns && nextdns.isLoadingLogs)
+    }
+
+    private var loadMoreTitle: String {
+        if isLoadingMore { return "Загружаю…" }
+        let state = loadMoreState
+        if state.nextdns && (state.flint || state.flintDay) { return "Загрузить ещё" }
+        if state.nextdns { return "Загрузить ещё из NextDNS" }
+        if state.flintDay { return "Загрузить глубже" }
+        return "Показать ещё 500"
+    }
+
+    private var loadMoreIcon: String {
+        loadMoreState.flintDay ? "clock.arrow.circlepath" : "arrow.down.circle"
+    }
+
+    private var loadMoreCaption: String? {
+        let state = loadMoreState
+        if state.flint { return "\(rows.count) из \(allRows.count)" }
+        if state.flintDay { return "\(client.dayLogLoaded) за день" }
+        if state.nextdns { return "NextDNS" }
+        return nil
+    }
+
+    /// Одна кнопка на все источники: при «Все устройства» догружает и живой
+    /// журнал Flint 4, и следующую страницу NextDNS, не оставляя старые
+    /// страницы NextDNS за лимитом показа.
+    private func performLoadMore() {
+        let state = loadMoreState
+        guard !state.isEmpty, !isLoadingMore else { return }
+        Haptics.tap()
+        if state.flint { visibleLimit += 500 }
+        if state.nextdns && selectedDevice == nil { visibleLimit += 150 }
+        Task {
+            if state.flint { await client.loadMoreQueryLog() }
+            if state.flintDay, let day = historyDay {
+                await client.loadQueryLogDay(day, maxItems: client.dayLogLoaded + 1500)
+            }
+            if state.nextdns { await nextdns.loadMoreLogs() }
+        }
+    }
+
     private var emptyText: String {
-        if let day = historyDay, selectedDevice == nil {
+        if let selectedDevice {
+            switch logFilter {
+            case .blocked:
+                return "У устройства \(selectedDevice.name) нет блокировок в загруженных записях. Снимите фильтр или выберите другое устройство."
+            case .allowed:
+                return "У устройства \(selectedDevice.name) нет разрешённых запросов в загруженных записях. Снимите фильтр или догрузите журнал кнопкой ниже."
+            case .all:
+                if selectedDevice.kind == .nextdns, nextdns.logCursor != nil {
+                    return "В этой странице журнала NextDNS записей устройства \(selectedDevice.name) нет — они могут быть глубже. Догрузите журнал кнопкой ниже."
+                }
+                return "У устройства \(selectedDevice.name) нет событий в загруженных записях. Обновите журнал или выберите другое устройство."
+            }
+        }
+        if let day = historyDay {
             if client.isLoadingDayLog {
                 return "Догружаю журнал за \(V5LogDayFilter.longTitle(day))… просмотрено \(client.dayLogScanned) записей."
             }
             return "За \(V5LogDayFilter.longTitle(day)) в журнале AdGuard Home записей нет: он держит только последние записи в памяти, и эта дата уже за их границей."
         }
-        if let selectedDevice {
-            if onlyBlocked {
-                return "У устройства \(selectedDevice.name) нет блокировок в загруженных записях. Снимите фильтр или выберите другое устройство."
-            }
-            return "У устройства \(selectedDevice.name) нет событий в загруженных записях. Обновите журнал или выберите другое устройство."
+        switch logFilter {
+        case .all:
+            return "Пока пусто: журналы загружаются при открытии вкладки."
+        case .blocked:
+            return "В загруженных записях нет блокировок. Снимите фильтр «Только блокировки»."
+        case .allowed:
+            return "В загруженных записях нет разрешённых запросов. Снимите фильтр «Только разрешённые»."
         }
-        return "Пока пусто: журналы загружаются при открытии вкладки."
     }
 
     /// Смена любого из значений перезапускает цикл опроса; уход с экрана
@@ -474,49 +593,27 @@ struct LogV5View: View {
                                 }
                         }
 
-                        if let day = historyDay {
-                            if canLoadDeeper {
-                                Button {
-                                    Haptics.tap()
-                                    Task { await client.loadQueryLogDay(day, maxItems: client.dayLogLoaded + 1500) }
-                                } label: {
-                                    HStack(spacing: 6) {
-                                        Image(systemName: "clock.arrow.circlepath")
-                                            .font(.system(size: 12, weight: .semibold))
-                                        Text(client.isLoadingDayLog ? "Догружаю…" : "Загрузить глубже")
-                                            .font(.system(size: 12, weight: .semibold))
-                                        Spacer(minLength: 0)
-                                        Text("\(client.dayLogLoaded) за день")
+                        if !loadMoreState.isEmpty {
+                            Button {
+                                performLoadMore()
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: loadMoreIcon)
+                                        .font(.system(size: 12, weight: .semibold))
+                                    Text(loadMoreTitle)
+                                        .font(.system(size: 12, weight: .semibold))
+                                    Spacer(minLength: 0)
+                                    if let caption = loadMoreCaption {
+                                        Text(caption)
                                             .font(.system(size: 10).monospacedDigit())
                                             .foregroundStyle(.secondary)
                                     }
-                                    .foregroundStyle(accent)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .disabled(client.isLoadingDayLog)
-                            }
-                        } else if canLoadMore {
-                            Button {
-                                Haptics.tap()
-                                visibleLimit += 500
-                                Task { await client.loadMoreQueryLog() }
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: "arrow.down.circle")
-                                        .font(.system(size: 12, weight: .semibold))
-                                    Text(client.isLoadingMoreLog ? "Загружаю…" : "Показать ещё 500")
-                                        .font(.system(size: 12, weight: .semibold))
-                                    Spacer(minLength: 0)
-                                    Text("\(rows.count) из \(allRows.count)")
-                                        .font(.system(size: 10).monospacedDigit())
-                                        .foregroundStyle(.secondary)
                                 }
                                 .foregroundStyle(accent)
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .disabled(client.isLoadingMoreLog)
+                            .disabled(isLoadingMore)
                         }
                     }
                 }
@@ -754,12 +851,16 @@ struct LogV5View: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 V5Chip(title: "Все события", icon: "square.stack.3d.up", tint: accent,
-                       active: !onlyBlocked) {
-                    onlyBlocked = false
+                       active: logFilter == .all) {
+                    logFilter = .all
                 }
                 V5Chip(title: "Только блокировки", icon: "hand.raised.fill", tint: .red,
-                       active: onlyBlocked) {
-                    onlyBlocked = true
+                       active: logFilter == .blocked) {
+                    logFilter = .blocked
+                }
+                V5Chip(title: "Только разрешённые", icon: "checkmark.shield.fill", tint: .green,
+                       active: logFilter == .allowed) {
+                    logFilter = .allowed
                 }
 
                 Divider().frame(height: 16).opacity(0.35)

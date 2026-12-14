@@ -71,6 +71,12 @@ final class NextDNSClient: ObservableObject {
     private var logLiveFailures = 0
     /// Сколько записей держим в живом журнале, чтобы память не росла бесконечно.
     private let liveLogLimit = 800
+    /// Сколько записей человек догрузил сам кнопкой «Загрузить ещё».
+    /// Живой опрос обрезает журнал по `logKeepLimit` = догруженное + живой запас:
+    /// иначе следующая же тихая вставка новых записей отрезала бы догруженные
+    /// старые страницы, и они «исчезали» бы с экрана.
+    private var manualLogLimit = 0
+    private var logKeepLimit: Int { manualLogLimit + liveLogLimit }
 
     // MARK: - Списки
     @Published var denylist: [NextDNSListEntry] = []
@@ -469,6 +475,7 @@ final class NextDNSClient: ObservableObject {
         logs = []
         logCursor = nil
         logLiveFailures = 0
+        manualLogLimit = 0
         await loadLogs(nextPage: false)
     }
 
@@ -516,8 +523,8 @@ final class NextDNSClient: ObservableObject {
             let idx = merged.firstIndex { ($0.date ?? .distantPast) < itemDate } ?? merged.count
             merged.insert(item, at: idx)
         }
-        if merged.count > liveLogLimit {
-            merged = Array(merged.prefix(liveLogLimit))
+        if merged.count > logKeepLimit {
+            merged = Array(merged.prefix(logKeepLimit))
         }
         logs = merged
     }
@@ -569,6 +576,8 @@ final class NextDNSClient: ObservableObject {
                 // Живой режим мог уже вставить свежие записи — не дублируем их страницей.
                 let known = Set(logs.map { $0.liveKey })
                 logs.append(contentsOf: items.filter { !known.contains($0.liveKey) })
+                // Догруженное живёт до следующего полного сброса журнала.
+                manualLogLimit = max(manualLogLimit, logs.count)
             } else {
                 logs = items
             }
