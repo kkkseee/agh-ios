@@ -19,6 +19,11 @@ struct AdGuardHomeManagerApp: App {
                 .environmentObject(tools)
                 .environmentObject(route)
                 .preferredColorScheme(theme.colorScheme)
+                // v5.3.0: aghmanager://log|home|media|more|events — сразу нужная
+                // вкладка; из «Команд» и LiveContainer это одна ссылка.
+                .onOpenURL { url in
+                    _ = AGHDeepLink.handle(url)
+                }
         }
     }
 }

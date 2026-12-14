@@ -482,51 +482,154 @@ struct MusicLibraryView: View {
     }
 
     private var tracksTab: some View {
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 10) {
-                if let error = nd.lastError {
-                    banner(error)
-                }
-
-                tracksHeader
-
-                if nd.loadingTracks && nd.allSongs.isEmpty {
-                    HStack(spacing: 8) {
-                        ProgressView().controlSize(.small)
-                        Text(nd.tracksProgress.isEmpty ? "Загружаю треки…" : nd.tracksProgress)
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 10) {
+                    if let error = nd.lastError {
+                        banner(error)
                     }
-                    .padding(.vertical, 10)
-                }
 
-                if !nd.allSongs.isEmpty {
-                    LazyVStack(spacing: 0) {
-                        ForEach(sortedTracks) { song in
-                            SongRow(song: song,
-                                    accent: accent,
-                                    highlight: player.current?.path == "nd:" + song.id) {
-                                play(sortedTracks, from: song)
-                            } onStar: {
-                                Task { await nd.setStar(songID: song.id, starred: !song.starred) }
+                    tracksHeader
+
+                    if nd.loadingTracks && nd.allSongs.isEmpty {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(nd.tracksProgress.isEmpty ? "Загружаю треки…" : nd.tracksProgress)
+                                .font(.system(size: 12))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 10)
+                    }
+
+                    if !nd.allSongs.isEmpty {
+                        if trackSort == .title {
+                            // Алфавитный список с заголовками букв: по ним
+                            // правый индекс прыгает к нужному месту.
+                            ForEach(trackSections) { section in
+                                Text(section.letter)
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundStyle(accent)
+                                    .padding(.top, 10)
+                                    .padding(.leading, 2)
+                                    .id("letter-\(section.letter)")
+                                ForEach(section.songs) { song in
+                                    songLine(song)
+                                }
                             }
-                            Divider().opacity(0.22)
+                        } else {
+                            ForEach(sortedTracks) { song in
+                                songLine(song)
+                            }
+                        }
+                    } else if !nd.loadingTracks {
+                        emptyHint("Треков нет", "Медиатека Navidrome пустая или ещё сканируется — потяни вниз, чтобы обновить.")
+                    }
+                }
+                .padding(.leading, 14)
+                // Справа оставляем полосу под алфавитный индекс, чтобы он
+                // не закрывал «•••» и статус скачивания.
+                .padding(.trailing, 26)
+                .padding(.bottom, 28)
+            }
+            .refreshable { await nd.loadAllSongs(force: true) }
+            .task { await nd.loadAllSongs() }
+            .overlay(alignment: .trailing) {
+                trackIndex(proxy)
+            }
+            .miniPlayerInset()
+        }
+    }
+
+    /// Одна строка трека с разделителем — одинаково в алфавитном списке
+    /// и в остальных сортировках.
+    @ViewBuilder
+    private func songLine(_ song: NDSong) -> some View {
+        SongRow(song: song,
+                accent: accent,
+                highlight: player.current?.path == "nd:" + song.id) {
+            play(sortedTracks, from: song)
+        } onStar: {
+            Task { await nd.setStar(songID: song.id, starred: !song.starred) }
+        }
+        Divider().opacity(0.22)
+    }
+
+    // MARK: Алфавитный индекс
+
+    private struct TrackSection: Identifiable {
+        let letter: String
+        let songs: [NDSong]
+        var id: String { letter }
+    }
+
+    /// Треки по первой букве названия: «#» — цифры, символы и всё небуквенное.
+    private var trackSections: [TrackSection] {
+        let songs = nd.allSongs.sorted {
+            $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
+        }
+        var order: [String] = []
+        var buckets: [String: [NDSong]] = [:]
+        for song in songs {
+            let letter = Self.indexLetter(song.title)
+            if buckets[letter] == nil { order.append(letter) }
+            buckets[letter, default: []].append(song)
+        }
+        return order.map { TrackSection(letter: $0, songs: buckets[$0] ?? []) }
+    }
+
+    private static func indexLetter(_ title: String) -> String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let first = trimmed.first else { return "#" }
+        let letter = String(first).uppercased()
+        let isLetter = letter.range(of: "^[A-ZА-ЯЁ]$", options: .regularExpression) != nil
+        return isLetter ? letter : "#"
+    }
+
+    /// Пока список отсортирован не по алфавиту, индекс переключает его
+    /// на «По названию (А–Я)» и прыгает к выбранной букве.
+    private func trackIndex(_ proxy: ScrollViewProxy) -> some View {
+        VStack(spacing: 0) {
+            ForEach(indexLetters, id: \.self) { letter in
+                Button {
+                    Haptics.select()
+                    if trackSort == .title {
+                        withAnimation(.easeInOut(duration: 0.22)) {
+                            proxy.scrollTo("letter-\(letter)", anchor: .top)
+                        }
+                    } else {
+                        trackSortRaw = TrackSort.title.rawValue
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                proxy.scrollTo("letter-\(letter)", anchor: .top)
+                            }
                         }
                     }
-                } else if !nd.loadingTracks {
-                    emptyHint("Треков нет", "Медиатека Navidrome пустая или ещё сканируется — потяни вниз, чтобы обновить.")
+                } label: {
+                    Text(letter)
+                        .font(.system(size: 9, weight: .bold, design: .rounded))
+                        .foregroundStyle(accent.opacity(0.85))
+                        .frame(width: 18, height: 12)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
             }
-            .padding(.horizontal, 14)
-            .padding(.bottom, 28)
         }
-        .refreshable { await nd.loadAllSongs(force: true) }
-        .task { await nd.loadAllSongs() }
-        .miniPlayerInset()
+        .padding(.vertical, 4)
+        .padding(.trailing, 1)
+        .opacity(nd.allSongs.isEmpty ? 0 : 1)
+    }
+
+    private var indexLetters: [String] {
+        var letters = trackSections.map { $0.letter }
+        if let index = letters.firstIndex(of: "#") {
+            letters.remove(at: index)
+            letters.insert("#", at: 0)
+        }
+        return letters
     }
 
     private var tracksHeader: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 10) {
             HStack(spacing: 8) {
                 Text(nd.allSongs.isEmpty ? "— треков" : "\(nd.allSongs.count) треков")
                     .font(.system(size: 12, weight: .semibold))
@@ -563,17 +666,27 @@ struct MusicLibraryView: View {
                 }
             }
 
-            HStack(spacing: 8) {
+            // Две крупные стеклянные пилюли, как в Apple Music: играть всё
+            // и перемешать всё. Акцент — в цвете темы.
+            HStack(spacing: 10) {
                 Button {
                     Haptics.select()
                     playAllTracks(shuffled: false)
                 } label: {
-                    Label("Воспроизвести все", systemImage: "play.fill")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 9)
-                        .foregroundStyle(.white)
-                        .background(accent, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    HStack(spacing: 8) {
+                        Image(systemName: "play.fill")
+                            .font(.system(size: 15, weight: .bold))
+                        Text("Играть")
+                            .font(.system(size: 16, weight: .semibold))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 13)
+                    .foregroundStyle(.white)
+                    .background {
+                        Capsule().fill(accent.opacity(0.88))
+                    }
+                    .glassPill(tint: accent, active: true)
+                    .shadow(color: accent.opacity(0.35), radius: 12, y: 4)
                 }
                 .buttonStyle(.plain)
                 .disabled(nd.allSongs.isEmpty)
@@ -582,12 +695,20 @@ struct MusicLibraryView: View {
                     Haptics.select()
                     playAllTracks(shuffled: true)
                 } label: {
-                    Label("Перемешать все", systemImage: "shuffle")
-                        .font(.system(size: 12.5, weight: .semibold))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-                        .foregroundStyle(accent)
-                        .glassPill(tint: accent, active: false)
+                    HStack(spacing: 8) {
+                        Image(systemName: "shuffle")
+                            .font(.system(size: 15, weight: .bold))
+                        Text("Перемешать")
+                            .font(.system(size: 16, weight: .semibold))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 13)
+                    .foregroundStyle(accent)
+                    .background {
+                        Capsule().fill(accent.opacity(0.12))
+                    }
+                    .glassPill(tint: accent, active: false)
+                    .shadow(color: .black.opacity(0.06), radius: 10, y: 3)
                 }
                 .buttonStyle(.plain)
                 .disabled(nd.allSongs.isEmpty)
@@ -1019,69 +1140,100 @@ struct SongRow: View {
     let onPlay: () -> Void
     let onStar: () -> Void
 
+    @ObservedObject private var library = MediaLibrary.shared
+    @ObservedObject private var player = MediaPlayer.shared
+
     private var url: URL? { NavidromeClient.shared.coverURL(id: song.coverArt, size: 160) }
+    private var item: MediaItem { song.mediaItem }
+    private var saved: Bool { library.isOffline(item) }
 
     var body: some View {
-        HStack(spacing: 9) {
+        HStack(spacing: 10) {
             Button(action: onPlay) {
-                HStack(spacing: 9) {
+                HStack(spacing: 10) {
                     ZStack {
-                        CoverImage(url: url, side: 90, corner: 7, tint: accent)
-                            .frame(width: 42, height: 42)
+                        CoverImage(url: url, side: 90, corner: 8, tint: accent)
+                            .frame(width: 46, height: 46)
                         if highlight {
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            RoundedRectangle(cornerRadius: 8, style: .continuous)
                                 .fill(Color.black.opacity(0.35))
-                                .frame(width: 42, height: 42)
+                                .frame(width: 46, height: 46)
                             Image(systemName: "waveform")
-                                .font(.system(size: 15, weight: .bold))
+                                .font(.system(size: 16, weight: .bold))
                                 .foregroundStyle(.white)
                         }
                     }
-                    VStack(alignment: .leading, spacing: 1) {
+
+                    VStack(alignment: .leading, spacing: 2) {
                         Text(song.title)
-                            .font(.system(size: 13, weight: highlight ? .bold : .semibold))
+                            .font(.system(size: 13.5, weight: highlight ? .bold : .semibold))
                             .foregroundStyle(highlight ? accent : Color.primary)
                             .lineLimit(1)
-                        HStack(spacing: 5) {
-                            Text(song.albumLine)
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                            // Качество музыки прямо в списке: «FLAC 24/96», «MP3 320».
-                            if !song.qualityText.isEmpty {
-                                Text(song.qualityText)
-                                    .font(.system(size: 8.5, weight: .bold, design: .rounded))
-                                    .foregroundStyle(accent.opacity(0.95))
-                                    .lineLimit(1)
-                                    .fixedSize(horizontal: true, vertical: false)
-                                    .padding(.horizontal, 4)
-                                    .padding(.vertical, 1)
-                                    .background(accent.opacity(0.13), in: Capsule())
-                            }
-                        }
+                        Text(song.artist.isEmpty ? song.album : song.artist)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
-                    Spacer(minLength: 4)
-                    Text(Self.clock(song.duration))
-                        .font(.system(size: 10.5, design: .rounded).monospacedDigit())
-                        .foregroundStyle(.secondary)
+
+                    Spacer(minLength: 6)
+
+                    if !song.qualityText.isEmpty {
+                        Text(song.qualityText)
+                            .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                            .foregroundStyle(accent.opacity(0.95))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+
+                    // Статус строки: скачан на iPhone или играет из сети.
+                    Image(systemName: saved ? "arrow.down.circle.fill" : "icloud")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(saved ? accent : Color.secondary.opacity(0.55))
+                        .frame(width: 18)
                 }
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
 
-            Button {
-                Haptics.tap()
-                onStar()
+            // Всё остальное — в «•••», как в Apple Music: избранное, очередь,
+            // следующая песня и скачивание на iPhone.
+            Menu {
+                Button {
+                    onStar()
+                } label: {
+                    Label(song.starred ? "Убрать из избранного" : "В избранное",
+                          systemImage: song.starred ? "star.slash" : "star")
+                }
+                Button {
+                    Haptics.select()
+                    player.playNext(item)
+                } label: {
+                    Label("Играть следующим", systemImage: "text.line.first.and.arrowtriangle.forward")
+                }
+                Button {
+                    Haptics.select()
+                    player.addToQueue([item])
+                } label: { Label("Добавить в очередь", systemImage: "text.badge.plus") }
+                Divider()
+                if saved {
+                    Button(role: .destructive) {
+                        library.removeOffline(item)
+                    } label: { Label("Удалить с iPhone", systemImage: "trash") }
+                } else {
+                    Button {
+                        library.saveOffline([item])
+                    } label: { Label("Скачать на iPhone", systemImage: "arrow.down.circle") }
+                }
             } label: {
-                Image(systemName: song.starred ? "star.fill" : "star")
-                    .font(.system(size: 13))
-                    .foregroundStyle(song.starred ? Color.yellow : Color.secondary.opacity(0.7))
-                    .frame(width: 28, height: 32)
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color.secondary.opacity(0.8))
+                    .frame(width: 28, height: 34)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
         }
-        .padding(.vertical, 6)
+        .padding(.vertical, 5)
     }
 
     static func clock(_ seconds: Int) -> String {

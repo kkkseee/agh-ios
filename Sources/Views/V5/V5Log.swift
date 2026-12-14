@@ -385,7 +385,15 @@ struct LogV5View: View {
     /// Есть ли что догружать в живой ленте: показан весь лимит и журнал
     /// AdGuard Home ещё знает более старые записи.
     private var canLoadMore: Bool {
-        rows.count >= visibleLimit && !(client.queryLogOldest ?? "").isEmpty
+        // Курсор есть — в журнале AdGuard Home ещё остались более старые записи.
+        guard !(client.queryLogOldest ?? "").isEmpty else { return false }
+        // v5.3.0: у выбранного домашнего или уличного устройства в списке только
+        // его собственные строки. До лимита показа (400→500) они не дорастают,
+        // и проверка `rows.count >= visibleLimit` навсегда закрывала догрузку:
+        // iPhone My застревал на 329 событиях, хотя история в журнале на SSD
+        // была. Для устройства догружаем, пока AGH отдаёт курсор.
+        if let selectedDevice, selectedDevice.kind != .nextdns { return true }
+        return rows.count >= visibleLimit
     }
 
     /// Для выбранного дня — есть ли ещё история в журнале AdGuard Home.

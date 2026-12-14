@@ -1,5 +1,6 @@
 import AVKit
 import AVFoundation
+import MediaPlayer
 import SwiftUI
 import UIKit
 
@@ -162,8 +163,9 @@ struct MiniProgressBar: View {
     }
 }
 
-/// Полоска под экраном: играет поверх всех вкладок и поверх списка файлов SSD.
-/// Прогресс берётся из отдельного `clock`, поэтому тик не перерисовывает списки.
+/// Плавающий мини-плеер: стеклянная капсула с обложкой, названием и двумя
+/// кнопками — как в Apple Music. Тап по любой области раскрывает полный
+/// плеер; кнопки ловят только свой тап.
 struct MiniPlayerBar: View {
     @ObservedObject private var player = MediaPlayer.shared
     @EnvironmentObject var theme: ThemeSettings
@@ -176,130 +178,111 @@ struct MiniPlayerBar: View {
 
     var body: some View {
         if let item = player.current {
-            VStack(spacing: 0) {
-                MiniProgressBar(clock: MediaPlayer.shared.clock, tint: tint)
+            HStack(spacing: 11) {
+                ArtworkView(image: player.artwork, tint: tint, corner: 9,
+                            isVideo: item.isVideo, playing: player.isPlaying)
+                    .frame(width: 38, height: 38)
 
-                HStack(spacing: 9) {
-                    Button {
-                        Haptics.tap()
-                        showPlayer = true
-                    } label: {
-                        HStack(spacing: 9) {
-                            ArtworkView(image: player.artwork, tint: tint, corner: 8,
-                                        isVideo: item.isVideo, playing: player.isPlaying)
-                                .frame(width: 34, height: 34)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(item.title)
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .lineLimit(1)
-                                    .foregroundStyle(.primary)
-                                HStack(spacing: 5) {
-                                    if player.sleepText != nil {
-                                        Image(systemName: "moon.zzz.fill")
-                                            .font(.system(size: 8, weight: .bold))
-                                            .foregroundStyle(tint)
-                                    }
-                                    Text(player.sleepText ?? item.subtitleText)
-                                        .font(.system(size: 9.5))
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                    if item.isAudio, let quality = player.quality,
-                                       !quality.compactText.isEmpty {
-                                        Text(quality.compactText)
-                                            .font(.system(size: 8.5, weight: .bold, design: .rounded))
-                                            .foregroundStyle(tint)
-                                            .lineLimit(1)
-                                            .fixedSize(horizontal: true, vertical: false)
-                                    }
-                                }
-                            }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(item.title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                        .foregroundStyle(.primary)
+                    HStack(spacing: 5) {
+                        if player.sleepText != nil {
+                            Image(systemName: "moon.zzz.fill")
+                                .font(.system(size: 8, weight: .bold))
+                                .foregroundStyle(tint)
+                        }
+                        Text(player.sleepText ?? item.subtitleText)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        if item.isAudio, let quality = player.quality,
+                           !quality.compactText.isEmpty {
+                            Text(quality.compactText)
+                                .font(.system(size: 8.5, weight: .bold, design: .rounded))
+                                .foregroundStyle(tint)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                     }
-                    .buttonStyle(.plain)
-
-                    Spacer(minLength: 2)
-
-                    Button {
-                        player.skipBackward(15)
-                    } label: {
-                        Image(systemName: "gobackward.15")
-                            .font(.system(size: 13, weight: .semibold))
-                            .frame(width: 26, height: 30)
-                            .foregroundStyle(.secondary)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        player.toggle()
-                    } label: {
-                        ZStack {
-                            if player.isBuffering {
-                                ProgressView().scaleEffect(0.55).frame(width: 28, height: 30)
-                            } else {
-                                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                                    .font(.system(size: 15, weight: .bold))
-                                    .foregroundStyle(tint)
-                                    .frame(width: 28, height: 30)
-                            }
-                        }
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        Haptics.tap()
-                        player.next()
-                    } label: {
-                        Image(systemName: "forward.fill")
-                            .font(.system(size: 13, weight: .bold))
-                            .frame(width: 24, height: 30)
-                            .foregroundStyle(.secondary)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(player.queue.count < 2)
-
-                    // Полное закрытие плеера: останавливает звук и убирает плашку.
-                    Button {
-                        Haptics.warning()
-                        player.stop()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 11, weight: .bold))
-                            .frame(width: 26, height: 30)
-                            .foregroundStyle(.secondary)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
+
+                Spacer(minLength: 4)
+
+                Button {
+                    player.toggle()
+                } label: {
+                    ZStack {
+                        if player.isBuffering {
+                            ProgressView().scaleEffect(0.55).frame(width: 30, height: 34)
+                        } else {
+                            Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                                .font(.system(size: 17, weight: .bold))
+                                .foregroundStyle(.primary)
+                                .frame(width: 30, height: 34)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    Haptics.tap()
+                    player.next()
+                } label: {
+                    Image(systemName: "forward.fill")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(.primary.opacity(0.75))
+                        .frame(width: 28, height: 34)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(player.queue.count < 2)
             }
-            // v4.1.4: тап по ЛЮБОЙ области плашки (обложка, название, пустое место
-            // справа) раскрывает полный плеер; кнопки ловят только свой тап.
-            .contentShape(Rectangle())
+            .padding(.leading, 7)
+            .padding(.trailing, 12)
+            .padding(.vertical, 6)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(alignment: .bottom) {
+                MiniProgressBar(clock: MediaPlayer.shared.clock, tint: tint)
+                    .opacity(0.75)
+                    .padding(.horizontal, 18)
+                    .padding(.bottom, 1)
+                    .allowsHitTesting(false)
+            }
+            .overlay(
+                Capsule().strokeBorder(
+                    LinearGradient(colors: [Color.white.opacity(0.35), tint.opacity(0.18)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing),
+                    lineWidth: 0.9)
+            )
+            .shadow(color: .black.opacity(0.20), radius: 16, y: 8)
+            .contentShape(Capsule())
             .onTapGesture {
                 Haptics.tap()
                 showPlayer = true
             }
-            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(tint.opacity(0.20), lineWidth: 0.8)
-            )
-            .padding(.horizontal, 10)
+            // Остановка плеера целиком — долгим нажатием, чтобы капсула
+            // оставалась чистой: обложка, название, пауза и «вперёд».
+            .contextMenu {
+                Button {
+                    Haptics.warning()
+                    player.stop()
+                } label: { Label("Остановить плеер", systemImage: "stop.fill") }
+            }
+            .padding(.horizontal, 14)
             .padding(.bottom, tabBarInset)
             .transition(.move(edge: .bottom).combined(with: .opacity))
-            // v3.3.3: нативный sheet вместо fullScreenCover — смахивание вниз
-            // работает в любой точке экрана и с любой высоты прокрутки.
+            // Нативный sheet: смахивание вниз работает в любой точке экрана.
+            // Системный индикатор скрыт — у плеера свой аккуратный язычок.
             .sheet(isPresented: $showPlayer) {
                 NowPlayingView()
                     .environmentObject(theme)
                     .presentationDetents([.large])
-                    .presentationDragIndicator(.visible)
+                    .presentationDragIndicator(.hidden)
                     .presentationCornerRadius(28)
-                    // Непрозрачный фон шторки: с `Color.clear` под нижней safe area
-                    // просвечивали кнопки экрана под плеером («Открытые порты»).
                     .presentationBackground { Color.black }
             }
         }
@@ -485,14 +468,154 @@ struct PlayerBackdrop: View {
     }
 }
 
-// MARK: - Полноэкранный плеер
+// MARK: - Бегущая строка названия
 
-private enum PlayerPanel: String, CaseIterable, Identifiable {
-    case lyrics = "Текст"
-    case queue = "Очередь"
+/// Название трека в одну строку: короткое стоит на месте, длинное плавно
+/// уезжает влево и без рывка возвращается (две копии текста идут друг за
+/// другом). Высоту задаёт вызывающий экран, чтобы заголовок не прыгал.
+struct MarqueeText: View {
+    let text: String
+    var font: Font = .system(size: 18, weight: .semibold)
+    var color: Color = .white
 
-    var id: String { rawValue }
+    @State private var textWidth: CGFloat = 0
+    @State private var containerWidth: CGFloat = 0
+    @State private var running = false
+
+    private var overflows: Bool { containerWidth > 0 && textWidth > containerWidth + 2 }
+    private var gap: CGFloat { 28 }
+
+    var body: some View {
+        GeometryReader { geo in
+            HStack(spacing: gap) {
+                label
+                if overflows { label }
+            }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .leading)
+            .clipped()
+            .offset(x: running && overflows ? -(textWidth + gap) : 0)
+            .onAppear {
+                containerWidth = geo.size.width
+                start()
+            }
+            .onChange(of: geo.size.width) { _, value in
+                containerWidth = value
+                start()
+            }
+            .onChange(of: text) { _, _ in start() }
+        }
+    }
+
+    private var label: some View {
+        Text(text)
+            .font(font)
+            .foregroundStyle(color)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .background(
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { textWidth = proxy.size.width }
+                        .onChange(of: proxy.size.width) { _, value in textWidth = value }
+                }
+            )
+    }
+
+    /// Короткое название стоит, длинное едет бесконечно, пока экран открыт.
+    private func start() {
+        running = false
+        guard overflows else { return }
+        let distance = Double(textWidth + gap)
+        let duration = max(3.5, distance / 26)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+            guard overflows else { return }
+            withAnimation(.linear(duration: duration).repeatForever(autoreverses: false)) {
+                running = true
+            }
+        }
+    }
 }
+
+// MARK: - Системная громкость
+
+/// Ползунок системной громкости iPhone: тот же, что в Пункте управления,
+/// поэтому кнопки громкости и ползунок в плеере не расходятся.
+struct NativeVolumeSlider: UIViewRepresentable {
+    var tint: UIColor = .white
+
+    func makeUIView(context: Context) -> MPVolumeView {
+        let view = MPVolumeView()
+        view.showsRouteButton = false
+        view.backgroundColor = .clear
+        view.tintColor = tint
+        apply(to: view)
+        return view
+    }
+
+    func updateUIView(_ view: MPVolumeView, context: Context) {
+        view.tintColor = tint
+        apply(to: view)
+    }
+
+    private func apply(to view: MPVolumeView) {
+        for case let slider as UISlider in view.subviews {
+            slider.minimumTrackTintColor = tint
+            slider.maximumTrackTintColor = UIColor.white.withAlphaComponent(0.22)
+        }
+    }
+}
+
+// MARK: - Шторка панели плеера
+
+/// «Текст песни» и «Очередь» в стиле Apple Music: тёмная шторка снизу с
+/// заголовком и той же панелью, что раньше жила под кнопками.
+struct PlayerPanelSheet<Content: View>: View {
+    let title: String
+    private let content: Content
+    @Environment(\.dismiss) private var dismiss
+
+    init(title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            VStack(spacing: 4) {
+                HStack(spacing: 10) {
+                    Text(title)
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(.white)
+                    Spacer(minLength: 0)
+                    Button {
+                        Haptics.tap()
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.8))
+                            .frame(width: 28, height: 28)
+                            .background(Color.white.opacity(0.12), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 18)
+                .padding(.top, 14)
+                .padding(.bottom, 6)
+
+                ScrollView {
+                    content
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 24)
+                }
+            }
+        }
+        .presentationBackground(.black)
+    }
+}
+
+// MARK: - Полноэкранный плеер
 
 struct NowPlayingView: View {
     @ObservedObject private var player = MediaPlayer.shared
@@ -500,12 +623,15 @@ struct NowPlayingView: View {
     @ObservedObject private var library = MediaLibrary.shared
     @EnvironmentObject var theme: ThemeSettings
     @Environment(\.dismiss) private var dismiss
-    @State private var panel: PlayerPanel = .lyrics
     @State private var palette: ArtworkPalette.Palette?
     /// Ключ, для которого посчитана текущая палитра (трек + размер обложки).
     @State private var paletteKey: String?
     @State private var showSettings = false
     @State private var showEqualizer = false
+    @State private var showOffline = false
+    /// Нижняя панель Apple Music: текст песни и очередь — отдельными шторками.
+    @State private var showLyrics = false
+    @State private var showQueue = false
     @State private var radioNote: String?
 
     private var tint: Color { theme.button ?? theme.accent ?? Color(red: 0.20, green: 0.66, blue: 0.72) }
@@ -517,28 +643,30 @@ struct NowPlayingView: View {
             Color.black.ignoresSafeArea()
             PlayerBackdrop(palette: palette, tint: tint)
             ScrollView {
-                VStack(spacing: 16) {
-                    VStack(spacing: 16) {
+                VStack(spacing: 22) {
+                    VStack(spacing: 18) {
                         artwork
-                        titles
+                        titleRow
                     }
                     .contentShape(Rectangle())
                     .simultaneousGesture(dismissDrag)
                     seek
                     controls
-                    extras
-                    panelPicker
-                    panelBody
+                    volumeRow
                 }
-                .padding(.horizontal, 22)
-                .padding(.top, 10)
-                .padding(.bottom, 34)
+                .padding(.horizontal, 26)
+                .padding(.top, 2)
+                .padding(.bottom, 18)
             }
             .scrollIndicators(.hidden)
-            // v4.1.4: панель врезана в safe area сверху, а не висит поверх содержимого —
-            // обложка больше не уезжает под кнопки и статус-бар.
+            // Сверху — только аккуратный язычок: шторка закрывается свайпом
+            // вниз, четырёх круглых кнопок больше нет.
             .safeAreaInset(edge: .top, spacing: 0) {
-                topBar
+                grabber
+            }
+            // Снизу — фиксированная панель Apple Music: текст, AirPlay, очередь.
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                bottomBar
             }
         }
         .onAppear {
@@ -549,6 +677,7 @@ struct NowPlayingView: View {
             player.stopKaraokeTicker()
         }
         .presentationBackground(.black)
+        .presentationDragIndicator(.hidden)
         .onChange(of: player.current?.path) { _, _ in refreshPalette() }
         // v4.1.5: обложка приходит из сети позже трека, и @Published сообщает о ней
         // ещё до записи в свойство — картинку берём из аргумента, а не из player.artwork.
@@ -564,11 +693,23 @@ struct NowPlayingView: View {
             EqualizerView()
                 .environmentObject(theme)
         }
+        .sheet(isPresented: $showOffline) {
+            OfflineCacheView()
+                .environmentObject(theme)
+        }
+        .sheet(isPresented: $showLyrics) {
+            PlayerPanelSheet(title: "Текст песни") { lyricsCard }
+                .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showQueue) {
+            PlayerPanelSheet(title: "Очередь") { queueCard }
+                .presentationDetents([.medium, .large])
+        }
     }
 
-    /// Смахнули вниз по верхней зоне (обложка + название) — плеер сразу сворачивается.
-    /// Жест `simultaneous`, поэтому вертикальная прокрутка текста и очереди не ломается;
-    /// основное закрытие в нативном sheet делают индикатор и системный жест.
+    /// Смахнули вниз по верхней зоне (язычок, обложка, название) — плеер
+    /// сразу сворачивается. Жест `simultaneous`, поэтому вертикальная прокрутка
+    /// текста и очереди не ломается.
     private var dismissDrag: some Gesture {
         DragGesture(minimumDistance: 12, coordinateSpace: .local)
             .onEnded { value in
@@ -620,70 +761,22 @@ struct NowPlayingView: View {
         withAnimation(.easeInOut(duration: 0.8)) { palette = next }
     }
 
-    private var topBar: some View {
-        HStack(spacing: 10) {
-            Button {
-                Haptics.tap()
-                dismiss()
-            } label: {
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
-                    .background(.white.opacity(0.14), in: Circle())
-            }
-            .buttonStyle(.plain)
-
-            Spacer(minLength: 0)
-
-            Button {
-                Haptics.select()
-                showSettings = true
-            } label: {
-                Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.9))
-                    .frame(width: 34, height: 34)
-                    .background(.white.opacity(0.14), in: Circle())
-            }
-            .buttonStyle(.plain)
-
-            Button {
-                Haptics.select()
-                if let item = player.current { library.toggleFavorite(item) }
-            } label: {
-                Image(systemName: isFavorite ? "star.fill" : "star")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(isFavorite ? .yellow : .white.opacity(0.85))
-                    .frame(width: 34, height: 34)
-                    .background(.white.opacity(0.14), in: Circle())
-            }
-            .buttonStyle(.plain)
-
-            // Остановить и закрыть плеер целиком.
-            Button {
-                Haptics.warning()
-                player.stop()
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.9))
-                    .frame(width: 34, height: 34)
-                    .background(.white.opacity(0.14), in: Circle())
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal, 18)
-        .padding(.top, 6)
-        .padding(.bottom, 6)
-        // v4.1.4: лишняя надпись «Музыка»/«Видео» убрана — в шапке только кнопки.
-        .background(
-            LinearGradient(colors: [.black.opacity(0.45), .black.opacity(0.0)],
-                           startPoint: .top, endPoint: .bottom)
-                .ignoresSafeArea(edges: .top)
-                .allowsHitTesting(false)
-        )
+    /// Чистый центральный язычок вместо полосы из четырёх круглых кнопок.
+    private var grabber: some View {
+        Capsule()
+            .fill(Color.white.opacity(0.32))
+            .frame(width: 40, height: 5)
+            .frame(maxWidth: .infinity)
+            .padding(.top, 8)
+            .padding(.bottom, 8)
+            .contentShape(Rectangle())
+            .simultaneousGesture(dismissDrag)
+            .background(
+                LinearGradient(colors: [.black.opacity(0.30), .black.opacity(0.0)],
+                               startPoint: .top, endPoint: .bottom)
+                    .ignoresSafeArea(edges: .top)
+                    .allowsHitTesting(false)
+            )
     }
 
     private var isFavorite: Bool {
@@ -691,250 +784,295 @@ struct NowPlayingView: View {
         return library.isFavorite(item)
     }
 
-    /// Большая квадратная обложка 1:1 — как в Apple Music.
+    /// Большая квадратная обложка 1:1 — как в Apple Music: мягкая тень,
+    /// плавно уменьшается на паузе и увеличивается при игре.
     private var artwork: some View {
-        ArtworkView(image: player.artwork, tint: palette.map { Color($0.primary) } ?? tint, corner: 22,
+        ArtworkView(image: player.artwork, tint: palette.map { Color($0.primary) } ?? tint, corner: 12,
                     isVideo: player.current?.isVideo ?? false, playing: player.isPlaying)
             .aspectRatio(1, contentMode: .fit)
             .frame(maxWidth: .infinity)
-            .shadow(color: (palette.map { Color($0.primary) } ?? tint).opacity(0.55), radius: 30, y: 14)
-            .scaleEffect(player.isPlaying ? 1 : 0.94)
-            .animation(.spring(response: 0.45, dampingFraction: 0.8), value: player.isPlaying)
+            .shadow(color: .black.opacity(0.45), radius: 26, y: 16)
+            .shadow(color: (palette.map { Color($0.primary) } ?? tint).opacity(0.32), radius: 34, y: 12)
+            .scaleEffect(player.isPlaying ? 1 : 0.93)
+            .animation(.spring(response: 0.5, dampingFraction: 0.82), value: player.isPlaying)
     }
 
-    private var titles: some View {
-        VStack(spacing: 4) {
-            Text(player.current?.title ?? "Ничего не играет")
-                .font(.system(size: 22, weight: .bold))
-                .foregroundStyle(.white)
-                .multilineTextAlignment(.center)
-                .lineLimit(2)
-            // Артист, а не название сервера: на месте «Navidrome» — живой исполнитель.
-            Text(player.current?.subtitleText ?? "")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.white.opacity(0.55))
-                .lineLimit(1)
-            HStack(spacing: 6) {
-                QualityBadge(quality: player.current?.isAudio == true ? player.quality : nil, tint: .white)
-                if let quality = player.current?.isAudio == true ? player.quality : nil,
-                   !quality.detailText.isEmpty {
-                    Text(quality.detailText)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.white.opacity(0.5))
-                        .lineLimit(1)
-                }
+    /// Под обложкой: слева название бегущей строкой и исполнитель, справа —
+    /// две чистые иконки: сердце (избранное) и «•••» (меню плеера).
+    private var titleRow: some View {
+        HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                MarqueeText(text: player.current?.title ?? "Ничего не играет",
+                            font: .system(size: 18, weight: .semibold),
+                            color: .white)
+                    .frame(height: 24)
+                Text(player.current?.subtitleText ?? "")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.55))
+                    .lineLimit(1)
             }
-            .padding(.top, 2)
+
+            Spacer(minLength: 6)
+
+            Button {
+                Haptics.select()
+                if let item = player.current { library.toggleFavorite(item) }
+            } label: {
+                Image(systemName: isFavorite ? "heart.fill" : "heart")
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundStyle(isFavorite ? Color(red: 0.98, green: 0.28, blue: 0.40)
+                                                : Color.white.opacity(0.9))
+                    .frame(width: 32, height: 34)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Menu {
+                playerMenu
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .frame(width: 32, height: 34)
+                    .contentShape(Rectangle())
+            }
         }
     }
 
+    /// Всё, что раньше было россыпью капсул под кнопками: настройки, эквалайзер,
+    /// кэш, офлайн, сон, радио, ±15 секунд и полная остановка плеера.
+    @ViewBuilder
+    private var playerMenu: some View {
+        Button {
+            Haptics.select()
+            showSettings = true
+        } label: { Label("Настройки воспроизведения", systemImage: "slider.horizontal.3") }
+
+        Button {
+            showEqualizer = true
+        } label: { Label("Эквалайзер", systemImage: "slider.vertical.3") }
+
+        Button {
+            showOffline = true
+        } label: { Label("Кэш и офлайн", systemImage: "internaldrive") }
+
+        if let item = player.current {
+            if library.isOffline(item) {
+                Button(role: .destructive) {
+                    library.removeOffline(item)
+                } label: { Label("Удалить из офлайна", systemImage: "trash") }
+            } else {
+                Button {
+                    library.saveOffline([item])
+                } label: { Label("Сохранить в офлайн", systemImage: "arrow.down.circle") }
+            }
+        }
+
+        Divider()
+
+        Button {
+            player.skipBackward(15)
+        } label: { Label("Назад на 15 секунд", systemImage: "gobackward.15") }
+
+        Button {
+            player.skipForward(15)
+        } label: { Label("Вперёд на 15 секунд", systemImage: "goforward.15") }
+
+        Button {
+            Task { await player.playRadio() }
+        } label: { Label("Радио", systemImage: "dot.radiowaves.left.and.right") }
+
+        Menu {
+            Button("Выключить") { player.setSleep(nil) }
+            Divider()
+            Button("15 минут") { player.setSleep(.minutes(15)) }
+            Button("30 минут") { player.setSleep(.minutes(30)) }
+            Button("45 минут") { player.setSleep(.minutes(45)) }
+            Button("60 минут") { player.setSleep(.minutes(60)) }
+            Divider()
+            Button("До конца трека") { player.setSleep(.endOfTrack) }
+        } label: {
+            Label(player.sleepText ?? "Таймер сна",
+                  systemImage: player.sleepActive ? "moon.zzz.fill" : "moon")
+        }
+
+        Divider()
+
+        Button(role: .destructive) {
+            Haptics.warning()
+            player.stop()
+            dismiss()
+        } label: { Label("Остановить плеер", systemImage: "stop.fill") }
+    }
+
+    /// Полоса перемотки: слева текущее время, по центру качество или источник,
+    /// справа остаток — ровно как в Apple Music.
     private var seek: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 2) {
             SeekBar(value: clock.position, total: clock.duration, tint: .white) { target in
                 player.seek(to: target)
             }
-            HStack {
+            HStack(spacing: 6) {
                 Text(Self.clock(clock.position))
-                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.55))
-                Spacer()
+                    .frame(width: 54, alignment: .leading)
+                Spacer(minLength: 0)
+                Text(qualityLine)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                Spacer(minLength: 0)
                 Text(clock.duration > 0 ? "-" + Self.clock(max(0, clock.duration - clock.position)) : "--:--")
-                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.55))
+                    .frame(width: 54, alignment: .trailing)
             }
-            .padding(.top, -2)
+            .font(.system(size: 11, weight: .medium, design: .monospaced))
+            .foregroundStyle(.white.opacity(0.55))
         }
     }
 
+    /// «FLAC • 1023 кбит/с», «FLAC • 24/96» или источник, если качества ещё нет.
+    private var qualityLine: String {
+        guard let item = player.current else { return "" }
+        if item.isAudio, let quality = player.quality {
+            var parts: [String] = []
+            if !quality.codec.isEmpty { parts.append(quality.codec) }
+            if let kbps = quality.bitrateKbps, kbps > 0 {
+                parts.append("\(kbps) кбит/с")
+            } else if let bits = quality.bits, bits > 0,
+                      let rate = quality.sampleRate, rate > 0 {
+                parts.append("\(bits)/\(Int((Double(rate) / 1000).rounded()))")
+            }
+            if !parts.isEmpty { return parts.joined(separator: " • ") }
+        }
+        return item.isNavidrome ? "Navidrome" : item.ext.uppercased()
+    }
+
+    /// Крупные чистые кнопки без кружков-подложек: перемешивание, назад,
+    /// пауза/игра, вперёд и повтор.
     private var controls: some View {
-        VStack(spacing: 12) {
-            HStack(spacing: 30) {
-                Button {
-                    player.toggleShuffle()
-                } label: {
-                    Image(systemName: "shuffle")
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundStyle(player.shuffle ? .white : .white.opacity(0.45))
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    Haptics.tap()
-                    player.previous()
-                } label: {
-                    Image(systemName: "backward.fill")
-                        .font(.system(size: 26, weight: .semibold))
-                        .foregroundStyle(.white)
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    player.toggle()
-                } label: {
-                    ZStack {
-                        Circle().fill(.white).frame(width: 68, height: 68)
-                        if player.isBuffering {
-                            ProgressView()
-                                .scaleEffect(0.95)
-                                .tint(.black)
-                        } else {
-                            Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                                .font(.system(size: 27, weight: .bold))
-                                .foregroundStyle(.black)
-                                .offset(x: player.isPlaying ? 0 : 2)
-                        }
-                    }
-                    .shadow(color: .black.opacity(0.35), radius: 14, y: 6)
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    Haptics.tap()
-                    player.next()
-                } label: {
-                    Image(systemName: "forward.fill")
-                        .font(.system(size: 26, weight: .semibold))
-                        .foregroundStyle(.white)
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    player.cycleRepeat()
-                } label: {
-                    Image(systemName: player.repeatMode.icon)
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundStyle(player.repeatMode.isOn ? .white : .white.opacity(0.45))
-                }
-                .buttonStyle(.plain)
+        HStack(spacing: 16) {
+            Button {
+                player.toggleShuffle()
+            } label: {
+                Image(systemName: "shuffle")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(player.shuffle ? .white : .white.opacity(0.40))
+                    .frame(width: 30, height: 44)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
 
-            HStack(spacing: 26) {
-                Button {
-                    player.skipBackward(15)
-                } label: {
-                    Image(systemName: "gobackward.15")
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.8))
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    player.skipForward(15)
-                } label: {
-                    Image(systemName: "goforward.15")
-                        .font(.system(size: 19, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.8))
-                }
-                .buttonStyle(.plain)
+            Button {
+                Haptics.tap()
+                player.previous()
+            } label: {
+                Image(systemName: "backward.fill")
+                    .font(.system(size: 29, weight: .medium))
+                    .foregroundStyle(.white)
+                    .frame(width: 50, height: 56)
+                    .contentShape(Rectangle())
             }
-            .padding(.top, 2)
-        }
-    }
+            .buttonStyle(.plain)
 
-    private var extras: some View {
-        // v4.1.4: нижний ряд — стеклянные капсулы с иконкой, свечением активного
-        // состояния, группировкой и тактильным откликом. Прокручивается по горизонтали.
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                HStack(spacing: 6) {
-                    AirPlayButton(tint: .white, activeTint: .white)
-                        .frame(width: 22, height: 22)
-                        .background(Color.white.opacity(0.10), in: Circle())
-                    Text("AirPlay")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.82))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(Capsule().fill(Color.white.opacity(0.08)))
-                .overlay(Capsule().strokeBorder(
-                    LinearGradient(colors: [.white.opacity(0.24), .white.opacity(0.05)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing),
-                    lineWidth: 0.8))
-
-                Menu {
-                    Button("Выключить") { player.setSleep(nil) }
-                    Divider()
-                    Button("15 минут") { player.setSleep(.minutes(15)) }
-                    Button("30 минут") { player.setSleep(.minutes(30)) }
-                    Button("45 минут") { player.setSleep(.minutes(45)) }
-                    Button("60 минут") { player.setSleep(.minutes(60)) }
-                    Divider()
-                    Button("До конца трека") { player.setSleep(.endOfTrack) }
-                } label: {
-                    PlayerPillLabel(icon: "moon.zzz.fill",
-                                    title: player.sleepText ?? "Сон",
-                                    active: player.sleepActive, tint: tint, showsChevron: true)
-                }
-
-                if let item = player.current {
-                    Menu {
-                        if library.isOffline(item) {
-                            Button(role: .destructive) {
-                                library.removeOffline(item)
-                            } label: { Label("Удалить из офлайна", systemImage: "trash") }
-                        } else {
-                            Button {
-                                library.saveOffline([item])
-                            } label: { Label("Сохранить в офлайн", systemImage: "arrow.down.circle") }
-                        }
-                        Button {
-                            Haptics.select()
-                            showSettings = true
-                        } label: { Label("Настройки воспроизведения", systemImage: "slider.horizontal.3") }
-                        Button(role: .destructive) {
-                            player.stop()
-                            dismiss()
-                        } label: { Label("Остановить", systemImage: "stop.fill") }
-                    } label: {
-                        PlayerPillLabel(icon: "ellipsis", title: "Ещё", tint: tint, showsChevron: true)
+            Button {
+                player.toggle()
+            } label: {
+                ZStack {
+                    if player.isBuffering {
+                        ProgressView()
+                            .scaleEffect(1.05)
+                            .tint(.white)
+                    } else {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 42, weight: .medium))
+                            .foregroundStyle(.white)
+                            .offset(x: player.isPlaying ? 0 : 2)
                     }
                 }
-
-                PlayerPill(icon: "slider.vertical.3", title: "Эквалайзер",
-                           active: AudioEqualizer.shared.enabled, tint: tint) {
-                    showEqualizer = true
-                }
-
-                PlayerPill(icon: "dot.radiowaves.left.and.right", title: "Радио", tint: tint) {
-                    Task { await player.playRadio() }
-                }
-
-                PlayerPill(icon: "text.alignleft", title: "Текст",
-                           active: panel == .lyrics, tint: tint) {
-                    panel = .lyrics
-                }
-
-                PlayerPill(icon: "list.bullet", title: "Очередь",
-                           active: panel == .queue, tint: tint) {
-                    panel = .queue
-                }
+                .frame(width: 70, height: 70)
+                .contentShape(Rectangle())
             }
-            .padding(.vertical, 2)
+            .buttonStyle(.plain)
+
+            Button {
+                Haptics.tap()
+                player.next()
+            } label: {
+                Image(systemName: "forward.fill")
+                    .font(.system(size: 29, weight: .medium))
+                    .foregroundStyle(.white)
+                    .frame(width: 50, height: 56)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                player.cycleRepeat()
+            } label: {
+                Image(systemName: player.repeatMode.icon)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(player.repeatMode.isOn ? .white : .white.opacity(0.40))
+                    .frame(width: 30, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
-        .scrollClipDisabled()
+        .frame(maxWidth: .infinity)
     }
 
-    private var panelPicker: some View {
-        Picker("Панель", selection: $panel) {
-            ForEach(PlayerPanel.allCases) { value in
-                Text(value.rawValue).tag(value)
-            }
+    /// Системный ползунок громкости с динамиками по краям.
+    private var volumeRow: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "speaker.fill")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.45))
+            NativeVolumeSlider(tint: UIColor.white.withAlphaComponent(0.92))
+                .frame(height: 26)
+            Image(systemName: "speaker.wave.3.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.70))
         }
-        .pickerStyle(.segmented)
-        .padding(.top, 4)
+        .padding(.top, 2)
     }
 
-    @ViewBuilder
-    private var panelBody: some View {
-        switch panel {
-        case .lyrics:
-            lyricsCard
-        case .queue:
-            queueCard
+    /// Фиксированная нижняя панель из трёх иконок: текст песни, AirPlay, очередь.
+    private var bottomBar: some View {
+        HStack(spacing: 0) {
+            Button {
+                Haptics.select()
+                showLyrics = true
+            } label: {
+                Image(systemName: "quote.bubble")
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            AirPlayButton(tint: .white, activeTint: .white)
+                .frame(width: 26, height: 26)
+                .frame(maxWidth: .infinity, minHeight: 44)
+
+            Button {
+                Haptics.select()
+                showQueue = true
+            } label: {
+                Image(systemName: "list.bullet")
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
         }
+        .padding(.horizontal, 46)
+        .padding(.top, 6)
+        .padding(.bottom, 4)
+        .background(
+            LinearGradient(colors: [.black.opacity(0.0), .black.opacity(0.45)],
+                           startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea(edges: .bottom)
+                .allowsHitTesting(false)
+        )
     }
 
     // MARK: Караоке

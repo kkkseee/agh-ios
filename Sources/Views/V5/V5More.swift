@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - v5.2.1: вкладка «Другое»
 //
@@ -30,6 +31,10 @@ struct MoreV5View: View {
     @State private var confirmStatsReset = false
     @State private var confirmIconCache = false
     @State private var confirmLogout = false
+    /// Что только что скопировали: галочка на строке «Быстрого доступа».
+    @State private var copiedLink: String?
+    /// Экран, который просит открыть ссылка (`aghmanager://events`).
+    @AppStorage("v5_pending_sheet") private var pendingSheet = ""
 
     private var accent: Color { theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49) }
 
@@ -64,6 +69,9 @@ struct MoreV5View: View {
                     // MARK: 5. Приложение
                     appSection
 
+                    // MARK: 6. Быстрый доступ
+                    quickAccessSection
+
                     Text("v5.2.2: «Сеть» и «Ещё» объединены в эту вкладку — все 43 пункта обеих на месте, плюс журнал Wi-Fi и журнал NextDNS из шапки «Журнала». Прежний таббар (Обзор, Журнал, Устройства, Управление) включается переключателем «Классический интерфейс».")
                         .font(.system(size: 9.5))
                         .foregroundStyle(.tertiary)
@@ -77,6 +85,10 @@ struct MoreV5View: View {
             .navigationTitle("Другое")
             .navigationBarTitleDisplayMode(.inline)
             .v5Sheets($sheet)
+            // Ссылка `aghmanager://events` кладёт адрес экрана в UserDefaults:
+            // здесь он превращается в открытую шторку.
+            .onAppear { openPendingSheet() }
+            .onChange(of: pendingSheet) { _, _ in openPendingSheet() }
             // Значения в строках — настоящие, без открытия экранов: тот же набор
             // тихих запросов, что был у «Сети», плюс число слепков у «Защиты».
             .task {
@@ -554,6 +566,95 @@ struct MoreV5View: View {
         }
         .padding(.horizontal, 11)
         .padding(.vertical, 7)
+    }
+
+    // MARK: - 6. Быстрый доступ
+
+    /// Готовые ссылки для «Команд» и LiveContainer: одно нажатие копирует
+    /// ссылку, которую остаётся вставить в действие «Открыть URL».
+    private var quickAccessSection: some View {
+        group("Быстрый доступ (Команды / LiveContainer)") {
+            quickLinkRow(icon: "list.bullet.rectangle",
+                         title: "Журнал",
+                         subtitle: "aghmanager://log",
+                         link: AGHDeepLink.liveContainerLink(to: "log"))
+            divider
+            quickLinkRow(icon: "play.circle",
+                         title: "Медиа",
+                         subtitle: "aghmanager://media",
+                         link: AGHDeepLink.liveContainerLink(to: "media"))
+            divider
+            quickLinkRow(icon: "clock.arrow.circlepath",
+                         title: "События дома",
+                         subtitle: "aghmanager://events · «Другое» и события",
+                         link: AGHDeepLink.liveContainerLink(to: "events"))
+            divider
+            HStack(alignment: .top, spacing: 6) {
+                Image(systemName: "info.circle")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Text("В «Командах»: действие «Открыть URL» и вставь скопированную ссылку. LiveContainer запустит приложение сразу на нужной вкладке.")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 8)
+        }
+    }
+
+    private func quickLinkRow(icon: String, title: String, subtitle: String, link: String) -> some View {
+        Button {
+            UIPasteboard.general.string = link
+            Haptics.success()
+            copiedLink = title
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+                if copiedLink == title { copiedLink = nil }
+            }
+        } label: {
+            HStack(spacing: 11) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .fill(accent.opacity(0.14))
+                    Image(systemName: icon)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(accent)
+                }
+                .frame(width: 29, height: 29)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    Text(subtitle)
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: copiedLink == title ? "checkmark.circle.fill" : "doc.on.doc")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(copiedLink == title ? Color.green : Color.secondary.opacity(0.8))
+                    .frame(width: 24)
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// Открывает экран, которого ждёт ссылка: после перехода на «Другое»
+    /// даём вкладке встать и только потом показываем шторку.
+    private func openPendingSheet() {
+        let raw = pendingSheet
+        guard !raw.isEmpty else { return }
+        pendingSheet = ""
+        guard let target = V5Sheet(rawValue: raw) else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            sheet = target
+        }
     }
 
     // MARK: - Мелочи
