@@ -578,10 +578,19 @@ final class NextDNSClient: ObservableObject {
                 logs.append(contentsOf: items.filter { !known.contains($0.liveKey) })
                 // Догруженное живёт до следующего полного сброса журнала.
                 manualLogLimit = max(manualLogLimit, logs.count)
+                // Конец истории: страница пустая или курсор не сдвинулся.
+                // Курсор сбрасываем, иначе кнопка «Загрузить ещё» и автодогрузка
+                // вечно просили бы одну и ту же последнюю страницу.
+                let fresh = env.meta?.pagination?.cursor
+                if items.isEmpty || fresh == nil || fresh == logCursor {
+                    logCursor = nil
+                } else {
+                    logCursor = fresh
+                }
             } else {
                 logs = items
+                logCursor = env.meta?.pagination?.cursor
             }
-            logCursor = env.meta?.pagination?.cursor
             logLiveFailures = 0
             logLiveUpdated = Date()
         } catch {

@@ -295,6 +295,20 @@ struct LogV5View: View {
     @State private var activeSheet: V5LogSheet?
     @State private var lastTick: Date?
     @State private var cache = V5MergedCache()
+    /// Автодогрузка истории: сколько страниц подряд пришло без единой новой
+    /// строки для текущего вида. Три такие страницы — пауза до ручного тапа.
+    @State private var emptyAutoPages = 0
+    /// Сколько страниц автодогрузка сделала подряд в этом заходе: экран
+    /// заполняется сам, но всю историю за один присест не выкачивает.
+    @State private var autoPagesRun = 0
+    /// Страница истории в работе — ручная или автоматическая. `isLoadingMore`
+    /// вычисляется из состояния клиентов и не включает короткий промежуток
+    /// между тапом и стартом запроса; этот флаг закрывает его.
+    @State private var isLoadingPage = false
+    /// Меняется после каждой страницы и при сбросе автодогрузки: маячок внизу
+    /// списка получает новый `id`, и `onAppear` срабатывает снова, если экран
+    /// ещё не заполнен (при короткой странице NextDNS).
+    @State private var pageTick = 0
 
     private var accent: Color { theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49) }
 
@@ -417,6 +431,7 @@ struct LogV5View: View {
     }
 
     private var isLoadingMore: Bool {
+        if isLoadingPage { return true }
         let state = loadMoreState
         return (state.flint && client.isLoadingMoreLog)
             || (state.flintDay && client.isLoadingDayLog)
@@ -447,19 +462,50 @@ struct LogV5View: View {
     /// Одна кнопка на все источники: при «Все устройства» догружает и живой
     /// журнал Flint 4, и следующую страницу NextDNS, не оставляя старые
     /// страницы NextDNS за лимитом показа.
-    private func performLoadMore() {
+    ///
+    /// `auto` — вызов автодогрузкой при прокрутке до низа списка: без
+    /// виброотклика и с паузой, когда страницы перестали приносить строки.
+    private func performLoadMore(auto: Bool = false) {
         let state = loadMoreState
-        guard !state.isEmpty, !isLoadingMore else { return }
-        Haptics.tap()
+        guard !state.isEmpty, !isLoadingMore, !isLoadingPage else { return }
+        if auto {
+            guard emptyAutoPages < 3, autoPagesRun < 8 else { return }
+            autoPagesRun += 1
+        } else {
+            // Ручной тап начинает автодогрузку заново.
+            resetAutoLoad()
+            Haptics.tap()
+        }
+        isLoadingPage = true
         if state.flint { visibleLimit += 500 }
         if state.nextdns && selectedDevice == nil { visibleLimit += 150 }
+        let shownBefore = rows.count
         Task {
             if state.flint { await client.loadMoreQueryLog() }
             if state.flintDay, let day = historyDay {
                 await client.loadQueryLogDay(day, maxItems: client.dayLogLoaded + 1500)
             }
             if state.nextdns { await nextdns.loadMoreLogs() }
+            // Страница могла не принести ни одной строки для текущего вида
+            // (у выбранного NextDNS-устройства в ней нет его записей, или
+            // фильтр не пропустил ни одной) — считаем такие страницы, чтобы
+            // автодогрузка встала, а не просила пустое бесконечно.
+            if rows.count > shownBefore {
+                emptyAutoPages = 0
+            } else {
+                emptyAutoPages += 1
+            }
+            isLoadingPage = false
+            pageTick += 1
         }
+    }
+
+    /// Сброс автодогрузки: смена устройства, фильтра, дня, поиска и ручное
+    /// обновление начинают её заново.
+    private func resetAutoLoad() {
+        emptyAutoPages = 0
+        autoPagesRun = 0
+        pageTick += 1
     }
 
     private var emptyText: String {
@@ -594,6 +640,17 @@ struct LogV5View: View {
                         }
 
                         if !loadMoreState.isEmpty {
+                            // Маячок автодогрузки: пока он на экране (прокрутка
+                            // дошла до низа или список короче экрана), история
+                            // подтягивается сама. Кнопка ниже остаётся ручной.
+                            Color.clear
+                                .frame(height: 1)
+                                .listRowBackground(Color.clear)
+                                .listRowInsets(EdgeInsets())
+                                .listRowSeparator(.hidden)
+                                .id("auto-load-\(pageTick)")
+                                .onAppear { performLoadMore(auto: true) }
+
                             Button {
                                 performLoadMore()
                             } label: {
@@ -613,6 +670,7 @@ struct LogV5View: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .onAppear { performLoadMore(auto: true) }
                             .disabled(isLoadingMore)
                         }
                     }
@@ -717,9 +775,18 @@ struct LogV5View: View {
                 }
                 .onChange(of: dateFilter) { _, filter in
                     visibleLimit = 400
+                    resetAutoLoad()
                     Task { await applyDayFilter(filter) }
                 }
-                .onChange(of: deviceRaw) { _, _ in visibleLimit = 400 }
+                .onChange(of: deviceRaw) { _, _ in
+                    visibleLimit = 400
+                    resetAutoLoad()
+                }
+                .onChange(of: logFilter) { _, _ in
+                    visibleLimit = 400
+                    resetAutoLoad()
+                }
+                .onChange(of: search) { _, _ in resetAutoLoad() }
             }
         }
         .background(AuroraBackground(accent: accent).opacity(0.9))
@@ -1113,6 +1180,7 @@ struct LogV5View: View {
     // MARK: - Данные
 
     private func refreshAll() async {
+        resetAutoLoad()
         await client.refreshQueryLogOnly()
         if let day = historyDay { await client.loadQueryLogDay(day) }
         await nextdns.refreshLogsLive()
