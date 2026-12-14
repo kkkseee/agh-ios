@@ -8,7 +8,9 @@ jobs:
     # 14.12.2026: macos-15-intel дважды подряд отменял задачу в очереди через
     # 15 минут (runner не выделялся). Intel-образ заменён на arm64 — для
     # unsigned IPA под iphoneos архитектура хоста не важна.
-    runs-on: macos-13
+    # 14.12.2026: macos-15-intel и macos-15 не выделяли раннер (задачи висели
+    # в очереди и отменялись). macOS-13 пробовали как запасной образ.
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
