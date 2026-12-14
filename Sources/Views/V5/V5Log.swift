@@ -503,9 +503,15 @@ struct LogV5View: View {
     /// Сброс автодогрузки: смена устройства, фильтра, дня, поиска и ручное
     /// обновление начинают её заново.
     private func resetAutoLoad() {
+        clearAutoLoadCounters()
+        pageTick += 1
+    }
+
+    /// Только счётчики, без нового маячка: смена поискового запроса
+    /// сбрасывает паузу, но не просит страницу на каждую букву.
+    private func clearAutoLoadCounters() {
         emptyAutoPages = 0
         autoPagesRun = 0
-        pageTick += 1
     }
 
     private var emptyText: String {
@@ -786,7 +792,7 @@ struct LogV5View: View {
                     visibleLimit = 400
                     resetAutoLoad()
                 }
-                .onChange(of: search) { _, _ in resetAutoLoad() }
+                .onChange(of: search) { _, _ in clearAutoLoadCounters() }
             }
         }
         .background(AuroraBackground(accent: accent).opacity(0.9))
