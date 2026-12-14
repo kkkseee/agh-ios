@@ -1131,24 +1131,26 @@ struct LogV5View: View {
                     .font(.system(size: 10).monospacedDigit())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                // v5.2.6: время отклика прямо в строке — «0.8 мс · A».
-                // У соединений xray_sr замера нет, поэтому там только «TCP :443».
+                // v5.3.1: сначала тип записи, пинг — у самого правого края.
+                // Раньше было «0.8 мс · A» и «1 мс · HTTPS»: разная ширина
+                // `A` и `HTTPS` сдвигала миллисекунды влево-вправо. Теперь
+                // правый край держит пинг, а цифры моноширинные — колонка ровная.
                 HStack(spacing: 3) {
-                    if let latency = row.elapsedLabel {
-                        Text(latency)
+                    if let detail = row.detailText {
+                        Text(detail)
                             .font(.system(size: 8.5, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(row.elapsedTint)
+                            .foregroundStyle(.tertiary)
                             .lineLimit(1)
                     }
-                    if let detail = row.detailText {
-                        if row.elapsedLabel != nil {
+                    if let latency = row.elapsedLabel {
+                        if row.detailText != nil {
                             Text("·")
                                 .font(.system(size: 8.5, weight: .semibold))
                                 .foregroundStyle(.quaternary)
                         }
-                        Text(detail)
+                        Text(latency)
                             .font(.system(size: 8.5, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(row.elapsedTint)
                             .lineLimit(1)
                     }
                 }
