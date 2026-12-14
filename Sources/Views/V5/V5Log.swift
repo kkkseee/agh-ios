@@ -348,7 +348,13 @@ struct LogV5View: View {
         let filters = client.filtering?.filters?.count ?? 0
         let day = historyDay.map { "d\(Int($0.timeIntervalSince1970))" } ?? "live"
         let dayLog = "\(client.dayLogItems.count)|\(client.dayLogItems.first?.id ?? "")"
-        return "\(client.queryLog.count)|\(flint)|\(nextdns.logs.count)|\(nd)|\(client.streetDomains.count)|\(street)|\(clients)|\(filters)|\(day)|\(dayLog)"
+        // v5.3.1: имена с роутера и список онлайн-устройств. Без них ждали
+        // новой записи в `queryLog`, чтобы лента и пикер перестали показывать
+        // IP вместо имён.
+        let names = client.routerDeviceNames.count
+        let namesPrint = client.routerDeviceNamesFingerprint
+        let online = client.onlineDevices.count
+        return "\(client.queryLog.count)|\(flint)|\(nextdns.logs.count)|\(nd)|\(client.streetDomains.count)|\(street)|\(clients)|\(filters)|\(day)|\(dayLog)|n\(names)|\(namesPrint)|o\(online)"
     }
 
     private var selectedDevice: V5JournalDevice? {

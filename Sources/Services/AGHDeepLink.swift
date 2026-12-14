@@ -7,7 +7,8 @@ import Foundation
 // «Другое» с уже открытым экраном «События дома».
 //
 // Из «Команд», Пункта управления и LiveContainer одна ссылка заменяет три тапа:
-// `livecontainer://livecontainer-launch?bundle-name=com.fibeo.aghmanager&open-url=<base64>`
+// `livecontainer://livecontainer-launch?bundle-name=com.fibeo.aghmanager.app
+// &container-folder-name=<UUID>&open-url=<base64>`
 // (в `open-url` — base64 от нашей ссылки, иначе LiveContainer её не передаст).
 
 enum AGHDeepLink {
@@ -18,6 +19,44 @@ enum AGHDeepLink {
     static let sheetKey = "v5_pending_sheet"
     /// Пакет приложения для ссылок LiveContainer.
     static let bundleID = "com.fibeo.aghmanager"
+
+    /// Имя `.app`-папки, которое ждёт LiveContainer.
+    ///
+    /// v5.3.1: LiveContainer ищет установленное приложение по папке
+    /// `com.fibeo.aghmanager.app`, а не по голому Bundle ID — со
+    /// `bundle-name=com.fibeo.aghmanager` ссылка не запускала ничего.
+    /// Внутри LiveContainer бандл лежит именно в такой папке, поэтому берём
+    /// имя из пути; при обычной установке (SideStore) папка называется
+    /// `AdGuardHomeManager.app` — этого имени LiveContainer не знает,
+    /// и тогда подставляем проверенный вариант.
+    static var liveContainerBundleName: String {
+        let folder = Bundle.main.bundleURL.lastPathComponent
+        if folder.hasSuffix(".app"), folder.lowercased().hasPrefix(bundleID.lowercased()) {
+            return folder
+        }
+        return "\(bundleID).app"
+    }
+
+    /// Папка контейнера текущей копии приложения.
+    ///
+    /// v5.3.1: в LiveContainer у каждого экземпляра свой контейнер с именем
+    /// UUID (восемь-четыре-четыре-четыре-двенадцать шестнадцатеричных знаков).
+    /// Без `container-folder-name` LiveContainer не знает, какой экземпляр
+    /// запускать. Обычная установка тоже живёт в UUID-папке, поэтому ссылку
+    /// стоит копировать из той копии приложения, которая стоит в LiveContainer.
+    static var containerFolderName: String? {
+        let folder = URL(fileURLWithPath: NSHomeDirectory()).lastPathComponent
+        return isUUID(folder) ? folder : nil
+    }
+
+    /// `8-4-4-4-12` из шестнадцатеричных цифр.
+    static func isUUID(_ value: String) -> Bool {
+        let parts = value.split(separator: "-", omittingEmptySubsequences: false)
+        let lengths = [8, 4, 4, 4, 12]
+        guard parts.count == lengths.count else { return false }
+        for (part, length) in zip(parts, lengths) where part.count != length { return false }
+        return value.allSatisfy { $0.isHexDigit || $0 == "-" }
+    }
 
     /// Разбирает `aghmanager://…`. `false` — чужая ссылка или неизвестный адрес,
     /// тогда приложение ведёт себя как обычно.
@@ -59,6 +98,10 @@ enum AGHDeepLink {
             .replacingOccurrences(of: "+", with: "%2B")
             .replacingOccurrences(of: "/", with: "%2F")
             .replacingOccurrences(of: "=", with: "%3D")
-        return "livecontainer://livecontainer-launch?bundle-name=\(bundleID)&open-url=\(encoded)"
+        var link = "livecontainer://livecontainer-launch?bundle-name=\(liveContainerBundleName)"
+        if let container = containerFolderName {
+            link += "&container-folder-name=\(container)"
+        }
+        return link + "&open-url=\(encoded)"
     }
 }

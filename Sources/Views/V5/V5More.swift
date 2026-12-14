@@ -593,7 +593,7 @@ struct MoreV5View: View {
                 Image(systemName: "info.circle")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.secondary)
-                Text("В «Командах»: действие «Открыть URL» и вставь скопированную ссылку. LiveContainer запустит приложение сразу на нужной вкладке.")
+                Text("В «Командах»: действие «Открыть URL» и вставь скопированную ссылку. LiveContainer запустит приложение сразу на нужной вкладке. Папка приложения и контейнер подставляются в ссылку сами — копируй её из той копии, которую ставишь через LiveContainer.")
                     .font(.system(size: 9.5))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

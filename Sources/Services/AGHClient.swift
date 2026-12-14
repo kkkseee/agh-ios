@@ -75,6 +75,11 @@ final class AGHClient: ObservableObject {
     private var glSid: String?
     private var standardCookie: String?
     private let session: URLSession
+    /// v5.3.1: имена устройств с роутера, сохранённые на диске. На холодном
+    /// старте журнал сразу показывает «iPhone My», а не `192.168.8.117`:
+    /// ответ `cgi-bin/devices` приходит через секунды, и до него успевала
+    /// отрисоваться лента с одними IP-адресами.
+    static let routerNamesDefaultsKey = "agh_router_device_names"
 
     init() {
         let cfg = URLSessionConfiguration.default
@@ -82,6 +87,28 @@ final class AGHClient: ObservableObject {
         cfg.httpCookieAcceptPolicy = .always
         self.session = URLSession(configuration: cfg)
         self.config = KeychainStore.shared.loadConfig()
+        // Восстанавливаем имена из прошлой загрузки — до первого запроса к роутеру.
+        if let saved = UserDefaults.standard.dictionary(forKey: Self.routerNamesDefaultsKey) {
+            var names: [String: String] = [:]
+            for (ip, value) in saved {
+                guard let name = value as? String,
+                      !name.isEmpty,
+                      name != ip else { continue }
+                names[ip] = name
+            }
+            self.routerDeviceNames = names
+        }
+    }
+
+    /// Отпечаток имён с роутера: ключи сортируются, чтобы одинаковый словарь
+    /// всегда давал одну строку. Нужен ключу кэша ленты — по нему она
+    /// пересобирается, как только пришли имена, даже если новых записей
+    /// в журнале ещё нет.
+    var routerDeviceNamesFingerprint: String {
+        routerDeviceNames
+            .sorted { $0.key < $1.key }
+            .map { "\($0.key)=\($0.value)" }
+            .joined(separator: ";")
     }
 
     func saveAndConnect(_ newConfig: ServerConfig) async throws {
@@ -385,6 +412,11 @@ final class AGHClient: ObservableObject {
         }
         routerDeviceNames = map
         lastRouterNamesLoad = Date()
+        // v5.3.1: запоминаем имена на диске — следующий холодный старт
+        // покажет журнал сразу с человеческими именами.
+        if !map.isEmpty {
+            UserDefaults.standard.set(map, forKey: Self.routerNamesDefaultsKey)
+        }
     }
 
     func refreshAll() async {
