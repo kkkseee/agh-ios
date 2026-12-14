@@ -275,6 +275,8 @@ enum V5Sheet: String, Identifiable {
     // v5.2.2: журналы, которые раньше открывались чипами в шапке «Журнала».
     case wifiJournal
     case nextdnsLog
+    // v5.3.3: служба Appleseum — установка .ipa с iPhone, по умолчанию выключена.
+    case appleseum
 
     var id: String { rawValue }
 }
@@ -353,6 +355,7 @@ struct V5SheetHost: ViewModifier {
                     case .safety: SafetySnapshotsView()
                     case .wifiJournal: WiFiJournalV5View()
                     case .nextdnsLog: NextDNSLogView(showsCloseButton: true)
+                    case .appleseum: V5AppleseumView()
                     }
                 }
                 .environmentObject(client)

@@ -81,6 +81,20 @@ struct GuestBand: Decodable, Hashable, Identifiable {
     var id: String { section }
 }
 
+/// v5.3.3: служба Appleseum на Flint 4 (`/cgi-bin/appleseum`) — установка .ipa
+/// с iPhone без App Store. Пока её не включили, она не держит память.
+struct AppleseumState: Decodable {
+    var ok: Bool?
+    var running: Bool?
+    var pid: Int?
+    var port: Int?
+    var url: String?
+    var ramMb: Int?
+    var enabled: Bool?
+    var message: String?
+    var error: String?
+}
+
 struct GuestState: Decodable {
     var ok: Bool?
     var enabled: Bool?

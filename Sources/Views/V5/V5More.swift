@@ -38,6 +38,13 @@ struct MoreV5View: View {
 
     private var accent: Color { theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49) }
 
+    /// «включён» / «0 МБ» — состояние службы Appleseum в строке «Дома».
+    private var appleseumValue: String {
+        guard let s = tools.appleseum else { return "" }
+        if s.running == true { return "включён" }
+        return "0 МБ"
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -102,6 +109,7 @@ struct MoreV5View: View {
                 if tools.metrics == nil { await tools.loadMetricsHistory() }
                 if tools.doctor == nil { await tools.loadDoctor() }
                 if tools.safetyList == nil { await tools.loadSafety(silent: true) }
+                if tools.appleseum == nil { await tools.loadAppleseum() }
                 // Самое долгое — в конце: группы OpenClash читаются до 25 секунд,
                 // и остальные цифры не должны ждать их.
                 if tools.proxyGroups.isEmpty { await tools.loadProxyGroups() }
@@ -191,6 +199,16 @@ struct MoreV5View: View {
                      subtitle: "Внешний IP, пинг, MAC, диск SSD",
                      value: pingStatus, valueTint: .green, tint: .orange) {
                 sheet = .networkExtras
+            }
+            divider
+            // v5.3.3: служба установки .ipa с iPhone. Пока выключена — 0 МБ RAM,
+            // поэтому в строке честно видно, сколько она занимает сейчас.
+            V5HubRow(icon: "shippingbox", title: "Appleseum",
+                     subtitle: "Установка приложений с iPhone без App Store",
+                     value: appleseumValue,
+                     valueTint: tools.appleseum?.running == true ? .green : .secondary,
+                     tint: .indigo) {
+                sheet = .appleseum
             }
             divider
             V5HubRow(icon: "wifi.router.fill", title: "Полный экран «Роутер»",

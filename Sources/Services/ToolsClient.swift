@@ -28,6 +28,11 @@ final class ToolsClient: ObservableObject {
     @Published var workingDevice: String?
     @Published var deviceFilter = ""
 
+    // v5.3.3: служба Appleseum (установка .ipa с iPhone)
+    @Published var appleseum: AppleseumState?
+    @Published var isLoadingAppleseum = false
+    @Published var appleseumWorking = false
+
     // Гостевая сеть
     @Published var guest: GuestState?
     @Published var isLoadingGuest = false
@@ -371,6 +376,47 @@ final class ToolsClient: ObservableObject {
             Haptics.warning()
             return true
         } catch { fail("guest_off", error); Haptics.error(); return false }
+    }
+
+    // MARK: - Appleseum (v5.3.3)
+
+    /// Статус службы: выключена (0 МБ RAM) или работает на своём порту.
+    func loadAppleseum() async {
+        isLoadingAppleseum = true
+        defer { isLoadingAppleseum = false }
+        do { appleseum = try await get(AppleseumState.self, "/cgi-bin/appleseum", timeout: 12) }
+        catch { fail("appleseum", error) }
+    }
+
+    @discardableResult
+    func appleseumStart() async -> Bool {
+        appleseumWorking = true
+        defer { appleseumWorking = false }
+        do {
+            let res = try await post(AppleseumState.self, "/cgi-bin/appleseum",
+                                     ["action": "start"], timeout: 45)
+            appleseum = res
+            if res.running == true {
+                Haptics.success()
+                return true
+            }
+            lastError = res.message ?? res.error ?? "Appleseum не поднялся"
+            Haptics.error()
+            return false
+        } catch { fail("appleseum_start", error); Haptics.error(); return false }
+    }
+
+    @discardableResult
+    func appleseumStop() async -> Bool {
+        appleseumWorking = true
+        defer { appleseumWorking = false }
+        do {
+            let res = try await post(AppleseumState.self, "/cgi-bin/appleseum",
+                                     ["action": "stop"], timeout: 30)
+            appleseum = res
+            Haptics.warning()
+            return res.running != true
+        } catch { fail("appleseum_stop", error); Haptics.error(); return false }
     }
 
     // MARK: - Файлы
