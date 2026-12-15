@@ -348,16 +348,28 @@ final class AudioEqualizer: ObservableObject {
             unprepare: eqTapUnprepare,
             process: eqTapProcess
         )
+        // В Xcode 26 (Swift 6.2) последний параметр MTAudioProcessingTapCreate помечен
+        // CF_RETURNS_RETAINED (CM_RETURNS_RETAINED_PARAMETER) и импортируется как
+        // MTAudioProcessingTap?, без обёртки Unmanaged. На старых Xcode — наоборот.
+        #if compiler(>=6.2)
+        var tap: MTAudioProcessingTap?
+        #else
         var tap: Unmanaged<MTAudioProcessingTap>?
+        #endif
         let status = MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks,
                                                 kMTAudioProcessingTapCreationFlag_PostEffects,
                                                 &tap)
-        guard status == noErr, let tap else {
+        #if compiler(>=6.2)
+        let createdTap = tap
+        #else
+        let createdTap = tap?.takeRetainedValue()
+        #endif
+        guard status == noErr, let tapObject = createdTap else {
             Unmanaged<EQTapProcessor>.fromOpaque(pointer).release()
             return nil
         }
         let parameters = AVMutableAudioMixInputParameters(track: track)
-        parameters.audioTapProcessor = tap.takeRetainedValue()
+        parameters.audioTapProcessor = tapObject
         let mix = AVMutableAudioMix()
         mix.inputParameters = [parameters]
         return mix
