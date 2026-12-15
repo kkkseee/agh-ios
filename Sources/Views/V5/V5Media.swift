@@ -12,6 +12,8 @@ struct MediaV5View: View {
     @ObservedObject private var player = MediaPlayer.shared
     @ObservedObject private var navidrome = NavidromeClient.shared
     @ObservedObject private var library = MediaLibrary.shared
+    /// v6.0: локальные файлы на iPhone — число видно прямо в строке.
+    @ObservedObject private var localFiles = LocalFilesStore.shared
 
     @State private var sheet: V5Sheet?
 
@@ -63,6 +65,13 @@ struct MediaV5View: View {
                                  value: tools.ssd?.freeGb.map { String(format: "%.0f ГБ свободно", $0) },
                                  tint: .indigo) {
                             sheet = .files
+                        }
+                        divider
+                        V5HubRow(icon: "folder", title: "Локальные файлы (iPhone)",
+                                 subtitle: "Любые файлы и расширения: .conf, .yaml, .json, .log",
+                                 value: "\(localFiles.items.count)",
+                                 tint: .orange) {
+                            sheet = .localFiles
                         }
                         divider
                         V5HubRow(icon: "arrow.down.circle", title: "Офлайн-кэш",

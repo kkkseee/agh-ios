@@ -39,6 +39,14 @@ final class AGHClient: ObservableObject {
     /// догруженный день ответом старого запроса.
     private var dayLogToken = UUID()
     @Published var filtering: FilteringStatus?
+    /// v5.3.4 (build 57): загружен ли `/control/filtering/status` в этой сессии.
+    /// Пока `false`, запись `set_rules` запрещена: именно `filtering?.user_rules ?? []`
+    /// отправлял на сервер пустой массив `[]` и стирал все свои правила, если
+    /// «Фильтры и правила» открыли до первой загрузки.
+    @Published var hasLoadedFiltering = false
+    /// Почему последняя запись своих правил не прошла (nil — всё хорошо).
+    /// Показывается прямо в карточке «Свои правила».
+    @Published var rulesError: String?
     @Published var clients: ClientsResponse?
     @Published var dnsInfo: DNSInfo?
     @Published var onlineDevices: [OnlineDevice] = []
@@ -93,6 +101,13 @@ final class AGHClient: ObservableObject {
     /// ответ `cgi-bin/devices` приходит через секунды, и до него успевала
     /// отрисоваться лента с одними IP-адресами.
     static let routerNamesDefaultsKey = "agh_router_device_names"
+    /// v5.3.4 (build 57): общая карта имён `ip -> имя` на диске — роутер плюс
+    /// `clients` и `auto_clients` из AdGuard Home. Раньше сохранялись только
+    /// имена с роутера, поэтому в начале Журнала всё равно мелькали IP: имя
+    /// устройства, которого нет в `cgi-bin/devices`, приходило только вместе
+    /// с ответом `/control/clients` через несколько секунд.
+    @Published var cachedDeviceNames: [String: String] = [:]
+    static let deviceNamesDefaultsKey = "agh_device_names_cache"
 
     init() {
         let cfg = URLSessionConfiguration.default
@@ -111,6 +126,18 @@ final class AGHClient: ObservableObject {
             }
             self.routerDeviceNames = names
         }
+        // v5.3.4: объединённая карта имён с прошлого запуска — сразу в память,
+        // до первого ответа роутера и AdGuard Home.
+        if let saved = UserDefaults.standard.dictionary(forKey: Self.deviceNamesDefaultsKey) {
+            var names: [String: String] = [:]
+            for (ip, value) in saved {
+                guard let name = value as? String,
+                      !name.isEmpty,
+                      name != ip else { continue }
+                names[ip] = name
+            }
+            self.cachedDeviceNames = names
+        }
     }
 
     /// Отпечаток имён с роутера: ключи сортируются, чтобы одинаковый словарь
@@ -119,6 +146,17 @@ final class AGHClient: ObservableObject {
     /// в журнале ещё нет.
     var routerDeviceNamesFingerprint: String {
         routerDeviceNames
+            .sorted { $0.key < $1.key }
+            .map { "\($0.key)=\($0.value)" }
+            .joined(separator: ";")
+    }
+
+    /// Отпечаток всех известных имён (роутер + клиенты AdGuard Home с диска).
+    /// По нему лента «Журнала» пересобирается, как только пришли новые имена.
+    var deviceNamesFingerprint: String {
+        var all = cachedDeviceNames
+        for (ip, name) in routerDeviceNames { all[ip] = name }
+        return all
             .sorted { $0.key < $1.key }
             .map { "\($0.key)=\($0.value)" }
             .joined(separator: ";")
@@ -374,6 +412,11 @@ final class AGHClient: ObservableObject {
         if let name = routerDeviceNames[ip], !name.isEmpty, name != ip {
             return name
         }
+        // v5.3.4: имена из прошлой сессии (роутер + clients/auto_clients) — до
+        // того как роутер и AdGuard Home ответят заново.
+        if let name = cachedDeviceNames[ip], !name.isEmpty, name != ip {
+            return name
+        }
         if let saved = clients?.clients?.first(where: { $0.ids.contains(ip) }), !saved.name.isEmpty {
             return saved.name
         }
@@ -430,6 +473,57 @@ final class AGHClient: ObservableObject {
         if !map.isEmpty {
             UserDefaults.standard.set(map, forKey: Self.routerNamesDefaultsKey)
         }
+        rememberDeviceNames(map, routerWins: true)
+    }
+
+    /// Имена из AdGuard Home: `clients` (по `ids`) и `auto_clients` (по IP).
+    /// Нужны, когда роутер устройства не знает — например, клиент из другой
+    /// подсети или устройство, названное только в AdGuard Home.
+    private func aghClientNameMap() -> [String: String] {
+        var map: [String: String] = [:]
+        for item in clients?.clients ?? [] {
+            let name = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { continue }
+            for id in item.ids where !id.isEmpty && id != name {
+                map[id] = name
+            }
+        }
+        for auto in clients?.auto_clients ?? [] {
+            guard let raw = auto.name?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty, raw != auto.ip else { continue }
+            map[auto.ip] = raw
+        }
+        return map
+    }
+
+    /// Дополняет карту имён на диске. `routerWins` — имена с роутера главнее:
+    /// там уже лежит вся цепочка alias > GL.iNet > AdGuard Home > DHCP.
+    func rememberDeviceNames(_ map: [String: String], routerWins: Bool) {
+        guard !map.isEmpty || !cachedDeviceNames.isEmpty else { return }
+        var merged = cachedDeviceNames
+        for (ip, name) in map {
+            let clean = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty, clean != ip else { continue }
+            merged[ip] = clean
+        }
+        if routerWins {
+            for (ip, name) in routerDeviceNames where !ip.isEmpty && name != ip {
+                merged[ip] = name
+            }
+        }
+        // Больше четырёхсот записей в UserDefaults не нужно: домашняя сеть
+        // столько устройств не набирает, а кэш не должен расти бесконечно.
+        if merged.count > 400 {
+            let routerKeys = Set(routerDeviceNames.keys)
+            var trimmed = merged.filter { routerKeys.contains($0.key) }
+            for (ip, name) in merged.sorted(by: { $0.key < $1.key }) where !routerKeys.contains(ip) {
+                if trimmed.count >= 400 { break }
+                trimmed[ip] = name
+            }
+            merged = trimmed
+        }
+        cachedDeviceNames = merged
+        UserDefaults.standard.set(merged, forKey: Self.deviceNamesDefaultsKey)
     }
 
     func refreshAll() async {
@@ -450,7 +544,10 @@ final class AGHClient: ObservableObject {
             self.queryLog = logResp.data
             self.queryLogOldest = logResp.oldest
             self.filtering = try decoder.decode(FilteringStatus.self, from: try await filtData)
+            self.hasLoadedFiltering = true
             self.clients = try? decoder.decode(ClientsResponse.self, from: try await cliData)
+            // v5.3.4: имена клиентов AdGuard Home — тоже на диск.
+            rememberDeviceNames(aghClientNameMap(), routerWins: true)
             self.dnsInfo = try? decoder.decode(DNSInfo.self, from: try await dnsData)
             await loadStats(for: statsPeriod, day: selectedStatsDay)
             await loadRouterDeviceNames()
@@ -773,34 +870,34 @@ final class AGHClient: ObservableObject {
     }
 
     func addUserRule(_ rule: String) async {
-        do {
-            var current = filtering?.user_rules ?? []
-            if !current.contains(rule) {
-                current.append(rule)
-            }
-            _ = try await request("/control/filtering/set_rules", method: "POST", body: ["rules": current])
-            await refreshAll()
-        } catch {
-            lastError = NetworkErrorFilter.message(for: error)
+        let clean = rule.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        // v5.3.4: пишем только на базе свежего списка с сервера (`writeUserRules`).
+        let written = await writeUserRules { current in
+            current.contains(clean) ? current : current + [clean]
         }
+        if written { await refreshAll() }
     }
 
     func removeUserRule(_ rule: String) async {
-        do {
-            var current = (filtering?.user_rules ?? []).filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-            guard let idx = current.firstIndex(of: rule) else { return }
-            current.remove(at: idx)
-            self.lastDeletedRule = (rule: rule, index: idx)
-            if !deletedRulesHistory.contains(rule) {
-                deletedRulesHistory.insert(rule, at: 0)
-                if deletedRulesHistory.count > 50 { deletedRulesHistory = Array(deletedRulesHistory.prefix(50)) }
-                UserDefaults.standard.set(deletedRulesHistory, forKey: "agh_deleted_rules")
-            }
-            _ = try await request("/control/filtering/set_rules", method: "POST", body: ["rules": current])
-            await refreshAll()
-        } catch {
-            lastError = NetworkErrorFilter.message(for: error)
+        var deletedIndex: Int?
+        let written = await writeUserRules { current in
+            let cleaned = current.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            guard let idx = cleaned.firstIndex(of: rule) else { return current }
+            deletedIndex = idx
+            var next = cleaned
+            next.remove(at: idx)
+            return next
         }
+        guard written else { return }
+        guard let idx = deletedIndex else { return }
+        self.lastDeletedRule = (rule: rule, index: idx)
+        if !deletedRulesHistory.contains(rule) {
+            deletedRulesHistory.insert(rule, at: 0)
+            if deletedRulesHistory.count > 50 { deletedRulesHistory = Array(deletedRulesHistory.prefix(50)) }
+            UserDefaults.standard.set(deletedRulesHistory, forKey: "agh_deleted_rules")
+        }
+        await refreshAll()
     }
 
     func restoreDeletedRule(_ rule: String) async {
@@ -818,18 +915,38 @@ final class AGHClient: ObservableObject {
 
     func undoDeleteUserRule() async {
         guard let deleted = lastDeletedRule else { return }
-        self.lastDeletedRule = nil
-        do {
-            var current = filtering?.user_rules ?? []
-            let insertIdx = min(deleted.index, current.count)
-            if !current.contains(deleted.rule) {
-                current.insert(deleted.rule, at: insertIdx)
-            }
-            _ = try await request("/control/filtering/set_rules", method: "POST", body: ["rules": current])
-            await refreshAll()
-        } catch {
-            lastError = NetworkErrorFilter.message(for: error)
+        let written = await writeUserRules { current in
+            guard !current.contains(deleted.rule) else { return current }
+            var next = current
+            let idx = min(max(0, deleted.index), next.count)
+            next.insert(deleted.rule, at: idx)
+            return next
         }
+        guard written else { return }
+        self.lastDeletedRule = nil
+        await refreshAll()
+    }
+
+    /// v5.3.4 (build 57): заменить одно правило, не трогая остальные.
+    /// Пишет так же, как добавление и удаление, — через `writeUserRules`.
+    @discardableResult
+    func editUserRule(_ rule: String, to newValue: String) async -> Bool {
+        let new = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !new.isEmpty else {
+            lastError = "Правило не может быть пустым"
+            return false
+        }
+        var replaced = false
+        let written = await writeUserRules { current in
+            guard let idx = current.firstIndex(of: rule) else { return current }
+            var next = current
+            next[idx] = new
+            replaced = true
+            return next
+        }
+        guard written, replaced else { return false }
+        await refreshAll()
+        return true
     }
 
     func toggleBlockDomain(_ domain: String, block: Bool, clientIP: String? = nil) async {

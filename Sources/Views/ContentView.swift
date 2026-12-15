@@ -35,6 +35,8 @@ struct ContentView: View {
     @AppStorage("v5_tab") private var v5TabRaw = V5Tab.home.rawValue
     @Environment(\.scenePhase) private var scenePhase
     @State private var unlocked = false
+    /// v6.0: файл, который пришёл из Telegram/«Файлов», открывается сразу.
+    @ObservedObject private var localFiles = LocalFilesStore.shared
 
     private var source: AGHDataSource {
         AGHDataSource(rawValue: sourceRaw) ?? .agh
@@ -81,6 +83,12 @@ struct ContentView: View {
             wireTools()
             // Сменился адрес — перечитываем данные активного экрана с нового хоста.
             Task { await refreshActive() }
+        }
+        // v6.0 (build 57): «Открыть в AdGuard Home» из Telegram, Safari или
+        // «Файлов» — файл уже скопирован в Documents/LocalFiles, показываем его.
+        .sheet(item: $localFiles.pendingOpen) { file in
+            LocalFilesView(initialFile: file)
+                .environmentObject(theme)
         }
         .task(id: "\(uiV5)-\(sourceRaw)-\(client.selectedTab)-\(v5TabRaw)") {
             wireTools()

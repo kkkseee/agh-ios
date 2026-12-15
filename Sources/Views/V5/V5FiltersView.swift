@@ -33,6 +33,10 @@ struct V5FiltersView: View {
     @State private var showTrash = false
     @State private var showAllRules = false
     @State private var toast: String?
+    /// v5.3.4: правило, которое сейчас правим (карандаш рядом со строкой).
+    @State private var editTarget: EditRuleTarget?
+    @State private var editText = ""
+    @State private var savingEdit = false
 
     private var accent: Color { theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49) }
 
@@ -101,6 +105,10 @@ struct V5FiltersView: View {
                         .padding(.bottom, 18)
                         .transition(.opacity)
                 }
+            }
+            // v5.3.4: правка своего правила — карандашом в строке.
+            .sheet(item: $editTarget) { target in
+                editRuleSheet(target.rule)
             }
             .confirmationDialog("Удалить перезапись?",
                                 isPresented: Binding(
@@ -396,6 +404,23 @@ struct V5FiltersView: View {
                             in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
 
+            if let error = client.rulesError {
+                HStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.orange)
+                    Text(error)
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(Color.orange.opacity(0.10),
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+
             if shownRules.isEmpty {
                 Text(userRules.isEmpty
                      ? "Своих правил нет: добавьте домен выше или заблокируйте его из журнала."
@@ -412,6 +437,20 @@ struct V5FiltersView: View {
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                         Spacer(minLength: 4)
+                        Button {
+                            Haptics.tap()
+                            editText = rule
+                            client.rulesError = nil
+                            editTarget = EditRuleTarget(rule: rule)
+                        } label: {
+                            Image(systemName: "pencil")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(accent)
+                                .frame(width: 24, height: 22)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Изменить правило")
                         Button {
                             Haptics.warning()
                             Task { await client.removeUserRule(rule) }
@@ -613,10 +652,92 @@ struct V5FiltersView: View {
     // MARK: - Действия
 
     private func reload() async {
-        if client.filtering == nil { await client.refreshAll() }
+        // v5.3.4: сначала именно правила — без них запись в `set_rules` запрещена.
+        if client.filtering == nil || !client.hasLoadedFiltering {
+            await client.refreshFiltering()
+        }
         if client.dnsInfo == nil { await client.refreshAll() }
         if client.rewrites.isEmpty { await client.loadRewrites() }
         client.loadTempRulesIfNeeded()
+    }
+
+    // MARK: - Правка правила (v5.3.4)
+
+    /// Обёртка, чтобы `.sheet(item:)` открывался по строке правила.
+    private struct EditRuleTarget: Identifiable {
+        let rule: String
+        var id: String { rule }
+    }
+
+    private func editRuleSheet(_ rule: String) -> some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Правило AdGuard Home")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+
+                TextEditor(text: $editText)
+                    .font(.system(size: 12, design: .monospaced))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .scrollContentBackground(.hidden)
+                    .frame(minHeight: 88, maxHeight: 140)
+                    .padding(8)
+                    .background(Color.primary.opacity(0.06),
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                Text("Меняется только эта строка: остальные правила, включая добавленные с других устройств, остаются как есть.")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if let error = client.rulesError {
+                    Text(error)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Spacer(minLength: 0)
+            }
+            .padding(14)
+            .navigationTitle("Изменить правило")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Отмена") {
+                        editTarget = nil
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        saveEdit(rule)
+                    } label: {
+                        if savingEdit {
+                            ProgressView().scaleEffect(0.7)
+                        } else {
+                            Text("Сохранить").font(.system(size: 13, weight: .semibold))
+                        }
+                    }
+                    .disabled(savingEdit || editText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+        .presentationDetents([.medium])
+    }
+
+    private func saveEdit(_ rule: String) {
+        let value = editText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty else { return }
+        savingEdit = true
+        Task {
+            let ok = await client.editUserRule(rule, to: value)
+            savingEdit = false
+            guard ok else { return }
+            editTarget = nil
+            Haptics.success()
+            flash("Правило изменено")
+        }
     }
 
     private func addDomain(block: Bool) {

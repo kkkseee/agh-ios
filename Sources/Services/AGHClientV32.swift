@@ -123,26 +123,22 @@ extension AGHClient {
     }
 
     /// Убирает истёкшие разрешения — вызывается при обновлении данных.
+    /// v5.3.4: только через `writeUserRules`, на базе списка с сервера. Раньше
+    /// `filtering?.user_rules ?? []` при незагруженном статусе отправлял `[]`
+    /// и стирал все свои правила без единого тапа пользователя.
     func pruneTempRules() async {
         loadTempRulesIfNeeded()
         let now = Date().timeIntervalSince1970
         let expired = tempRules.filter { $0.until <= now }
         guard !expired.isEmpty else { return }
-        var current = filtering?.user_rules ?? []
-        for item in expired {
-            current.removeAll { $0 == item.rule }
+        let expiredRules = Set(expired.map { $0.rule })
+        let written = await writeUserRules { current in
+            current.filter { !expiredRules.contains($0) }
         }
-        do {
-            _ = try await request("/control/filtering/set_rules", method: "POST",
-                                  body: ["rules": current])
-            saveTempRules(tempRules.filter { $0.until > now })
-            if let data = try? await request("/control/filtering/status"),
-               let decoded = try? JSONDecoder().decode(FilteringStatus.self, from: data) {
-                filtering = decoded
-            }
-        } catch {
-            lastError = NetworkErrorFilter.message(for: error)
-        }
+        // Не записалось — разрешения остаются в списке до следующего раза,
+        // зато серверные правила целы.
+        guard written else { return }
+        saveTempRules(tempRules.filter { $0.until > now })
     }
 
     func loadTempRulesIfNeeded() {

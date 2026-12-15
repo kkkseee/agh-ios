@@ -351,8 +351,10 @@ struct LogV5View: View {
         // v5.3.1: имена с роутера и список онлайн-устройств. Без них ждали
         // новой записи в `queryLog`, чтобы лента и пикер перестали показывать
         // IP вместо имён.
-        let names = client.routerDeviceNames.count
-        let namesPrint = client.routerDeviceNamesFingerprint
+        // v5.3.4: отпечаток — по всем именам (роутер + сохранённые клиенты AGH),
+        // иначе имена с диска не перестраивали уже собранную ленту.
+        let names = client.cachedDeviceNames.count + client.routerDeviceNames.count
+        let namesPrint = client.deviceNamesFingerprint
         let online = client.onlineDevices.count
         return "\(client.queryLog.count)|\(flint)|\(nextdns.logs.count)|\(nd)|\(client.streetDomains.count)|\(street)|\(clients)|\(filters)|\(day)|\(dayLog)|n\(names)|\(namesPrint)|o\(online)"
     }
