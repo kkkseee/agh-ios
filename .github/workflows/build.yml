@@ -28,6 +28,14 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
+      # В Xcode 26 компилятор Metal больше не входит в комплект: без этого шага
+      # сборка падает на CompileMetalFile (KSPlayer) с «missing Metal Toolchain».
+      # На старых Xcode компонента нет — там шаг просто пропускается.
+      - name: Install Metal Toolchain (Xcode 26)
+        run: |
+          xcodebuild -downloadComponent MetalToolchain \
+            || echo "MetalToolchain недоступен в этом Xcode — пропускаю"
+
       - name: Build unsigned app
         run: |
           xcodebuild \
