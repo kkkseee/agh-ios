@@ -150,9 +150,14 @@ struct LocalFilesView: View {
                     store.lastError = "Импорт отменён: \(error.localizedDescription)"
                 }
             }
-            .navigationDestination(item: $openItem) { item in
-                LocalFileScreen(item: item)
-                    .environmentObject(theme)
+            // Просмотр выбранного файла — шторкой (тот же приём, что у «Файлов SSD»
+            // и «Предпросмотра»: без iOS 17-only API и без вложенной навигации).
+            .sheet(item: $openItem) { item in
+                NavigationStack {
+                    LocalFileScreen(item: item)
+                        .environmentObject(theme)
+                }
+                .presentationBackground(Color(.systemGroupedBackground))
             }
             .task {
                 store.reload()
@@ -233,6 +238,7 @@ struct LocalFilesView: View {
 
 struct LocalFileScreen: View {
     @EnvironmentObject var theme: ThemeSettings
+    @Environment(\.dismiss) private var dismiss
     @ObservedObject private var store = LocalFilesStore.shared
 
     @State private var item: LocalFileItem
@@ -269,6 +275,9 @@ struct LocalFileScreen: View {
         .navigationTitle(item.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Закрыть") { dismiss() }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button {
