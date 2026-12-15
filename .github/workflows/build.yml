@@ -2,6 +2,12 @@ name: Build Unsigned IPA
 
 on:
   workflow_dispatch:
+    inputs:
+      runner:
+        description: 'macOS runner label (macos-15, macos-14, macos-26, macos-15-intel)'
+        required: false
+        default: 'macos-15'
+        type: string
 
 jobs:
   build:
@@ -10,7 +16,9 @@ jobs:
     # unsigned IPA под iphoneos архитектура хоста не важна.
     # 14.12.2026: macos-15-intel и macos-15 не выделяли раннер (задачи висели
     # в очереди и отменялись). macOS-13 пробовали как запасной образ.
-    runs-on: macos-15
+    # 15.12.2026: пул раннеров выбирается входным параметром runner, чтобы
+    # запускать сборку на нескольких пулах параллельно и брать тот, что стартует.
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     steps:
       - uses: actions/checkout@v4
 
