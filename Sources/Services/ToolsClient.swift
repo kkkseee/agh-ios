@@ -1564,6 +1564,12 @@ final class ToolsClient: ObservableObject {
                 Haptics.error()
                 return nil
             }
+            // Адрес сервера для ссылок не зашит в код: берём его из ответа и
+            // запоминаем, чтобы собрать ссылки из прошлых сессий.
+            if let url = share.url, let cut = url.range(of: "/share/") {
+                UserDefaults.standard.set(String(url[url.startIndex..<cut.lowerBound]),
+                                          forKey: "v63_locator_share_base")
+            }
             Haptics.success()
             await fetchLocatorState(historyHours: 0)
             return share
@@ -1572,6 +1578,16 @@ final class ToolsClient: ObservableObject {
             Haptics.error()
             return nil
         }
+    }
+
+    /// Полная ссылка для друзей: из ответа сервера, а для ссылок из прошлых
+    /// сессий — из запомненного адреса. Если адреса ещё нет (только поставили),
+    /// `nil`: создание новой ссылки заодно его и запомнит.
+    func locatorShareURL(_ link: LocatorShareLink) -> String? {
+        if let url = link.url, !url.isEmpty { return url }
+        let base = UserDefaults.standard.string(forKey: "v63_locator_share_base") ?? ""
+        guard !base.isEmpty else { return nil }
+        return base + "/share/" + link.token
     }
 
     /// `id` — сам токен ссылки (сервер отзывает по нему).

@@ -332,8 +332,7 @@ struct V5LocatorMemberSheet: View {
     }
 
     private func shareURL(_ link: LocatorShareLink) -> String? {
-        if let url = link.url, !url.isEmpty { return url }
-        return "https://locator.kisa.dpdns.org/share/\(link.token)"
+        tools.locatorShareURL(link)
     }
 
     private var activeLinksCard: some View {
@@ -369,6 +368,10 @@ struct V5LocatorMemberSheet: View {
                                     .frame(width: 24, height: 24)
                             }
                             .buttonStyle(.plain)
+                        } else {
+                            Text("ссылка появится после первой отправки")
+                                .font(.system(size: 8))
+                                .foregroundStyle(.tertiary)
                         }
                         Button {
                             Haptics.warning()
