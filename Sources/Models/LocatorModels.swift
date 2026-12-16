@@ -11,6 +11,28 @@ import Foundation
 // JSON сервера в snake_case; общий декодер `ToolsClient` переводит его в
 // camelCase (`status_label` → `statusLabel`), поэтому здесь только camelCase.
 
+// MARK: - Гибкий флаг
+
+/// Сервер отдаёт флаги по-разному: в `/api/state` это `true/false`, а в
+/// ответах вида `POST /api/places` — сырые `0/1` из SQLite. Такой флаг
+/// принимает всё три варианта, чтобы один такой ответ не ложил весь экран.
+struct LocatorFlag: Decodable, Hashable {
+    let value: Bool
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let flag = try? container.decode(Bool.self) {
+            value = flag
+        } else if let number = try? container.decode(Int.self) {
+            value = number != 0
+        } else if let text = try? container.decode(String.self) {
+            value = text == "1" || text.lowercased() == "true"
+        } else {
+            value = false
+        }
+    }
+}
+
 // MARK: - Обзор
 
 struct LocatorState: Decodable {
@@ -149,13 +171,14 @@ struct LocatorPlace: Decodable, Identifiable {
     var lat: Double?
     var lon: Double?
     var radiusM: Double?
-    var isPrivacyZone: Bool?
+    var isPrivacyZone: LocatorFlag?
     var tid: String?
     var membersInside: [String]?
 
     var title: String { (name?.isEmpty == false) ? name! : "Место \(id)" }
     var emoji: String { (icon?.isEmpty == false) ? icon! : "📍" }
     var hasPoint: Bool { lat != nil && lon != nil }
+    var isPrivate: Bool { isPrivacyZone?.value == true }
     var radiusText: String { "\(Int(radiusM ?? 150)) м" }
     var insideText: String? {
         guard let membersInside, !membersInside.isEmpty else { return nil }

@@ -413,7 +413,7 @@ struct V5LocatorView: View {
             guard let coordinate = place.coordinate else { return nil }
             return LocatorMapZone(id: place.id, center: coordinate,
                                   radius: max(place.radiusM ?? 150, 40),
-                                  tint: place.isPrivacyZone == true ? .purple : .teal)
+                                  tint: place.isPrivate ? .purple : .teal)
         }
     }
 
@@ -715,7 +715,7 @@ struct V5LocatorView: View {
                                 Text(place.title)
                                     .font(.system(size: 12, weight: .semibold))
                                     .lineLimit(1)
-                                if place.isPrivacyZone == true {
+                                if place.isPrivate {
                                     privacyBadge
                                 }
                             }
