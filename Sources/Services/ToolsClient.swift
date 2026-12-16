@@ -1493,13 +1493,53 @@ final class ToolsClient: ObservableObject {
         }
     }
 
+    /// v6.4: правка участника — имя, эмодзи, цвет, TID и Bark-ключ.
+    /// `barkKey == nil` — ключ не трогаем, `""` — очистить.
+    @discardableResult
+    func updateLocatorMember(id: Int, name: String, emoji: String,
+                             color: String, tid: String,
+                             barkKey: String? = nil) async -> Bool {
+        locatorWorking = true
+        defer { locatorWorking = false }
+        var body: [String: Any] = [
+            "name": name.trimmingCharacters(in: .whitespacesAndNewlines),
+            "avatar_emoji": emoji,
+            "color": color,
+            "tid": tid.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+        ]
+        if let barkKey {
+            body["bark_key"] = barkKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        do {
+            let res = try await locatorCall(LocatorMemberCreated.self,
+                                           "/api/members/\(id)", method: "POST", body: body)
+            guard res.ok != false else {
+                lastError = res.error ?? "не удалось сохранить участника"
+                Haptics.error()
+                return false
+            }
+            locatorInfo = "Профиль обновлён"
+            Haptics.success()
+            await fetchLocatorState(historyHours: 0)
+            return true
+        } catch {
+            fail("locator_member_update", error)
+            Haptics.error()
+            return false
+        }
+    }
+
     /// Подписка на события: без `id` — новая, с `id` — правка существующей
     /// (меняются только те поля, что пришли: `onEnter`, `onExit`, `enabled`, тихие часы).
     @discardableResult
     func setLocatorSubscription(id: Int? = nil, targetMemberId: Int, placeId: Int? = nil,
                                 onEnter: Bool = true, onExit: Bool = true,
                                 quietStartMin: Int? = nil, quietEndMin: Int? = nil,
-                                enabled: Bool = true) async -> Bool {
+                                enabled: Bool = true,
+                                onMoveStart: Bool? = nil, onStop: Bool? = nil,
+                                onSpeedOver: Bool? = nil, speedLimitKmh: Int? = nil,
+                                onNewPlace: Bool? = nil,
+                                onLowBatteryAway: Bool? = nil) async -> Bool {
         locatorWorking = true
         defer { locatorWorking = false }
         var body: [String: Any] = [
@@ -1511,6 +1551,14 @@ final class ToolsClient: ObservableObject {
         if let placeId { body["place_id"] = placeId }
         if let quietStartMin { body["quiet_start_min"] = quietStartMin }
         if let quietEndMin { body["quiet_end_min"] = quietEndMin }
+        // v6.4: триггеры помимо геозон — отправляем только то, что пришло,
+        // чтобы переключатель в списке не сбрасывал остальные галочки.
+        if let onMoveStart { body["on_move_start"] = onMoveStart }
+        if let onStop { body["on_stop"] = onStop }
+        if let onSpeedOver { body["on_speed_over"] = onSpeedOver }
+        if let speedLimitKmh { body["speed_limit_kmh"] = speedLimitKmh }
+        if let onNewPlace { body["on_new_place"] = onNewPlace }
+        if let onLowBatteryAway { body["on_low_battery_away"] = onLowBatteryAway }
         let path = id.map { "/api/subscriptions/\($0)" } ?? "/api/subscriptions"
         do {
             let res = try await locatorCall(LocatorAck.self, path, body: body)
@@ -1671,6 +1719,12 @@ final class ToolsClient: ObservableObject {
             Haptics.error()
             return nil
         }
+    }
+
+    /// Защита от глушилок GPS: `gps_filter_enabled` (1 — включена).
+    @discardableResult
+    func setLocatorGpsFilter(_ enabled: Bool) async -> Bool {
+        await setLocatorSettings(["gps_filter_enabled": enabled ? 1 : 0])
     }
 
     /// Настройки сервера: порог низкого заряда (`low_battery_pct`, 0 — выключить)

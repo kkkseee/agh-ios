@@ -214,34 +214,9 @@ struct LocatorMapMarker: View {
 
 // MARK: - Карта
 
-/// Карта круга: маркеры людей, круги геозон и трек выбранного участника.
-struct LocatorMapBoard: View {
-    let pins: [LocatorMapPin]
-    let zones: [LocatorMapZone]
-    let tracks: [LocatorMapTrack]
-    @Binding var camera: MapCameraPosition
-
-    var body: some View {
-        Map(position: $camera, interactionModes: [.pan, .zoom]) {
-            ForEach(zones) { zone in
-                MapCircle(center: zone.center, radius: zone.radius)
-                    .foregroundStyle(zone.tint.opacity(0.13))
-                    .stroke(zone.tint.opacity(0.45), lineWidth: 1)
-            }
-            ForEach(tracks) { track in
-                MapPolyline(coordinates: track.coordinates)
-                    .stroke(track.tint.opacity(0.9),
-                            style: StrokeStyle(lineWidth: 3, lineCap: .round, lineJoin: .round))
-            }
-            ForEach(pins) { pin in
-                Annotation("", coordinate: pin.coordinate) {
-                    LocatorMapMarker(member: pin.member, onTap: pin.onTap)
-                }
-            }
-        }
-        .mapStyle(.standard(elevation: .flat))
-    }
-}
+// v6.4: сама карта живёт в `V5LocatorMap.swift` (MKMapView + слой OSM +
+// переключатель трека + полноэкранный режим). Здесь — только сборка данных
+// для неё: маркеры, круги геозон и ломаная выбранного человека.
 
 // MARK: - Экран «Локатор»
 
@@ -264,6 +239,7 @@ enum LocatorTab: String, CaseIterable, Identifiable {
 /// Что открывается шторкой поверх экрана.
 enum LocatorSheet: Identifiable {
     case member(Int)
+    case editMember(Int)
     case addMember
     case addPlace
     case subscription(Int?)
@@ -272,6 +248,7 @@ enum LocatorSheet: Identifiable {
     var id: String {
         switch self {
         case .member(let value): return "member-\(value)"
+        case .editMember(let value): return "edit-\(value)"
         case .addMember: return "add-member"
         case .addPlace: return "add-place"
         case .subscription(let value): return "sub-\(value ?? 0)"
@@ -286,7 +263,10 @@ struct V5LocatorView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var tab: LocatorTab = .people
-    @State private var camera: MapCameraPosition = .automatic
+    @State private var camera: LocatorMapCamera = .initial
+    @State private var mapStyle: LocatorMapStyle = .apple
+    @State private var showsTrack = true
+    @State private var fullMap = false
     @State private var selectedMemberID: Int?
     @State private var sheet: LocatorSheet?
     @State private var confirmSOS = false
@@ -299,6 +279,7 @@ struct V5LocatorView: View {
     @AppStorage("v63_locator_sender") private var senderID = 0
     @AppStorage("v63_locator_low_battery") private var lowBatteryOn = true
     @AppStorage("v63_locator_offline_repeat") private var offlineRepeatOn = true
+    @State private var gpsFilterOn = true
 
     private var accent: Color { theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49) }
     private var state: LocatorState? { tools.locatorState }
@@ -342,16 +323,54 @@ struct V5LocatorView: View {
                         Task { await refreshAll() }
                     } label: {
                         if tools.isLoadingLocator {
-                            ProgressView().scaleEffect(0.7)
+                            ProgressView().scaleEffect(0.75)
                         } else {
                             Image(systemName: "arrow.clockwise")
                         }
                     }
                     .disabled(tools.isLoadingLocator)
+                    .accessibilityLabel("Обновить")
                 }
             }
-            .task { await refreshAll() }
+            .task {
+                await refreshAll()
+                // v6.4: пока экран открыт, состояние само обновляется раз в 20 с —
+                // точки, минуты «назад» и заряд не надо дёргать вручную.
+                // Каждый третий такт (раз в минуту) — ещё переписка и трек.
+                var tick = 0
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 20 * 1_000_000_000)
+                    if Task.isCancelled { break }
+                    tick += 1
+                    if tools.locatorWorking { continue }
+                    await tools.fetchLocatorState(historyHours: 0)
+                    if tick % 3 == 0 {
+                        await tools.fetchLocatorMessages()
+                        if let id = selectedMember?.id {
+                            _ = await tools.fetchLocatorHistory(memberId: id, hours: 24)
+                        }
+                    }
+                }
+            }
             .sheet(item: $sheet) { item in sheetView(item) }
+            .fullScreenCover(isPresented: $fullMap) {
+                V5LocatorFullMapSheet(pins: pins,
+                                      zones: zones,
+                                      tracks: tracks,
+                                      title: selectedMember.map { "\($0.emoji) \($0.title)" } ?? "Карта круга",
+                                      style: $mapStyle,
+                                      showsTrack: $showsTrack,
+                                      camera: $camera,
+                                      onSelect: { id in selectedMemberID = id },
+                                      onOpenMember: { id in
+                                          selectedMemberID = id
+                                          fullMap = false
+                                          DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                                              sheet = .member(id)
+                                          }
+                                      })
+                    .environmentObject(theme)
+            }
             .alert("Отправить SOS?", isPresented: $confirmSOS) {
                 Button("Отправить SOS", role: .destructive) {
                     Haptics.warning()
@@ -434,8 +453,20 @@ struct V5LocatorView: View {
     }
 
     private var mapBoard: some View {
-        ZStack(alignment: .topTrailing) {
-            LocatorMapBoard(pins: pins, zones: zones, tracks: tracks, camera: $camera)
+        ZStack {
+            LocatorMapCanvas(pins: pins,
+                             zones: zones,
+                             tracks: showsTrack ? tracks : [],
+                             style: mapStyle,
+                             camera: camera,
+                             onSelect: { id in
+                                 Haptics.tap()
+                                 selectedMemberID = id
+                             },
+                             onMapTap: {
+                                 Haptics.tap()
+                                 fullMap = true
+                             })
                 .frame(height: 236)
                 .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
                 .overlay(
@@ -444,9 +475,39 @@ struct V5LocatorView: View {
                 )
                 .shadow(color: Color.black.opacity(0.12), radius: 12, y: 5)
 
-            VStack(spacing: 5) {
-                mapButton(icon: "arrow.up.left.and.arrow.down.right", title: "Все") { focusAll() }
-                mapButton(icon: "location.fill", title: "Этот") { focusSelected() }
+            VStack(spacing: 0) {
+                HStack(alignment: .top, spacing: 5) {
+                    Spacer(minLength: 0)
+                    mapIconButton(icon: "arrow.up.left.and.arrow.down.right") { fullMap = true }
+                    mapButton(icon: "scope", title: "Все") { focusAll() }
+                    mapButton(icon: "location.fill", title: "Этот") { focusSelected() }
+                }
+
+                Spacer(minLength: 0)
+
+                HStack(spacing: 5) {
+                    mapToggle(title: mapStyle.label,
+                              icon: "square.stack.3d.up",
+                              tint: mapStyle == .osm ? .orange : .blue,
+                              active: mapStyle == .osm) {
+                        mapStyle = mapStyle.toggled
+                    }
+                    mapToggle(title: "Трек",
+                              icon: "point.topleft.down.to.point.bottomright.curvepath.fill",
+                              tint: .green,
+                              active: showsTrack) {
+                        showsTrack.toggle()
+                    }
+                    Spacer(minLength: 0)
+                    if let distance = selectedMember?.distanceText(to: sender) {
+                        Text(distance)
+                            .font(.system(size: 9, weight: .semibold))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .foregroundStyle(.secondary)
+                    }
+                }
             }
             .padding(8)
 
@@ -462,6 +523,41 @@ struct V5LocatorView: View {
         }
         .padding(.horizontal, 14)
         .padding(.top, 4)
+    }
+
+    private func mapIconButton(icon: String, action: @escaping () -> Void) -> some View {
+        Button {
+            Haptics.tap()
+            action()
+        } label: {
+            Image(systemName: icon)
+                .font(.system(size: 11, weight: .bold))
+                .frame(width: 30, height: 30)
+                .background(.ultraThinMaterial, in: Circle())
+                .foregroundStyle(.primary)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("На весь экран")
+    }
+
+    private func mapToggle(title: String, icon: String, tint: Color, active: Bool,
+                           action: @escaping () -> Void) -> some View {
+        Button {
+            Haptics.select()
+            action()
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 8.5, weight: .bold))
+                Text(title)
+                    .font(.system(size: 9, weight: .bold))
+            }
+            .padding(.horizontal, 7)
+            .padding(.vertical, 5)
+            .background(.ultraThinMaterial, in: Capsule())
+            .foregroundStyle(active ? tint : Color.secondary)
+        }
+        .buttonStyle(.plain)
     }
 
     private func mapButton(icon: String, title: String, action: @escaping () -> Void) -> some View {
@@ -483,9 +579,9 @@ struct V5LocatorView: View {
     }
 
     private func focusAll() {
-        let points = members.compactMap { $0.coordinate } + places.compactMap { $0.coordinate }
-        guard let region = LocatorFormat.region(for: points) else { return }
-        withAnimation(.easeInOut(duration: 0.45)) { camera = .region(region) }
+        var points = members.compactMap { $0.coordinate }
+        points.append(contentsOf: places.compactMap { $0.coordinate })
+        camera = .fit(points)
     }
 
     private func focusSelected() {
@@ -493,9 +589,7 @@ struct V5LocatorView: View {
             tools.locatorInfo = "У выбранного участника ещё нет координат"
             return
         }
-        withAnimation(.easeInOut(duration: 0.45)) {
-            camera = .region(LocatorFormat.region(around: coordinate))
-        }
+        camera = .focus(coordinate, meters: 1200)
     }
 
     // MARK: - Вкладки
@@ -636,9 +730,22 @@ struct V5LocatorView: View {
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    Text(member.ageText)
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(.tertiary)
+                    if let distance = member.distanceText(to: sender) {
+                        Text(distance)
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(accent.opacity(0.85))
+                            .lineLimit(1)
+                        Text("·")
+                            .font(.system(size: 9))
+                            .foregroundStyle(.tertiary)
+                    }
+                    // v6.4: живой возраст — минуты тикают сами, раз в 15 с.
+                    TimelineView(.periodic(from: .now, by: 15)) { context in
+                        Text(member.liveAgeText(at: context.date))
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.tertiary)
+                            .monospacedDigit()
+                    }
                 }
 
                 if let trip = member.trip {
@@ -729,9 +836,8 @@ struct V5LocatorView: View {
                             Haptics.tap()
                             if let coordinate = place.coordinate {
                                 tab = .people
-                                withAnimation(.easeInOut(duration: 0.45)) {
-                                    camera = .region(LocatorFormat.region(around: coordinate, meters: max(place.radiusM ?? 150, 250) * 4))
-                                }
+                                camera = .focus(coordinate,
+                                                meters: max(place.radiusM ?? 150, 250) * 4)
                             }
                         } label: {
                             Image(systemName: "map")
@@ -911,6 +1017,28 @@ struct V5LocatorView: View {
                     Text("Пропала связь")
                         .font(.system(size: 12, weight: .semibold))
                     Text(offlineRepeatOn ? "первый пуш сразу, дальше раз в 6 часов" : "первый пуш сразу, повторов нет")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .tint(accent)
+
+            // v6.4: защита от глушилок и спуфинга GPS — серверная настройка,
+            // состояние читается из `settings` ответа `/api/state`.
+            Toggle(isOn: Binding(
+                get: { gpsFilterOn },
+                set: { want in
+                    gpsFilterOn = want
+                    Haptics.select()
+                    Task { _ = await tools.setLocatorGpsFilter(want) }
+                }
+            )) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Защита от глушилок GPS")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text(gpsFilterOn
+                         ? "точки с точностью хуже \(state?.settings?.gpsFilterAccuracy ?? 250) м и скачки быстрее 400 км/ч не двигают человека по карте"
+                         : "выключено: верим любой точке от телефона")
                         .font(.system(size: 9.5))
                         .foregroundStyle(.secondary)
                 }
@@ -1183,8 +1311,12 @@ struct V5LocatorView: View {
     private func refreshAll() async {
         await tools.fetchLocatorState()
         await tools.fetchLocatorMessages()
+        gpsFilterOn = state?.settings?.gpsFilterOn ?? gpsFilterOn
         if selectedMemberID == nil { selectedMemberID = members.first?.id }
         if senderID == 0 { senderID = members.first?.id ?? 0 }
+        if let id = selectedMember?.id {
+            _ = await tools.fetchLocatorHistory(memberId: id, hours: 24)
+        }
         if !didFocus, !members.isEmpty {
             didFocus = true
             focusAll()
@@ -1238,9 +1370,18 @@ struct V5LocatorView: View {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                     confirmDeleteMember = memberID
                 }
+            }, onEdit: { memberID in
+                sheet = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                    sheet = .editMember(memberID)
+                }
             })
             .environmentObject(tools)
             .environmentObject(theme)
+        case .editMember(let id):
+            V5LocatorEditMemberSheet(memberId: id)
+                .environmentObject(tools)
+                .environmentObject(theme)
         case .addMember:
             V5LocatorAddMemberSheet()
                 .environmentObject(tools)

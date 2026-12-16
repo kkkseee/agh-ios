@@ -1,3 +1,4 @@
+import CoreLocation
 import Foundation
 
 // MARK: - v6.3: «Локатор» — данные сервера на Flint 4
@@ -46,6 +47,45 @@ struct LocatorState: Decodable {
     var alerts: [LocatorAlert]?
     var messages: [LocatorMessage]?
     var stats: LocatorStats?
+    /// v6.4: настройки сервера (без токенов и Bark-ключей) — экран читает из них
+    /// состояние тумблера «Защита от глушилок GPS».
+    var settings: LocatorSettings?
+}
+
+/// Число из `settings` сервера: приходит и как `1`, и как `1.0`, и как строка.
+struct LocatorNumber: Decodable, Hashable {
+    let value: Double
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let number = try? container.decode(Double.self) {
+            value = number
+        } else if let number = try? container.decode(Int.self) {
+            value = Double(number)
+        } else if let text = try? container.decode(String.self), let parsed = Double(text) {
+            value = parsed
+        } else {
+            value = 0
+        }
+    }
+
+    var intValue: Int { Int(value.rounded()) }
+    var isOn: Bool { value != 0 }
+}
+
+/// Настройки «Локатора», которые видит телефон.
+struct LocatorSettings: Decodable {
+    var gpsFilterEnabled: LocatorNumber?
+    var gpsFilterMaxAccM: LocatorNumber?
+    var gpsFilterMaxKmh: LocatorNumber?
+    var lowBatteryPct: LocatorNumber?
+    var lowBatteryAwayPct: LocatorNumber?
+    var offlineRepeatHours: LocatorNumber?
+    var newPlaceMin: LocatorNumber?
+    var speedRepeatMin: LocatorNumber?
+
+    var gpsFilterOn: Bool { gpsFilterEnabled?.isOn ?? true }
+    var gpsFilterAccuracy: Int { gpsFilterMaxAccM?.intValue ?? 250 }
 }
 
 struct LocatorStats: Decodable {
@@ -83,6 +123,9 @@ struct LocatorMember: Decodable, Identifiable {
     var name: String?
     var avatarEmoji: String?
     var color: String?
+    /// Две буквы трекера OwnTracks и признак личного Bark-ключа — для правки профиля.
+    var tid: String?
+    var hasBarkKey: Bool?
     /// at_place · driving · walking · stationary · offline · battery_dead · unknown
     var status: String?
     var statusLabel: String?
@@ -123,6 +166,42 @@ struct LocatorMember: Decodable, Identifiable {
             return minutes > 0 ? "\(hours) ч \(minutes) мин назад" : "\(hours) ч назад"
         }
         return "\(seconds / 86400) дн назад"
+    }
+
+    /// Живой возраст: считается от `tst` текущего момента, а не от `age_s` ответа.
+    /// Вызывается из `TimelineView`, поэтому «8 мин назад» само доходит до «9 мин
+    /// назад», пока экран открыт и сервер не опрашивается каждую секунду.
+    func liveAgeText(at date: Date = Date()) -> String {
+        guard let tst, tst > 0 else { return ageText }
+        let seconds = max(0, Int(date.timeIntervalSince1970 - tst))
+        if seconds < 60 { return "только что" }
+        if seconds < 3600 { return "\(seconds / 60) мин назад" }
+        if seconds < 86400 {
+            let hours = seconds / 3600
+            let minutes = (seconds % 3600) / 60
+            return minutes > 0 ? "\(hours) ч \(minutes) мин назад" : "\(hours) ч назад"
+        }
+        return "\(seconds / 86400) дн назад"
+    }
+
+    /// Как далеко этот человек от «меня»: «рядом», «в 400 м от тебя», «в 4.2 км от тебя».
+    /// `nil` — у одного из двух нет координат (или это один и тот же человек).
+    func distanceText(to me: LocatorMember?) -> String? {
+        guard let me, me.id != id,
+              let mine = coordinate, let theirs = coordinate(for: me) else { return nil }
+        let meters = CLLocation(latitude: mine.latitude, longitude: mine.longitude)
+            .distance(from: CLLocation(latitude: theirs.latitude, longitude: theirs.longitude))
+        if meters < 300 { return "рядом" }
+        if meters < 1000 {
+            let rounded = max(100, Int((meters / 100).rounded()) * 100)
+            return "в \(rounded) м от тебя"
+        }
+        return String(format: "в %.1f км от тебя", meters / 1000)
+    }
+
+    private func coordinate(for member: LocatorMember) -> CLLocationCoordinate2D? {
+        guard let lat = member.lat, let lon = member.lon else { return nil }
+        return CLLocationCoordinate2D(latitude: lat, longitude: lon)
     }
 
     /// «55.75580, 37.61730» — координаты для карточки и Яндекс.Карт.
@@ -228,6 +307,24 @@ struct LocatorSubscription: Decodable, Identifiable {
     var quietEndMin: Int?
     var hasBarkKey: Bool?
     var enabled: Bool?
+    // v6.4: триггеры помимо геозон
+    var onMoveStart: Bool?
+    var onStop: Bool?
+    var onSpeedOver: Bool?
+    var speedLimitKmh: Int?
+    var onNewPlace: Bool?
+    var onLowBatteryAway: Bool?
+
+    /// Что подписка присылает кроме входа и выхода.
+    var extraTriggers: [String] {
+        var parts: [String] = []
+        if onMoveStart == true { parts.append("движение") }
+        if onStop == true { parts.append("остановка") }
+        if onSpeedOver == true { parts.append("скорость > \(speedLimitKmh ?? 90)") }
+        if onNewPlace == true { parts.append("новое место") }
+        if onLowBatteryAway == true { parts.append("заряд вне дома") }
+        return parts
+    }
 
     /// «Дом · вход и выход · тихие 22:00–07:00».
     var detailText: String {
@@ -237,7 +334,9 @@ struct LocatorSubscription: Decodable, Identifiable {
         if enter && exit { parts.append("вход и выход") }
         else if enter { parts.append("только вход") }
         else if exit { parts.append("только выход") }
-        else { parts.append("без событий") }
+        else { parts.append("без геозон") }
+        let extra = extraTriggers
+        if !extra.isEmpty { parts.append(contentsOf: extra) }
         if let quiet = quietText { parts.append(quiet) }
         return parts.joined(separator: " · ")
     }

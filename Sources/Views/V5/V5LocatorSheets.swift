@@ -18,8 +18,12 @@ struct V5LocatorMemberSheet: View {
 
     let memberId: Int
     var onDelete: (Int) -> Void = { _ in }
+    var onEdit: (Int) -> Void = { _ in }
 
-    @State private var camera: MapCameraPosition = .automatic
+    @State private var camera: LocatorMapCamera = .initial
+    @State private var mapStyle: LocatorMapStyle = .apple
+    @State private var showsTrack = true
+    @State private var fullMap = false
     @State private var lastShare: LocatorShareLink?
     @State private var shareBusy = false
     @State private var copied: String?
@@ -75,11 +79,30 @@ struct V5LocatorMemberSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Закрыть") { dismiss() }
                 }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button {
+                        Haptics.tap()
+                        onEdit(memberId)
+                    } label: {
+                        Label("Редактировать", systemImage: "square.and.pencil")
+                    }
+                    .disabled(member == nil)
+                }
+            }
+            .fullScreenCover(isPresented: $fullMap) {
+                V5LocatorFullMapSheet(pins: member.map(pins) ?? [],
+                                      zones: [],
+                                      tracks: showsTrack ? (member.map(tracks) ?? []) : [],
+                                      title: member?.title ?? "Участник",
+                                      style: $mapStyle,
+                                      showsTrack: $showsTrack,
+                                      camera: $camera,
+                                      onSelect: { _ in })
             }
             .task {
                 await tools.fetchLocatorHistory(memberId: memberId, hours: 24)
                 if let coordinate = member?.coordinate {
-                    camera = .region(LocatorFormat.region(around: coordinate, meters: 1400))
+                    camera = .focus(coordinate, meters: 1400)
                 }
             }
             .alert("Перевыпустить конфиг OwnTracks?", isPresented: $confirmRotate) {
@@ -147,10 +170,19 @@ struct V5LocatorMemberSheet: View {
                 Image(systemName: "clock")
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(.tertiary)
-                Text("последняя точка \(member.ageText) · \(member.coordsText)")
-                    .font(.system(size: 9))
-                    .foregroundStyle(.tertiary)
+                TimelineView(.periodic(from: .now, by: 15)) { context in
+                    Text("последняя точка \(member.liveAgeText(at: context.date)) · \(member.coordsText)")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.tertiary)
+                        .monospacedDigit()
+                }
                 Spacer(minLength: 0)
+                if let me = tools.locatorState?.members?.first,
+                   let distance = member.distanceText(to: me) {
+                    Text(distance)
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(accent)
+                }
             }
 
             if let trip = member.trip {
@@ -200,9 +232,26 @@ struct V5LocatorMemberSheet: View {
                     .font(.system(size: 9))
                     .foregroundStyle(.tertiary)
                 Spacer(minLength: 0)
+                mapToggle(title: mapStyle.label,
+                          icon: "square.stack.3d.up",
+                          tint: mapStyle == .osm ? .orange : .blue,
+                          active: mapStyle == .osm) {
+                    mapStyle = mapStyle.toggled
+                }
+                Button {
+                    Haptics.tap()
+                    fullMap = true
+                } label: {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .frame(width: 24, height: 24)
+                        .background(.ultraThinMaterial, in: Circle())
+                }
+                .buttonStyle(.plain)
             }
 
-            LocatorMapBoard(pins: pins(member), zones: [], tracks: tracks(member), camera: $camera)
+            LocatorMapCanvas(pins: pins(member), zones: [],
+                             tracks: tracks(member), style: mapStyle, camera: camera)
                 .frame(height: 190)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -216,6 +265,26 @@ struct V5LocatorMemberSheet: View {
         }
         .padding(12)
         .glassCard(corner: 18, tint: nil, padding: 0)
+    }
+
+    private func mapToggle(title: String, icon: String, tint: Color, active: Bool,
+                           action: @escaping () -> Void) -> some View {
+        Button {
+            Haptics.select()
+            action()
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 8, weight: .bold))
+                Text(title)
+                    .font(.system(size: 9, weight: .bold))
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
+            .glassPill(tint: active ? tint : .secondary, active: active)
+            .foregroundStyle(active ? tint : Color.secondary)
+        }
+        .buttonStyle(.plain)
     }
 
     private func pins(_ member: LocatorMember) -> [LocatorMapPin] {
@@ -809,6 +878,11 @@ struct V5LocatorAddPlaceSheet: View {
     @State private var lat = ""
     @State private var lon = ""
     @State private var privacy = false
+    // v6.4: выбор места точкой на карте — двигаешь карту, координаты подхватываются
+    @State private var camera: LocatorMapCamera = .initial
+    @State private var mapStyle: LocatorMapStyle = .apple
+    @State private var center: CLLocationCoordinate2D?
+    @State private var metersPerPoint: Double = 1
 
     private var accent: Color { theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49) }
     private let icons = ["🏠", "💼", "🏫", "🏋️", "🛒", "🏥", "🌳", "📍"]
@@ -825,6 +899,7 @@ struct V5LocatorAddPlaceSheet: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 10) {
+                    pickerCard
                     formCard
                 }
                 .padding(.horizontal, 14)
@@ -839,8 +914,84 @@ struct V5LocatorAddPlaceSheet: View {
                     Button("Закрыть") { dismiss() }
                 }
             }
+            .onAppear {
+                if center == nil,
+                   let member = members.first(where: { $0.id == selectedMemberID }) ?? members.first,
+                   let coordinate = member.coordinate {
+                    center = coordinate
+                    camera = .focus(coordinate, meters: 700)
+                    lat = String(format: "%.6f", coordinate.latitude)
+                    lon = String(format: "%.6f", coordinate.longitude)
+                }
+            }
         }
         .presentationDetents([.large])
+    }
+
+    // MARK: - Карта-прицел
+
+    private var pickerCard: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 4) {
+                ToolSectionHeader(title: "Точка на карте", icon: "scope", tint: accent)
+                Spacer(minLength: 0)
+                Text(center.map { String(format: "%.5f, %.5f", $0.latitude, $0.longitude) }
+                     ?? "двигай карту")
+                    .font(.system(size: 8.5, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+                Button {
+                    Haptics.select()
+                    mapStyle = mapStyle.toggled
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "square.stack.3d.up")
+                            .font(.system(size: 8, weight: .bold))
+                        Text(mapStyle.label)
+                            .font(.system(size: 9, weight: .bold))
+                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 4)
+                    .glassPill(tint: mapStyle == .osm ? .orange : .blue)
+                    .foregroundStyle(mapStyle == .osm ? Color.orange : Color.blue)
+                }
+                .buttonStyle(.plain)
+            }
+
+            ZStack {
+                LocatorMapCanvas(pins: memberPins, zones: [], tracks: [],
+                                 style: mapStyle, camera: camera,
+                                 onRegionChange: { coordinate, scale in
+                                     center = coordinate
+                                     metersPerPoint = scale
+                                     let latitude = String(format: "%.6f", coordinate.latitude)
+                                     let longitude = String(format: "%.6f", coordinate.longitude)
+                                     if lat != latitude { lat = latitude }
+                                     if lon != longitude { lon = longitude }
+                                 })
+                    .frame(height: 210)
+
+                LocatorPickerOverlay(radiusMeters: radius,
+                                     metersPerPoint: metersPerPoint,
+                                     tint: accent)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.25), lineWidth: 1))
+
+            Text("Двигай карту — координаты под прицелом подхватываются сами. Круг — это радиус геозоны \(Int(radius)) м; выход за него плюс 30 м сервер считает «вышел».")
+                .font(.system(size: 9))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(12)
+        .glassCard(corner: 18, tint: nil, padding: 0)
+    }
+
+    private var memberPins: [LocatorMapPin] {
+        members.compactMap { member -> LocatorMapPin? in
+            guard let coordinate = member.coordinate else { return nil }
+            return LocatorMapPin(id: member.id, coordinate: coordinate, member: member, onTap: {})
+        }
     }
 
     private var formCard: some View {
@@ -896,6 +1047,7 @@ struct V5LocatorAddPlaceSheet: View {
                     .padding(.horizontal, 9)
                     .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(Color.primary.opacity(0.05)))
+                    .onSubmit { focusEnteredCoordinate() }
                 TextField("долгота", text: $lon)
                     .font(.system(size: 12, design: .monospaced))
                     .keyboardType(.numbersAndPunctuation)
@@ -903,6 +1055,7 @@ struct V5LocatorAddPlaceSheet: View {
                     .padding(.horizontal, 9)
                     .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
                         .fill(Color.primary.opacity(0.05)))
+                    .onSubmit { focusEnteredCoordinate() }
             }
 
             Menu {
@@ -912,6 +1065,8 @@ struct V5LocatorAddPlaceSheet: View {
                         guard let coordinate = member.coordinate else { return }
                         lat = String(format: "%.6f", coordinate.latitude)
                         lon = String(format: "%.6f", coordinate.longitude)
+                        center = coordinate
+                        camera = .focus(coordinate, meters: 700)
                     } label: {
                         Label("\(member.emoji) \(member.title) · \(member.coordsText)",
                               systemImage: member.id == selectedMemberID ? "location.fill" : "location")
@@ -979,6 +1134,15 @@ struct V5LocatorAddPlaceSheet: View {
         .padding(12)
         .glassCard(corner: 18, tint: nil, padding: 0)
     }
+
+    /// Ввёл координаты руками и нажал Return — карта летит туда.
+    private func focusEnteredCoordinate() {
+        guard let latitude, let longitude else { return }
+        let coordinate = CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+        center = coordinate
+        camera = .focus(coordinate, meters: 700)
+        Haptics.select()
+    }
 }
 
 // MARK: - Уведомление о месте
@@ -999,12 +1163,29 @@ struct V5LocatorSubscriptionSheet: View {
     @State private var quiet = true
     @State private var quietStart = 22
     @State private var quietEnd = 7
+    // v6.4: триггеры помимо геозон и быстрое создание места с карты
+    @State private var onMoveStart = false
+    @State private var onStop = false
+    @State private var onSpeedOver = false
+    @State private var speedLimit = 90
+    @State private var onNewPlace = false
+    @State private var onLowBatteryAway = false
+    @State private var addPlace = false
 
     private var accent: Color { theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49) }
+
+    /// Свежий список мест: своё только что созданное место уже здесь,
+    /// даже если экран получил старую копию.
+    private var allPlaces: [LocatorPlace] {
+        let live = tools.locatorState?.places ?? []
+        return live.isEmpty ? places : live
+    }
 
     private var canSave: Bool { memberID != 0 }
 
     private func hhmm(_ hour: Int) -> String { String(format: "%02d:00", hour) }
+
+    private let speedChoices = [70, 90, 110, 130]
 
     var body: some View {
         NavigationStack {
@@ -1032,10 +1213,21 @@ struct V5LocatorSubscriptionSheet: View {
                     placeID = sub.placeId ?? 0
                     onEnter = sub.onEnter ?? true
                     onExit = sub.onExit ?? true
+                    onMoveStart = sub.onMoveStart ?? false
+                    onStop = sub.onStop ?? false
+                    onSpeedOver = sub.onSpeedOver ?? false
+                    speedLimit = sub.speedLimitKmh ?? 90
+                    onNewPlace = sub.onNewPlace ?? false
+                    onLowBatteryAway = sub.onLowBatteryAway ?? false
                     if let start = sub.quietStartMin { quietStart = start / 60 }
                     if let end = sub.quietEndMin { quietEnd = end / 60 }
                     quiet = sub.quietStartMin != nil && sub.quietEndMin != nil
                 }
+            }
+            .sheet(isPresented: $addPlace) {
+                V5LocatorAddPlaceSheet(members: members, selectedMemberID: memberID)
+                    .environmentObject(tools)
+                    .environmentObject(theme)
             }
         }
         .presentationDetents([.large])
@@ -1067,7 +1259,7 @@ struct V5LocatorSubscriptionSheet: View {
                 } label: {
                     Label("Любое место", systemImage: placeID == 0 ? "checkmark.circle.fill" : "circle")
                 }
-                ForEach(places) { place in
+                ForEach(allPlaces) { place in
                     Button {
                         Haptics.select()
                         placeID = place.id
@@ -1077,8 +1269,31 @@ struct V5LocatorSubscriptionSheet: View {
                     }
                 }
             } label: {
-                pickerRow(title: "Где", value: places.first(where: { $0.id == placeID }).map { "\($0.emoji) \($0.title)" } ?? "любое место")
+                pickerRow(title: "Где", value: allPlaces.first(where: { $0.id == placeID }).map { "\($0.emoji) \($0.title)" } ?? "любое место")
             }
+
+            // v6.4: место можно создать прямо отсюда, с картой-прицелом —
+            // не надо уходить на вкладку «Геозоны» и искать, где это делается.
+            Button {
+                Haptics.tap()
+                addPlace = true
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("Новое место на карте")
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.vertical, 7)
+                .padding(.horizontal, 10)
+                .glassPill(tint: accent)
+                .foregroundStyle(accent)
+            }
+            .buttonStyle(.plain)
 
             Toggle(isOn: $onEnter) {
                 Text("Пришёл")
@@ -1091,6 +1306,59 @@ struct V5LocatorSubscriptionSheet: View {
                     .font(.system(size: 12, weight: .semibold))
             }
             .tint(accent)
+
+            Divider().opacity(0.3)
+
+            // v6.4: события помимо геозон — работают по человеку, а не по месту.
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 4) {
+                    Image(systemName: "bolt.badge.clock")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(accent)
+                    Text("Ещё события")
+                        .font(.system(size: 11.5, weight: .bold))
+                    Spacer(minLength: 0)
+                }
+
+                Toggle(isOn: $onMoveStart) {
+                    triggerLabel("Начал движение", "ушёл из зоны или тронулся с места")
+                }
+                .tint(accent)
+
+                Toggle(isOn: $onStop) {
+                    triggerLabel("Остановился", "встал после движения — удобно встречать")
+                }
+                .tint(accent)
+
+                Toggle(isOn: $onSpeedOver) {
+                    triggerLabel("Превышение скорости", "порог \(speedLimit) км/ч")
+                }
+                .tint(accent)
+
+                if onSpeedOver {
+                    HStack(spacing: 6) {
+                        ForEach(speedChoices, id: \.self) { limit in
+                            V5Chip(title: "\(limit)",
+                                   icon: "speedometer",
+                                   tint: accent,
+                                   active: speedLimit == limit) {
+                                speedLimit = limit
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+
+                Toggle(isOn: $onNewPlace) {
+                    triggerLabel("Новое место", "стоит дольше 15 мин вне всех зон")
+                }
+                .tint(accent)
+
+                Toggle(isOn: $onLowBatteryAway) {
+                    triggerLabel("Заряд < 20% вне дома", "телефон садится, а он не дома")
+                }
+                .tint(accent)
+            }
 
             Divider().opacity(0.3)
 
@@ -1126,7 +1394,13 @@ struct V5LocatorSubscriptionSheet: View {
                         onExit: onExit,
                         quietStartMin: start,
                         quietEndMin: end,
-                        enabled: true)
+                        enabled: true,
+                        onMoveStart: onMoveStart,
+                        onStop: onStop,
+                        onSpeedOver: onSpeedOver,
+                        speedLimitKmh: speedLimit,
+                        onNewPlace: onNewPlace,
+                        onLowBatteryAway: onLowBatteryAway)
                     if ok { dismiss() }
                 }
             } label: {
@@ -1153,6 +1427,16 @@ struct V5LocatorSubscriptionSheet: View {
         }
         .padding(12)
         .glassCard(corner: 18, tint: nil, padding: 0)
+    }
+
+    private func triggerLabel(_ title: String, _ hint: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+            Text(hint)
+                .font(.system(size: 9))
+                .foregroundStyle(.secondary)
+        }
     }
 
     private func pickerRow(title: String, value: String) -> some View {
@@ -1264,5 +1548,267 @@ struct V5LocatorOwnTracksSheet: View {
             }
         }
         .presentationDetents([.large])
+    }
+}
+
+// MARK: - Редактирование участника (v6.4)
+
+/// Правка профиля: имя, эмодзи, цвет, TID и личный Bark-ключ.
+/// Всё уходит одним `POST /api/members/<id>` — сервер обновляет только
+/// переданные поля, поэтому пустой Bark-ключ не стирает старый, пока его
+/// не трогали.
+struct V5LocatorEditMemberSheet: View {
+    @EnvironmentObject var tools: ToolsClient
+    @EnvironmentObject var theme: ThemeSettings
+    @Environment(\.dismiss) private var dismiss
+
+    let memberId: Int
+
+    @State private var name = ""
+    @State private var emoji = "🙂"
+    @State private var color = "#0A84FF"
+    @State private var tid = ""
+    @State private var barkKey = ""
+    @State private var barkTouched = false
+    @State private var clearBark = false
+    @State private var loaded = false
+
+    private var accent: Color { theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49) }
+    private var member: LocatorMember? {
+        tools.locatorState?.members?.first(where: { $0.id == memberId })
+    }
+    private let emojiChoices = ["🩷", "🦊", "🐱", "🐻", "🐼", "🚗", "🌸", "⚡️", "🎧", "🐶"]
+    private let colorChoices = ["#0A84FF", "#FF9F0A", "#30D158", "#FF375F",
+                                "#BF5AF2", "#FFD60A", "#64D2FF", "#8E8E93"]
+
+    private var cleanName: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var canSave: Bool { !cleanName.isEmpty && !tools.locatorWorking }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 10) {
+                    formCard
+                    hintCard
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 4)
+                .padding(.bottom, 26)
+            }
+            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .navigationTitle("Редактировать")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Закрыть") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Сохранить") { save() }
+                        .font(.system(size: 13, weight: .semibold))
+                        .disabled(!canSave)
+                }
+            }
+            .onAppear(perform: load)
+        }
+        .presentationDetents([.large])
+    }
+
+    private func load() {
+        guard !loaded, let member else { return }
+        loaded = true
+        name = member.title
+        emoji = member.emoji
+        color = member.color ?? "#0A84FF"
+        tid = ""
+    }
+
+    private var formCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 9) {
+                ZStack {
+                    Circle()
+                        .fill((Color(hexString: color) ?? .blue).opacity(0.18))
+                        .frame(width: 44, height: 44)
+                    Circle()
+                        .strokeBorder(Color(hexString: color) ?? .blue, lineWidth: 2)
+                        .frame(width: 44, height: 44)
+                    Text(emoji)
+                        .font(.system(size: 20))
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(cleanName.isEmpty ? "Участник" : cleanName)
+                        .font(.system(size: 14, weight: .bold))
+                    Text(member?.compactLine ?? "—")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+
+            ToolSectionHeader(title: "Имя", icon: "person.text.rectangle", tint: accent)
+            TextField("Имя", text: $name)
+                .font(.system(size: 13))
+                .padding(.vertical, 8)
+                .padding(.horizontal, 10)
+                .background(RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .fill(Color.primary.opacity(0.05)))
+
+            ToolSectionHeader(title: "Эмодзи", icon: "face.smiling", tint: accent)
+            HStack(spacing: 5) {
+                ForEach(emojiChoices, id: \.self) { choice in
+                    Button {
+                        Haptics.tap()
+                        emoji = choice
+                    } label: {
+                        Text(choice)
+                            .font(.system(size: 16))
+                            .frame(width: 31, height: 31)
+                            .background(Circle().fill(emoji == choice ? accent.opacity(0.22)
+                                                                      : Color.primary.opacity(0.05)))
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer(minLength: 0)
+            }
+
+            ToolSectionHeader(title: "Цвет", icon: "paintpalette", tint: accent)
+            HStack(spacing: 6) {
+                ForEach(colorChoices, id: \.self) { hex in
+                    Button {
+                        Haptics.tap()
+                        color = hex
+                    } label: {
+                        Circle()
+                            .fill(Color(hexString: hex) ?? .blue)
+                            .frame(width: 26, height: 26)
+                            .overlay(
+                                Circle().strokeBorder(Color.primary.opacity(color == hex ? 0.75 : 0.08),
+                                                      lineWidth: color == hex ? 2 : 1)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer(minLength: 0)
+            }
+
+            ToolSectionHeader(title: "TID и ключ пушей", icon: "key", tint: accent)
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("TID")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    TextField(member?.tid ?? "FI", text: $tid)
+                        .font(.system(size: 12, design: .monospaced))
+                        .textInputAutocapitalization(.characters)
+                        .autocorrectionDisabled()
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 9)
+                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color.primary.opacity(0.05)))
+                }
+                .frame(width: 76)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(member?.hasBarkKey == true && !clearBark
+                         ? "Bark-ключ задан · новый заменит"
+                         : "Bark-ключ")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    TextField("ключ пушей", text: $barkKey)
+                        .font(.system(size: 11, design: .monospaced))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .onChange(of: barkKey) { _, _ in barkTouched = true }
+                        .padding(.vertical, 6)
+                        .padding(.horizontal, 9)
+                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Color.primary.opacity(0.05)))
+                }
+            }
+
+            if member?.hasBarkKey == true {
+                Button {
+                    Haptics.warning()
+                    clearBark = true
+                    barkKey = ""
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: clearBark ? "checkmark.circle.fill" : "trash")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(clearBark ? "Ключ будет очищен при сохранении"
+                                       : "Очистить Bark-ключ")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Spacer(minLength: 0)
+                    }
+                    .foregroundStyle(clearBark ? Color.red : Color.secondary)
+                }
+                .buttonStyle(.plain)
+            }
+
+            Button(action: save) {
+                HStack(spacing: 7) {
+                    if tools.locatorWorking {
+                        ProgressView().scaleEffect(0.7).tint(.white)
+                    } else {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                    }
+                    Text("Сохранить профиль")
+                        .font(.system(size: 13, weight: .semibold))
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, 10)
+                .padding(.horizontal, 12)
+                .frame(maxWidth: .infinity)
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(canSave ? accent : Color.primary.opacity(0.08)))
+                .foregroundStyle(canSave ? Color.white : Color.secondary)
+            }
+            .buttonStyle(.plain)
+            .disabled(!canSave)
+
+            if let error = tools.lastError {
+                Text(error)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.red)
+            }
+        }
+        .padding(12)
+        .glassCard(corner: 18, tint: nil, padding: 0)
+    }
+
+    private var hintCard: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 5) {
+                Image(systemName: "info.circle")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(accent)
+                Text("Что важно знать")
+                    .font(.system(size: 11.5, weight: .bold))
+                Spacer(minLength: 0)
+            }
+            Text("TID — те же две буквы, что в OwnTracks на телефоне этого человека: по ним сервер понимает переходы геозон. Если поменять его здесь, на телефоне настройку надо обновить (QR в шторке участника).")
+                .font(.system(size: 9.5))
+                .foregroundStyle(.secondary)
+            Text("Bark-ключ — личный ключ пушей. Без него человек не получит пуши о геозонах, сообщениях и SOS. Пустое поле ключ не стирает: для очистки есть отдельная кнопка.")
+                .font(.system(size: 9.5))
+                .foregroundStyle(.secondary)
+        }
+        .padding(12)
+        .glassCard(corner: 18, tint: nil, padding: 0)
+    }
+
+    private func save() {
+        guard canSave else { return }
+        let keyToSend: String? = clearBark ? "" : (barkTouched ? barkKey : nil)
+        Task {
+            let ok = await tools.updateLocatorMember(id: memberId,
+                                                     name: cleanName,
+                                                     emoji: emoji,
+                                                     color: color,
+                                                     tid: tid.isEmpty ? (member?.tid ?? "") : tid,
+                                                     barkKey: keyToSend)
+            if ok { dismiss() }
+        }
     }
 }
