@@ -13,6 +13,12 @@ packages:
   SwiftNIO:
     url: https://github.com/apple/swift-nio
     from: "2.81.0"
+  # 16.12.2026: swift-asn1 1.8.0 (вышел утром) добавил -Werror StrictMemorySafety,
+  # а Xcode 26.6 собирает пакеты с -suppress-warnings → «Conflicting options
+  # '-Werror' and '-suppress-warnings'». Держим проверенную 1.7.6.
+  SwiftASN1:
+    url: https://github.com/apple/swift-asn1.git
+    exactVersion: "1.7.6"
   SwiftNIOSSH:
     url: https://github.com/Wellz26/swift-nio-ssh
     from: "0.3.4"
@@ -42,6 +48,8 @@ targets:
         product: NIOCore
       - package: SwiftNIOSSH
         product: NIOSSH
+      - package: SwiftASN1
+        product: SwiftASN1
       - package: RoyalVNCKit
         product: RoyalVNCKit
       - package: KSPlayer
