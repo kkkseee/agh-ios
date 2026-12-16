@@ -155,6 +155,7 @@ final class AGHClient: ObservableObject {
     /// По нему лента «Журнала» пересобирается, как только пришли новые имена.
     var deviceNamesFingerprint: String {
         var all = cachedDeviceNames
+        for (ip, name) in aghClientNameMap() { all[ip] = name }
         for (ip, name) in routerDeviceNames { all[ip] = name }
         return all
             .sorted { $0.key < $1.key }
@@ -412,17 +413,32 @@ final class AGHClient: ObservableObject {
         if let name = routerDeviceNames[ip], !name.isEmpty, name != ip {
             return name
         }
+        // 6.1: ручные клиенты AdGuard Home (имя задал сам пользователь в AGH)
+        // главнее кэша и авто-имён. Раньше старые DHCP-имена из кэша
+        // (ATV, POD, DESKTOP-…) перебивали «мои» имена в журнале.
+        if let name = manualClientName(for: ip) {
+            return name
+        }
         // v5.3.4: имена из прошлой сессии (роутер + clients/auto_clients) — до
         // того как роутер и AdGuard Home ответят заново.
         if let name = cachedDeviceNames[ip], !name.isEmpty, name != ip {
             return name
         }
-        if let saved = clients?.clients?.first(where: { $0.ids.contains(ip) }), !saved.name.isEmpty {
-            return saved.name
-        }
+        // Авто-клиенты AGH (DHCP/PTR) — только если ничего лучше не знаем.
         if let auto = clients?.auto_clients?.first(where: { $0.ip == ip }),
-           let name = auto.name, !name.isEmpty {
-            return name
+           let raw = auto.name?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !raw.isEmpty, raw != ip {
+            return raw
+        }
+        return nil
+    }
+
+    /// Имя ручного клиента AdGuard Home: клиент, которому пользователь сам дал
+    /// имя в AGH (`clients[].ids` → IP, `clients[].name` → имя).
+    private func manualClientName(for ip: String) -> String? {
+        for item in clients?.clients ?? [] where item.ids.contains(ip) {
+            let name = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty, name != ip { return name }
         }
         return nil
     }
@@ -481,6 +497,9 @@ final class AGHClient: ObservableObject {
     /// подсети или устройство, названное только в AdGuard Home.
     private func aghClientNameMap() -> [String: String] {
         var map: [String: String] = [:]
+        // 6.1: ручные клиенты AGH главнее авто-клиентов. Раньше второй цикл
+        // перезаписывал имя ручного клиента старым DHCP-именем (ATV, POD,
+        // DESKTOP-…) по тому же IP — и в журнале имена «сбивались».
         for item in clients?.clients ?? [] {
             let name = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !name.isEmpty else { continue }
@@ -488,12 +507,21 @@ final class AGHClient: ObservableObject {
                 map[id] = name
             }
         }
+        let manualKeys = Set(map.keys)
         for auto in clients?.auto_clients ?? [] {
             guard let raw = auto.name?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !raw.isEmpty, raw != auto.ip else { continue }
+                  !raw.isEmpty, raw != auto.ip, !manualKeys.contains(auto.ip) else { continue }
             map[auto.ip] = raw
         }
         return map
+    }
+
+    /// Имена с роутера обновляем при открытии Журнала и по тапу на вкладку,
+    /// но не чаще TTL: `cgi-bin/devices` — CGI, дёргать его на каждый кадр незачем.
+    func refreshRouterDeviceNamesIfStale(maxAge: TimeInterval = 30) async {
+        if Date().timeIntervalSince(lastRouterNamesLoad) > maxAge {
+            await loadRouterDeviceNames()
+        }
     }
 
     /// Дополняет карту имён на диске. `routerWins` — имена с роутера главнее:
@@ -562,7 +590,7 @@ final class AGHClient: ObservableObject {
         let clean = RouteManager.shared.rewrite(baseRouter).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         // v4.2.2: имена тянем всегда, а не только при полном refreshAll — иначе
         // после открытия «Обзора» имена в списках оставались от DHCP/AGH.
-        if Date().timeIntervalSince(lastRouterNamesLoad) > 60 {
+        if Date().timeIntervalSince(lastRouterNamesLoad) > 30 {
             await loadRouterDeviceNames()
         }
         if let url = URL(string: "\(clean):8089/cgi-bin/online"),

@@ -8,6 +8,12 @@ import SwiftUI
 // v5.2.1: «Сеть» и «Ещё» объединены в одну вкладку «Другое» — пятой вкладки
 // больше нет, а все пункты обеих живут в `MoreV5View` пятью секциями.
 
+/// 6.1: повторный тап по вкладке «Журнал» просит ленту прокрутиться
+/// в самое начало. Уведомление шлёт `RootV5View`, слушает `LogV5View`.
+extension Notification.Name {
+    static let v5LogScrollToTop = Notification.Name("v5LogScrollToTop")
+}
+
 enum V5Tab: String, CaseIterable, Identifiable {
     case home
     case log
@@ -51,13 +57,26 @@ struct RootV5View: View {
     /// v5.2.1: сохранённое «network» от прошлых версий ведёт на «Другое»,
     /// иначе после обновления приложение открылось бы на «Доме» и вкладка
     /// будто пропала.
+    private var currentTab: V5Tab {
+        if tabRaw == "network" { return .more }
+        return V5Tab(rawValue: tabRaw) ?? .home
+    }
+
+    /// 6.1: `TabView` вызывает этот set даже при повторном тапе по уже
+    /// выбранной вкладке (значение не меняется, но set срабатывает).
+    /// Так ловим второй тап по «Журналу» и просим ленту прокрутиться наверх.
     private var tab: Binding<V5Tab> {
         Binding(
-            get: {
-                if tabRaw == "network" { return .more }
-                return V5Tab(rawValue: tabRaw) ?? .home
-            },
-            set: { tabRaw = $0.rawValue }
+            get: { currentTab },
+            set: { newValue in
+                if newValue == currentTab {
+                    if newValue == .log {
+                        NotificationCenter.default.post(name: .v5LogScrollToTop, object: nil)
+                    }
+                    return
+                }
+                tabRaw = newValue.rawValue
+            }
         )
     }
 

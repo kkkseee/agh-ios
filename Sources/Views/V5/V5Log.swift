@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 // MARK: - v5.0: вкладка «Журнал»
 //
@@ -273,6 +274,9 @@ private final class V5MergedCache {
 
 /// Единый журнал: шапка с кнопкой-пикером «Все устройства» и одна лента.
 struct LogV5View: View {
+    /// 6.1: якорь первой строки ленты для прокрутки наверх повторным тапом по вкладке.
+    static let topAnchorID = "v5-log-top"
+
     @EnvironmentObject var client: AGHClient
     @EnvironmentObject var nextdns: NextDNSClient
     @EnvironmentObject var tools: ToolsClient
@@ -573,9 +577,12 @@ struct LogV5View: View {
             header
 
             NavigationStack {
+                ScrollViewReader { proxy in
                 List {
                     Section {
                         counterRow
+                            // 6.1: якорь для повторного тапа по вкладке «Журнал».
+                            .id(LogV5View.topAnchorID)
                             .listRowBackground(Color.clear)
                             .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 4, trailing: 16))
 
@@ -721,8 +728,24 @@ struct LogV5View: View {
                 .refreshable {
                     await refreshAll()
                 }
+                // 6.1: повторный тап по вкладке «Журнал» — в самое начало
+                // ленты (тот же жест, что у стандартных приложений).
+                .onReceive(NotificationCenter.default.publisher(for: .v5LogScrollToTop)) { _ in
+                    withAnimation(.easeInOut(duration: 0.25)) {
+                        proxy.scrollTo(LogV5View.topAnchorID, anchor: .top)
+                    }
+                    // Имена устройств обновляем по свежему TTL (30 с), чтобы
+                    // журнал не держал старые имена с прошлого открытия.
+                    Task { await client.refreshRouterDeviceNamesIfStale() }
+                }
+                .onAppear {
+                    Task { await client.refreshRouterDeviceNamesIfStale() }
+                }
                 .task(id: liveKey) {
-                    if client.routerDeviceNames.isEmpty { await client.loadRouterDeviceNames() }
+                    // 6.1: имена с роутера обновляем при каждом открытии
+                    // Журнала (не только когда словарь пуст: он заполнен с
+                    // диска и мог устареть — из-за этого имена «сбивались»).
+                    await client.refreshRouterDeviceNamesIfStale()
                     if client.queryLog.isEmpty { await client.refreshQueryLogOnly() }
                     if nextdns.logs.isEmpty { await nextdns.refreshLogsLive() }
                     if client.streetDomains.isEmpty { await client.loadStreetClients() }
@@ -809,6 +832,7 @@ struct LogV5View: View {
                     resetAutoLoad()
                 }
                 .onChange(of: search) { _, _ in clearAutoLoadCounters() }
+                }
             }
         }
         .background(AuroraBackground(accent: accent).opacity(0.9))

@@ -35,6 +35,8 @@ struct MoreV5View: View {
     @State private var copiedLink: String?
     /// Экран, который просит открыть ссылка (`aghmanager://events`).
     @AppStorage("v5_pending_sheet") private var pendingSheet = ""
+    /// 6.1: поиск сверху «Другое» по названию, подзаголовку/значению и ключевым словам.
+    @State private var search = ""
 
     private var accent: Color { theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49) }
 
@@ -56,33 +58,70 @@ struct MoreV5View: View {
                         RouteBadge()
                     }
 
-                    Text("Дом, фильтры, доступ снаружи, диагностика и настройки — в одном месте.")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    // 6.1: поиск по всем разделам и функциям — сверху, всегда под рукой.
+                    V5SearchField(placeholder: "Поиск по разделам и функциям",
+                                  text: $search,
+                                  tint: accent)
+
+                    if query.isEmpty {
+                        Text("Дом, фильтры, доступ снаружи, диагностика и настройки — в одном месте.")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
 
                     // MARK: 1. Дом
-                    homeSection
+                    sectionView("Дом", homeEntries)
 
                     // MARK: 2. Фильтры и защита
-                    filtersSection
+                    sectionView("Фильтры и защита", filtersEntries)
 
                     // MARK: 3. Снаружи и ПК
-                    outsideSection
+                    sectionView("Снаружи и ПК", outsideEntries)
 
                     // MARK: 4. Диагностика и NextDNS
-                    diagnosticsSection
+                    sectionView("Диагностика и NextDNS", diagnosticsEntries)
 
                     // MARK: 5. Приложение
-                    appSection
+                    sectionView("Приложение", appEntries)
 
                     // MARK: 6. Быстрый доступ
-                    quickAccessSection
+                    sectionView("Быстрый доступ (Команды / LiveContainer)", quickEntries,
+                                note: quickAccessNote)
 
-                    Text("v5.2.2: «Сеть» и «Ещё» объединены в эту вкладку — все 43 пункта обеих на месте, плюс журнал Wi-Fi и журнал NextDNS из шапки «Журнала». Прежний таббар (Обзор, Журнал, Устройства, Управление) включается переключателем «Классический интерфейс».")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(.tertiary)
-                        .padding(.top, 4)
+                    if !query.isEmpty && !anyVisible {
+                        VStack(spacing: 8) {
+                            Image(systemName: "magnifyingglass")
+                                .font(.system(size: 20, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                            Text("Ничего не найдено")
+                                .font(.system(size: 13.5, weight: .semibold))
+                            Text("Попробуйте другое слово или очистите поиск.")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                            Button {
+                                Haptics.tap()
+                                search = ""
+                            } label: {
+                                Text("Очистить поиск")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(accent)
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .glassPill(tint: accent)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 26)
+                    }
+
+                    if query.isEmpty {
+                        Text("v5.2.2: «Сеть» и «Ещё» объединены в эту вкладку — все 43 пункта обеих на месте, плюс журнал Wi-Fi и журнал NextDNS из шапки «Журнала». Прежний таббар (Обзор, Журнал, Устройства, Управление) включается переключателем «Классический интерфейс».")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.tertiary)
+                            .padding(.top, 4)
+                    }
                 }
                 .padding(.horizontal, 14)
                 .padding(.bottom, 22)
@@ -162,387 +201,137 @@ struct MoreV5View: View {
         }
     }
 
-    // MARK: - 1. Дом
+    // MARK: - 6.1: поиск и строки «Другое»
 
-    /// Бывшая секция «Дом» вкладки «Сеть»: всё про домашнюю сеть и роутер.
-    private var homeSection: some View {
-        group("Дом") {
-            V5HubRow(icon: "desktopcomputer", title: "Клиенты AdGuard Home",
-                     subtitle: "Кто спрашивает DNS: имена, пауза, журнал",
-                     value: aghOnlineCount, valueTint: .green, tint: .blue) {
-                sheet = .clients
-            }
-            divider
-            V5HubRow(icon: "wifi.router", title: "Устройства роутера",
-                     subtitle: "Кто в сети, скорость, QoS, пауза",
-                     value: tools.devices.isEmpty ? nil : "\(tools.devices.count)",
-                     tint: .blue) {
-                sheet = .routerDevices
-            }
-            divider
-            V5HubRow(icon: "wifi", title: "Wi-Fi и гость",
-                     subtitle: "SSID, пароль, QR, таймер",
-                     value: tools.guest?.enabled == true ? "включена" : nil,
-                     valueTint: .teal, tint: .teal) {
-                sheet = .guestWiFi
-            }
-            divider
-            // v5.2.2: журнал Wi-Fi раньше открывался чипом в шапке «Журнала».
-            // Чипы убраны — экран остался и живёт здесь.
-            V5HubRow(icon: "wifi.exclamationmark", title: "Журнал Wi-Fi",
-                     subtitle: "Подключения, отключения и выбросы роутером",
-                     value: wifiEventsValue, tint: .teal) {
-                sheet = .wifiJournal
-            }
-            divider
-            V5HubRow(icon: "cable.connector", title: "Порты и кабель",
-                     subtitle: "Внешний IP, пинг, MAC, диск SSD",
-                     value: pingStatus, valueTint: .green, tint: .orange) {
-                sheet = .networkExtras
-            }
-            divider
-            // v5.3.3: служба установки .ipa с iPhone. Пока выключена — 0 МБ RAM,
-            // поэтому в строке честно видно, сколько она занимает сейчас.
-            V5HubRow(icon: "shippingbox", title: "Appleseum",
-                     subtitle: "Установка приложений с iPhone без App Store",
-                     value: appleseumValue,
-                     valueTint: tools.appleseum?.running == true ? .green : .secondary,
-                     tint: .indigo) {
-                sheet = .appleseum
-            }
-            divider
-            V5HubRow(icon: "wifi.router.fill", title: "Полный экран «Роутер»",
-                     subtitle: "Статус, OpenClash, Xray и торренты как раньше",
-                     tint: accent) {
-                sheet = .routerClassic
-            }
-        }
+    /// Слово запроса без регистра и лишних пробелов.
+    private var query: String {
+        search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
-    // MARK: - 2. Фильтры и защита
-
-    /// Бывшая «Защита» вкладки «Ещё» плюс «Сброс DNS-кэша»: всё, что меняет
-    /// правила, списки и сохранения дома.
-    private var filtersSection: some View {
-        group("Фильтры и защита") {
-            V5HubRow(icon: "slider.horizontal.3", title: "Фильтры и правила",
-                     subtitle: "Списки, свои правила, корзина, DNS и кэш",
-                     value: "\(client.enabledListRules)", tint: .green) {
-                sheet = .filtersAndRules
-            }
-            divider
-            V5HubRow(icon: "list.bullet.rectangle", title: "Каталог блоклистов",
-                     subtitle: "Готовые списки в один тап",
-                     tint: .green) {
-                sheet = .blocklists
-            }
-            divider
-            V5HubRow(icon: "link", title: "DNS-перезаписи",
-                     subtitle: "Свои адреса для принтера, NAS и умного дома",
-                     tint: .indigo) {
-                sheet = .rewrites
-            }
-            // v5.1: пункт больше не исчезает при пустом списке —
-            // «пропало» было главной жалобой на этот экран в v5.0.
-            divider
-            V5HubRow(icon: "clock.badge.checkmark", title: "Временные разрешения",
-                     subtitle: client.tempRules.isEmpty
-                         ? "Сейчас нет активных разрешений"
-                         : "Домены, открытые на время",
-                     value: "\(client.tempRules.count)",
-                     valueTint: client.tempRules.isEmpty ? .secondary : .green,
-                     tint: .green) {
-                sheet = .tempAllow
-            }
-            divider
-            V5HubRow(icon: "clock.arrow.circlepath", title: "Слепки и восстановление",
-                     subtitle: "Точки сохранения конфигов и откат в пару тов",
-                     value: safetyValue,
-                     valueTint: .green, tint: .teal) {
-                sheet = .safety
-            }
-            divider
-            V5HubRow(icon: "arrow.triangle.2.circlepath", title: "Сброс DNS-кэша",
-                     subtitle: "AdGuard Home спросит ответы заново",
-                     tint: .blue) {
-                confirmCacheReset = true
-            }
+    /// Один пункт вкладки «Другое»: что показать, куда ведёт и по каким словам
+    /// его находить. `keywords` — синонимы для поиска (английские названия,
+    /// «wifi», «vpn», «кэш» и т. п.), которых нет в видимой строке.
+    private struct MoreEntry: Identifiable {
+        enum Kind {
+            case action(() -> Void)
+            case toggle(Binding<Bool>)
+            case copyLink(String)
+            case info
         }
+
+        let id: String
+        let icon: String
+        let title: String
+        var subtitle: String = ""
+        var value: String? = nil
+        var valueTint: Color? = nil
+        var tint: Color = .secondary
+        var keywords: String = ""
+        let kind: Kind
     }
 
-    // MARK: - 3. Снаружи и ПК
-
-    /// Бывшая секция «Снаружи» вкладки «Сеть»: туннель, узлы, Tailscale и ПК.
-    private var outsideSection: some View {
-        group("Снаружи и ПК") {
-            V5HubRow(icon: "globe", title: "Доступ с улицы",
-                     subtitle: "Три входа, Cloudflare IP, ссылки VLESS",
-                     value: streetValue,
-                     valueTint: streetTint,
-                     tint: .green) {
-                sheet = .cloudflare
-            }
-            divider
-            V5HubRow(icon: "checkmark.shield", title: "Тест утечек",
-                     subtitle: "DNS, WebRTC и адрес выхода прямо с iPhone",
-                     tint: .orange) {
-                sheet = .leakTest
-            }
-            divider
-            V5HubRow(icon: "square.stack.3d.up", title: "Узлы и маршруты",
-                     subtitle: "OpenClash, Xray, правила, «почему так»",
-                     value: tools.proxyGroups.isEmpty ? nil : "\(tools.proxyGroups.count) групп",
-                     tint: .purple) {
-                sheet = .services
-            }
-            divider
-            V5HubRow(icon: "network", title: "Tailscale",
-                     subtitle: "Узлы сети и одобрение устройств",
-                     value: tailscaleValue, tint: .blue) {
-                sheet = .tailscale
-            }
-            divider
-            V5HubRow(icon: "desktopcomputer", title: "Пульт ПК",
-                     subtitle: "Питание, процессы, экран, буфер, агенты",
-                     value: pcValue, valueTint: pcTint,
-                     tint: .cyan) {
-                sheet = .pc
-            }
-            divider
-            V5HubRow(icon: "terminal", title: "SSH-терминал",
-                     subtitle: "Прямой shell на роутере",
-                     tint: .green) {
-                sheet = .ssh
-            }
+    /// Совпадает ли пункт с запросом: по названию, подзаголовку/значению,
+    /// ключевым словам и названию раздела. Каждое слово запроса должно найтись.
+    private func entryMatches(_ entry: MoreEntry, section: String) -> Bool {
+        let q = query
+        guard !q.isEmpty else { return true }
+        let haystack = [section, entry.title, entry.subtitle, entry.value ?? "", entry.keywords]
+            .joined(separator: " ")
+            .lowercased()
+        for token in q.split(whereSeparator: { $0.isWhitespace }) {
+            if !haystack.contains(token) { return false }
         }
+        return true
     }
 
-    // MARK: - 4. Диагностика и NextDNS
-
-    /// Бывшая секция «Диагностика» вкладки «Сеть» (девять инструментов),
-    /// «Обслуживание» вкладки «Ещё» (бэкапы и события) и все четыре экрана NextDNS.
-    private var diagnosticsSection: some View {
-        group("Диагностика и NextDNS") {
-            V5HubRow(icon: "stethoscope", title: "Диагностика",
-                     subtitle: "Обновления, ошибки, события",
-                     tint: .gray) {
-                sheet = .diagnostics
-            }
-            divider
-            V5HubRow(icon: "text.alignleft", title: "Живые логи",
-                     subtitle: "OpenClash, Xray, торренты и система",
-                     tint: .purple) {
-                sheet = .logs
-            }
-            divider
-            V5HubRow(icon: "antenna.radiowaves.left.and.right", title: "Радар соединений",
-                     subtitle: "Кто куда ходит прямо сейчас",
-                     value: tools.connections.isEmpty ? nil : "\(tools.connections.count)",
-                     tint: .purple) {
-                sheet = .radar
-            }
-            divider
-            V5HubRow(icon: "speedometer", title: "Скорость сети",
-                     subtitle: "График и замер Wi-Fi",
-                     tint: .mint) {
-                sheet = .speed
-            }
-            divider
-            V5HubRow(icon: "shield.lefthalf.filled", title: "Проверка сети",
-                     subtitle: "Сервисы и утечки",
-                     tint: .orange) {
-                sheet = .netcheck
-            }
-            divider
-            V5HubRow(icon: "lock.open", title: "Открытые порты",
-                     subtitle: "Аудит устройств в LAN",
-                     tint: .red) {
-                sheet = .ports
-            }
-            divider
-            V5HubRow(icon: "chart.xyaxis.line", title: "Метрики 24 ч",
-                     subtitle: "RAM, SSD, температура и CPU: мин/сред/макс",
-                     value: metricsValue, tint: .pink) {
-                sheet = .metrics24
-            }
-            divider
-            V5HubRow(icon: "thermometer.medium", title: "Температура 24 ч",
-                     subtitle: "Роутер и ПК по датчикам, график",
-                     tint: .pink) {
-                sheet = .temp
-            }
-            divider
-            V5HubRow(icon: "wrench.and.screwdriver", title: "Починить сайт",
-                     subtitle: "Проверка домена: AGH, NextDNS, маршрут",
-                     tint: .indigo) {
-                sheet = .siteFix
-            }
-
-            divider
-            V5HubRow(icon: "globe", title: "NextDNS",
-                     subtitle: "Профили, журнал, списки и импорт",
-                     value: nextdns.profiles.isEmpty ? nil : "\(nextdns.profiles.count) профиля",
-                     tint: .blue) {
-                sheet = .nextdnsOverview
-            }
-            divider
-            // v5.2.2: журнал NextDNS раньше открывался чипом в «Журнале».
-            V5HubRow(icon: "list.bullet.rectangle", title: "NextDNS · журнал",
-                     subtitle: "Запросы профиля NextDNS, фильтры и Live",
-                     value: nextdns.logs.isEmpty ? nil : "\(nextdns.logs.count)",
-                     tint: .blue) {
-                sheet = .nextdnsLog
-            }
-            divider
-            V5HubRow(icon: "list.bullet.rectangle", title: "NextDNS · списки",
-                     subtitle: "Свои и встроенные списки профиля",
-                     tint: .blue) {
-                sheet = .nextdnsLists
-            }
-            divider
-            V5HubRow(icon: "gearshape", title: "NextDNS · настройки",
-                     subtitle: "Профиль, журнал, приватность",
-                     tint: .blue) {
-                sheet = .nextdnsSettings
-            }
-            divider
-            V5HubRow(icon: "square.and.arrow.down", title: "NextDNS · импорт из GitHub",
-                     subtitle: "Список правил одной ссылкой",
-                     tint: .indigo) {
-                sheet = .nextdnsImport
-            }
-
-            divider
-            V5HubRow(icon: "archivebox", title: "Бэкапы конфигов",
-                     subtitle: "Один тап на архив роутера",
-                     tint: .brown) {
-                sheet = .backups
-            }
-            divider
-            V5HubRow(icon: "clock.arrow.circlepath", title: "События дома",
-                     subtitle: "Что происходило с роутером и сетью",
-                     tint: .orange) {
-                sheet = .events
-            }
-        }
+    private func visibleEntries(_ title: String, _ entries: [MoreEntry]) -> [MoreEntry] {
+        guard !query.isEmpty else { return entries }
+        return entries.filter { entryMatches($0, section: title) }
     }
 
-    // MARK: - 5. Приложение
+    /// Есть ли хоть один пункт под запрос — иначе покажем «Ничего не найдено».
+    private var anyVisible: Bool {
+        !visibleEntries("Дом", homeEntries).isEmpty
+            || !visibleEntries("Фильтры и защита", filtersEntries).isEmpty
+            || !visibleEntries("Снаружи и ПК", outsideEntries).isEmpty
+            || !visibleEntries("Диагностика и NextDNS", diagnosticsEntries).isEmpty
+            || !visibleEntries("Приложение", appEntries).isEmpty
+            || !visibleEntries("Быстрый доступ (Команды / LiveContainer)", quickEntries).isEmpty
+    }
 
-    /// «Приложение», «Источники» и «О приложении» вкладки «Ещё»: настройки
-    /// самого приложения, подключение, сбросы и карта переноса.
-    private var appSection: some View {
-        group("Приложение") {
-            V5HubRow(icon: "paintbrush.fill", title: "Оформление",
-                     subtitle: "Тема, акцент и свои цвета",
-                     tint: .purple) {
-                sheet = .theme
-            }
-            divider
-            V5HubRow(icon: "bell", title: "Уведомления",
-                     subtitle: "События дома, лимиты и температура",
-                     tint: .orange) {
-                sheet = .notifications
-            }
-            divider
-            faceIDRow
-            divider
-            V5HubRow(icon: "bolt.fill", title: "Быстрые плитки",
-                     subtitle: "До шести действий на «Доме»",
-                     value: quickTilesValue, tint: .green) {
-                sheet = .quickTiles
-            }
-            divider
-            // v5.1: показываем текущее подключение (режим, адреса,
-            // маршрут), а не пустую форму логина с 192.168.8.1.
-            // Сама форма открывается кнопкой «Сменить подключение».
-            V5HubRow(icon: "checkmark.shield.fill", title: "Flint 4 · AdGuard Home",
-                     subtitle: client.config?.baseURL ?? "не подключён",
-                     value: client.config == nil ? "войти" : "активен",
-                     valueTint: client.config == nil ? .orange : .green,
-                     tint: .green) {
-                if client.config == nil {
-                    sheet = .connection
-                } else {
-                    sheet = .connectionHub
+    /// Секция с заголовком; пустая после фильтрации секция не рисуется вовсе.
+    @ViewBuilder
+    private func sectionView(_ title: String, _ entries: [MoreEntry], note: String? = nil) -> some View {
+        let visible = visibleEntries(title, entries)
+        if !visible.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                V5GroupHeader(title: title, tint: accent)
+                VStack(spacing: 0) {
+                    ForEach(Array(visible.enumerated()), id: \.offset) { index, entry in
+                        if index > 0 { divider }
+                        entryRow(entry)
+                    }
+                    if let note {
+                        divider
+                        HStack(alignment: .top, spacing: 6) {
+                            Image(systemName: "info.circle")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                            Text(note)
+                                .font(.system(size: 9.5))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
+                        }
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 8)
+                    }
                 }
-            }
-            if client.config != nil {
-                divider
-                V5HubRow(icon: "rectangle.portrait.and.arrow.right", title: "Выйти и сбросить Keychain",
-                         subtitle: "Удалить сохранённые логин и адреса",
-                         valueTint: .red, tint: .red) {
-                    confirmLogout = true
-                }
-            }
-            divider
-            V5HubRow(icon: "chart.bar.xaxis", title: "Сбросить статистику AGH",
-                     subtitle: "Счётчики запросов и блокировок с нуля",
-                     tint: .orange) {
-                confirmStatsReset = true
-            }
-            divider
-            V5HubRow(icon: "photo.on.rectangle.angled", title: "Сбросить кэш иконок",
-                     subtitle: "Иконки сайтов загрузятся заново",
-                     tint: .purple) {
-                confirmIconCache = true
-            }
-            divider
-            classicRow
-
-            divider
-            HStack(spacing: 11) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(Color.secondary.opacity(0.14))
-                    Image(systemName: "info.circle")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                }
-                .frame(width: 29, height: 29)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("AdGuard Home Manager")
-                        .font(.system(size: 13.5, weight: .semibold))
-                    Text("v\(appVersion)")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer(minLength: 4)
-            }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 9)
-
-            divider
-            V5HubRow(icon: "list.bullet.rectangle.portrait", title: "Карта переноса",
-                     subtitle: "Все функции v4.2.4 и их новый адрес",
-                     value: "\(ParityMapV5View.itemCount)", tint: accent) {
-                sheet = .parityMap
+                .glassCard(corner: 18, padding: 4)
             }
         }
     }
 
-    // MARK: - Строки с переключателями
+    @ViewBuilder
+    private func entryRow(_ entry: MoreEntry) -> some View {
+        switch entry.kind {
+        case .action(let action):
+            V5HubRow(icon: entry.icon, title: entry.title, subtitle: entry.subtitle,
+                     value: entry.value, valueTint: entry.valueTint, tint: entry.tint,
+                     action: action)
+        case .toggle(let binding):
+            toggleRow(icon: entry.icon, title: entry.title, subtitle: entry.subtitle,
+                      tint: entry.tint, binding: binding)
+        case .copyLink(let link):
+            quickLinkRow(icon: entry.icon, title: entry.title, subtitle: entry.subtitle, link: link)
+        case .info:
+            infoRow(icon: entry.icon, title: entry.title, subtitle: entry.subtitle)
+        }
+    }
 
-    private var faceIDRow: some View {
+    /// Строка с переключателем (Face ID, классический интерфейс).
+    private func toggleRow(icon: String, title: String, subtitle: String,
+                           tint: Color, binding: Binding<Bool>) -> some View {
         HStack(spacing: 11) {
             ZStack {
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(Color.blue.opacity(0.14))
-                Image(systemName: "faceid")
+                    .fill(tint.opacity(0.14))
+                Image(systemName: icon)
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.blue)
+                    .foregroundStyle(tint)
             }
             .frame(width: 29, height: 29)
 
             VStack(alignment: .leading, spacing: 1) {
-                Text("Вход по Face ID")
+                Text(title)
                     .font(.system(size: 13.5, weight: .semibold))
-                Text("Спрашивать лицо при запуске")
+                Text(subtitle)
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
+                    .lineLimit(2)
             }
             Spacer(minLength: 4)
-            Toggle("", isOn: $faceIDLock)
+            Toggle("", isOn: binding)
                 .labelsHidden()
                 .tint(accent)
                 .controlSize(.mini)
@@ -551,75 +340,338 @@ struct MoreV5View: View {
         .padding(.vertical, 7)
     }
 
-    private var classicRow: some View {
+    /// Строка «О приложении» с версией и сборкой.
+    private func infoRow(icon: String, title: String, subtitle: String) -> some View {
         HStack(spacing: 11) {
             ZStack {
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
                     .fill(Color.secondary.opacity(0.14))
-                Image(systemName: "rectangle.on.rectangle")
+                Image(systemName: icon)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(.secondary)
             }
             .frame(width: 29, height: 29)
-
             VStack(alignment: .leading, spacing: 1) {
-                Text("Классический интерфейс")
+                Text(title)
                     .font(.system(size: 13.5, weight: .semibold))
-                Text("Прежние вкладки: Обзор, Журнал, Устройства, Управление")
+                Text(subtitle)
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
             }
             Spacer(minLength: 4)
-            Toggle("", isOn: Binding(
-                get: { !uiV5 },
-                set: { classic in
-                    Haptics.tap()
-                    uiV5 = !classic
-                }
-            ))
-            .labelsHidden()
-            .tint(accent)
-            .controlSize(.mini)
         }
         .padding(.horizontal, 11)
-        .padding(.vertical, 7)
+        .padding(.vertical, 9)
     }
 
-    // MARK: - 6. Быстрый доступ
+    // MARK: - Пункты по секциям
 
-    /// Готовые ссылки для «Команд» и LiveContainer: одно нажатие копирует
-    /// ссылку, которую остаётся вставить в действие «Открыть URL».
-    private var quickAccessSection: some View {
-        group("Быстрый доступ (Команды / LiveContainer)") {
-            quickLinkRow(icon: "list.bullet.rectangle",
-                         title: "Журнал",
-                         subtitle: "aghmanager://log",
-                         link: AGHDeepLink.liveContainerLink(to: "log"))
-            divider
-            quickLinkRow(icon: "play.circle",
-                         title: "Медиа",
-                         subtitle: "aghmanager://media",
-                         link: AGHDeepLink.liveContainerLink(to: "media"))
-            divider
-            quickLinkRow(icon: "clock.arrow.circlepath",
-                         title: "События дома",
-                         subtitle: "aghmanager://events · «Другое» и события",
-                         link: AGHDeepLink.liveContainerLink(to: "events"))
-            divider
-            HStack(alignment: .top, spacing: 6) {
-                Image(systemName: "info.circle")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                Text("В «Командах»: действие «Открыть URL» и вставь скопированную ссылку. LiveContainer запустит приложение сразу на нужной вкладке. Папка приложения и контейнер подставляются в ссылку сами — копируй её из той копии, которую ставишь через LiveContainer.")
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 11)
-            .padding(.vertical, 8)
+    private var homeEntries: [MoreEntry] {
+        [
+            MoreEntry(id: "home.clients", icon: "desktopcomputer", title: "Клиенты AdGuard Home",
+                      subtitle: "Кто спрашивает DNS: имена, пауза, журнал",
+                      value: aghOnlineCount, valueTint: .green, tint: .blue,
+                      keywords: "clients клиенты adguard home dns кто спрашивает имена пауза журнал",
+                      kind: .action({ sheet = .clients })),
+            MoreEntry(id: "home.devices", icon: "wifi.router", title: "Устройства роутера",
+                      subtitle: "Кто в сети, скорость, QoS, пауза",
+                      value: tools.devices.isEmpty ? nil : "\(tools.devices.count)",
+                      tint: .blue,
+                      keywords: "devices устройства роутера lan сеть скорость qos пауза online кто в сети",
+                      kind: .action({ sheet = .routerDevices })),
+            MoreEntry(id: "home.guest", icon: "wifi", title: "Wi-Fi и гость",
+                      subtitle: "SSID, пароль, QR, таймер",
+                      value: tools.guest?.enabled == true ? "включена" : nil,
+                      valueTint: .teal, tint: .teal,
+                      keywords: "wifi wi-fi гостевая сеть guest ssid пароль qr таймер",
+                      kind: .action({ sheet = .guestWiFi })),
+            MoreEntry(id: "home.wifiJournal", icon: "wifi.exclamationmark", title: "Журнал Wi-Fi",
+                      subtitle: "Подключения, отключения и выбросы роутером",
+                      value: wifiEventsValue, tint: .teal,
+                      keywords: "wifi wi-fi журнал подключения отключения выбросы роутер",
+                      kind: .action({ sheet = .wifiJournal })),
+            MoreEntry(id: "home.networkExtras", icon: "cable.connector", title: "Порты и кабель",
+                      subtitle: "Внешний IP, пинг, MAC, диск SSD",
+                      value: pingStatus, valueTint: .green, tint: .orange,
+                      keywords: "порты кабель ping пинг внешний ip mac ssd диск сеть",
+                      kind: .action({ sheet = .networkExtras })),
+            MoreEntry(id: "home.appleseum", icon: "shippingbox", title: "Appleseum",
+                      subtitle: "Установка приложений с iPhone без App Store",
+                      value: appleseumValue,
+                      valueTint: tools.appleseum?.running == true ? .green : .secondary,
+                      tint: .indigo,
+                      keywords: "appleseum установка приложений ipa sideload app store служба",
+                      kind: .action({ sheet = .appleseum })),
+            MoreEntry(id: "home.routerClassic", icon: "wifi.router.fill", title: "Полный экран «Роутер»",
+                      subtitle: "Статус, OpenClash, Xray и торренты как раньше",
+                      tint: accent,
+                      keywords: "router роутер полный экран openclash xray торренты статус",
+                      kind: .action({ sheet = .routerClassic })),
+        ]
+    }
+
+    private var filtersEntries: [MoreEntry] {
+        [
+            MoreEntry(id: "filters.rules", icon: "slider.horizontal.3", title: "Фильтры и правила",
+                      subtitle: "Списки, свои правила, корзина, DNS и кэш",
+                      value: "\(client.enabledListRules)", tint: .green,
+                      keywords: "фильтры правила списки корзина dns кэш filters rules блоклист",
+                      kind: .action({ sheet = .filtersAndRules })),
+            MoreEntry(id: "filters.blocklists", icon: "list.bullet.rectangle", title: "Каталог блоклистов",
+                      subtitle: "Готовые списки в один тап",
+                      tint: .green,
+                      keywords: "каталог блоклистов blocklists готовые списки",
+                      kind: .action({ sheet = .blocklists })),
+            MoreEntry(id: "filters.rewrites", icon: "link", title: "DNS-перезаписи",
+                      subtitle: "Свои адреса для принтера, NAS и умного дома",
+                      tint: .indigo,
+                      keywords: "dns перезаписи rewrites принтер nas умный дом адреса",
+                      kind: .action({ sheet = .rewrites })),
+            MoreEntry(id: "filters.tempAllow", icon: "clock.badge.checkmark", title: "Временные разрешения",
+                      subtitle: client.tempRules.isEmpty
+                          ? "Сейчас нет активных разрешений"
+                          : "Домены, открытые на время",
+                      value: "\(client.tempRules.count)",
+                      valueTint: client.tempRules.isEmpty ? .secondary : .green,
+                      tint: .green,
+                      keywords: "временные разрешения temp allow белый список домены на время",
+                      kind: .action({ sheet = .tempAllow })),
+            MoreEntry(id: "filters.safety", icon: "clock.arrow.circlepath", title: "Слепки и восстановление",
+                      subtitle: "Точки сохранения конфигов и откат в пару тов",
+                      value: safetyValue, valueTint: .green, tint: .teal,
+                      keywords: "слепки восстановление safety бэкап бэкапы откат сохранения конфигов",
+                      kind: .action({ sheet = .safety })),
+            MoreEntry(id: "filters.cacheReset", icon: "arrow.triangle.2.circlepath", title: "Сброс DNS-кэша",
+                      subtitle: "AdGuard Home спросит ответы заново",
+                      tint: .blue,
+                      keywords: "сброс dns кэша cache clear перезапрос",
+                      kind: .action({ confirmCacheReset = true })),
+        ]
+    }
+
+    private var outsideEntries: [MoreEntry] {
+        [
+            MoreEntry(id: "outside.cloudflare", icon: "globe", title: "Доступ с улицы",
+                      subtitle: "Три входа, Cloudflare IP, ссылки VLESS",
+                      value: streetValue, valueTint: streetTint, tint: .green,
+                      keywords: "доступ с улицы cloudflare туннель tunnel vless ссылки входы снаружи",
+                      kind: .action({ sheet = .cloudflare })),
+            MoreEntry(id: "outside.leakTest", icon: "checkmark.shield", title: "Тест утечек",
+                      subtitle: "DNS, WebRTC и адрес выхода прямо с iPhone",
+                      tint: .orange,
+                      keywords: "тест утечек утечки leak dns webrtc адрес выхода ip",
+                      kind: .action({ sheet = .leakTest })),
+            MoreEntry(id: "outside.services", icon: "square.stack.3d.up", title: "Узлы и маршруты",
+                      subtitle: "OpenClash, Xray, правила, «почему так»",
+                      value: tools.proxyGroups.isEmpty ? nil : "\(tools.proxyGroups.count) групп",
+                      tint: .purple,
+                      keywords: "узлы маршруты openclash xray правила маршрутизация proxy группы почему так",
+                      kind: .action({ sheet = .services })),
+            MoreEntry(id: "outside.tailscale", icon: "network", title: "Tailscale",
+                      subtitle: "Узлы сети и одобрение устройств",
+                      value: tailscaleValue, tint: .blue,
+                      keywords: "tailscale vpn узлы сети одобрение устройств",
+                      kind: .action({ sheet = .tailscale })),
+            MoreEntry(id: "outside.pc", icon: "desktopcomputer", title: "Пульт ПК",
+                      subtitle: "Питание, процессы, экран, буфер, агенты",
+                      value: pcValue, valueTint: pcTint, tint: .cyan,
+                      keywords: "пульт пк pc питание процессы экран буфер агенты компьютер",
+                      kind: .action({ sheet = .pc })),
+            MoreEntry(id: "outside.ssh", icon: "terminal", title: "SSH-терминал",
+                      subtitle: "Прямой shell на роутере",
+                      tint: .green,
+                      keywords: "ssh терминал shell консоль роутер",
+                      kind: .action({ sheet = .ssh })),
+        ]
+    }
+
+    private var diagnosticsEntries: [MoreEntry] {
+        [
+            MoreEntry(id: "diag.diagnostics", icon: "stethoscope", title: "Диагностика",
+                      subtitle: "Обновления, ошибки, события",
+                      tint: .gray,
+                      keywords: "диагностика diagnostics обновления ошибки события",
+                      kind: .action({ sheet = .diagnostics })),
+            MoreEntry(id: "diag.logs", icon: "text.alignleft", title: "Живые логи",
+                      subtitle: "OpenClash, Xray, торренты и система",
+                      tint: .purple,
+                      keywords: "живые логи logs openclash xray торренты система log",
+                      kind: .action({ sheet = .logs })),
+            MoreEntry(id: "diag.radar", icon: "antenna.radiowaves.left.and.right", title: "Радар соединений",
+                      subtitle: "Кто куда ходит прямо сейчас",
+                      value: tools.connections.isEmpty ? nil : "\(tools.connections.count)",
+                      tint: .purple,
+                      keywords: "радар соединений connections соединения трафик кто куда ходит",
+                      kind: .action({ sheet = .radar })),
+            MoreEntry(id: "diag.speed", icon: "speedometer", title: "Скорость сети",
+                      subtitle: "График и замер Wi-Fi",
+                      tint: .mint,
+                      keywords: "скорость сети speed speedtest график замер wifi",
+                      kind: .action({ sheet = .speed })),
+            MoreEntry(id: "diag.netcheck", icon: "shield.lefthalf.filled", title: "Проверка сети",
+                      subtitle: "Сервисы и утечки",
+                      tint: .orange,
+                      keywords: "проверка сети netcheck сервисы утечки",
+                      kind: .action({ sheet = .netcheck })),
+            MoreEntry(id: "diag.ports", icon: "lock.open", title: "Открытые порты",
+                      subtitle: "Аудит устройств в LAN",
+                      tint: .red,
+                      keywords: "открытые порты ports аудит устройств lan",
+                      kind: .action({ sheet = .ports })),
+            MoreEntry(id: "diag.metrics", icon: "chart.xyaxis.line", title: "Метрики 24 ч",
+                      subtitle: "RAM, SSD, температура и CPU: мин/сред/макс",
+                      value: metricsValue, tint: .pink,
+                      keywords: "метрики 24 ч metrics ram ssd температура cpu график",
+                      kind: .action({ sheet = .metrics24 })),
+            MoreEntry(id: "diag.temp", icon: "thermometer.medium", title: "Температура 24 ч",
+                      subtitle: "Роутер и ПК по датчикам, график",
+                      tint: .pink,
+                      keywords: "температура 24 ч temp роутер пк датчики график",
+                      kind: .action({ sheet = .temp })),
+            MoreEntry(id: "diag.siteFix", icon: "wrench.and.screwdriver", title: "Починить сайт",
+                      subtitle: "Проверка домена: AGH, NextDNS, маршрут",
+                      tint: .indigo,
+                      keywords: "починить сайт site fix проверка домена agh nextdns маршрут",
+                      kind: .action({ sheet = .siteFix })),
+            MoreEntry(id: "diag.nextdns", icon: "globe", title: "NextDNS",
+                      subtitle: "Профили, журнал, списки и импорт",
+                      value: nextdns.profiles.isEmpty ? nil : "\(nextdns.profiles.count) профиля",
+                      tint: .blue,
+                      keywords: "nextdns профили журнал списки импорт dns",
+                      kind: .action({ sheet = .nextdnsOverview })),
+            MoreEntry(id: "diag.nextdnsLog", icon: "list.bullet.rectangle", title: "NextDNS · журнал",
+                      subtitle: "Запросы профиля NextDNS, фильтры и Live",
+                      value: nextdns.logs.isEmpty ? nil : "\(nextdns.logs.count)",
+                      tint: .blue,
+                      keywords: "nextdns журнал log запросы профиля фильтры live",
+                      kind: .action({ sheet = .nextdnsLog })),
+            MoreEntry(id: "diag.nextdnsLists", icon: "list.bullet.rectangle", title: "NextDNS · списки",
+                      subtitle: "Свои и встроенные списки профиля",
+                      tint: .blue,
+                      keywords: "nextdns списки lists свои встроенные профиля",
+                      kind: .action({ sheet = .nextdnsLists })),
+            MoreEntry(id: "diag.nextdnsSettings", icon: "gearshape", title: "NextDNS · настройки",
+                      subtitle: "Профиль, журнал, приватность",
+                      tint: .blue,
+                      keywords: "nextdns настройки settings профиль журнал приватность",
+                      kind: .action({ sheet = .nextdnsSettings })),
+            MoreEntry(id: "diag.nextdnsImport", icon: "square.and.arrow.down", title: "NextDNS · импорт из GitHub",
+                      subtitle: "Список правил одной ссылкой",
+                      tint: .indigo,
+                      keywords: "nextdns импорт github ссылка список правил import",
+                      kind: .action({ sheet = .nextdnsImport })),
+            MoreEntry(id: "diag.backups", icon: "archivebox", title: "Бэкапы конфигов",
+                      subtitle: "Один тап на архив роутера",
+                      tint: .brown,
+                      keywords: "бэкапы конфигов backups архив роутера",
+                      kind: .action({ sheet = .backups })),
+            MoreEntry(id: "diag.events", icon: "clock.arrow.circlepath", title: "События дома",
+                      subtitle: "Что происходило с роутером и сетью",
+                      tint: .orange,
+                      keywords: "события дома events хронология роутер сеть",
+                      kind: .action({ sheet = .events })),
+        ]
+    }
+
+    private var appEntries: [MoreEntry] {
+        var items: [MoreEntry] = [
+            MoreEntry(id: "app.theme", icon: "paintbrush.fill", title: "Оформление",
+                      subtitle: "Тема, акцент и свои цвета",
+                      tint: .purple,
+                      keywords: "оформление тема акцент цвета theme внешний вид",
+                      kind: .action({ sheet = .theme })),
+            MoreEntry(id: "app.notifications", icon: "bell", title: "Уведомления",
+                      subtitle: "События дома, лимиты и температура",
+                      tint: .orange,
+                      keywords: "уведомления notifications пуши bark события лимиты температура",
+                      kind: .action({ sheet = .notifications })),
+            MoreEntry(id: "app.faceid", icon: "faceid", title: "Вход по Face ID",
+                      subtitle: "Спрашивать лицо при запуске",
+                      tint: .blue,
+                      keywords: "вход face id faceid лицо биометрия при запуске блокировка",
+                      kind: .toggle($faceIDLock)),
+            MoreEntry(id: "app.quickTiles", icon: "bolt.fill", title: "Быстрые плитки",
+                      subtitle: "До шести действий на «Доме»",
+                      value: quickTilesValue, valueTint: .green, tint: .green,
+                      keywords: "быстрые плитки quick tiles дом действия",
+                      kind: .action({ sheet = .quickTiles })),
+            MoreEntry(id: "app.connection", icon: "checkmark.shield.fill", title: "Flint 4 · AdGuard Home",
+                      subtitle: client.config?.baseURL ?? "не подключён",
+                      value: client.config == nil ? "войти" : "активен",
+                      valueTint: client.config == nil ? .orange : .green,
+                      tint: .green,
+                      keywords: "flint 4 adguard home подключение сервер логин пароль connection",
+                      kind: .action({
+                          if client.config == nil {
+                              sheet = .connection
+                          } else {
+                              sheet = .connectionHub
+                          }
+                      })),
+        ]
+        if client.config != nil {
+            items.append(MoreEntry(id: "app.logout", icon: "rectangle.portrait.and.arrow.right",
+                                   title: "Выйти и сбросить Keychain",
+                                   subtitle: "Удалить сохранённые логин и адреса",
+                                   valueTint: .red, tint: .red,
+                                   keywords: "выйти сбросить keychain логин пароль адреса logout",
+                                   kind: .action({ confirmLogout = true })))
         }
+        items.append(contentsOf: [
+            MoreEntry(id: "app.statsReset", icon: "chart.bar.xaxis", title: "Сбросить статистику AGH",
+                      subtitle: "Счётчики запросов и блокировок с нуля",
+                      tint: .orange,
+                      keywords: "сбросить статистику agh счётчики запросов блокировок reset stats",
+                      kind: .action({ confirmStatsReset = true })),
+            MoreEntry(id: "app.iconCache", icon: "photo.on.rectangle.angled", title: "Сбросить кэш иконок",
+                      subtitle: "Иконки сайтов загрузятся заново",
+                      tint: .purple,
+                      keywords: "сбросить кэш иконок icons кэш иконки сайтов",
+                      kind: .action({ confirmIconCache = true })),
+            MoreEntry(id: "app.classic", icon: "rectangle.on.rectangle", title: "Классический интерфейс",
+                      subtitle: "Прежние вкладки: Обзор, Журнал, Устройства, Управление",
+                      tint: .secondary,
+                      keywords: "классический интерфейс classic прежние вкладки обзор журнал устройства управление ui_v5",
+                      kind: .toggle(Binding(
+                          get: { !uiV5 },
+                          set: { classic in
+                              Haptics.tap()
+                              uiV5 = !classic
+                          }
+                      ))),
+            MoreEntry(id: "app.about", icon: "info.circle", title: "AdGuard Home Manager",
+                      subtitle: "v\(appVersion)",
+                      tint: .secondary,
+                      keywords: "о приложении about версия version сборка build",
+                      kind: .info),
+            MoreEntry(id: "app.parityMap", icon: "list.bullet.rectangle.portrait", title: "Карта переноса",
+                      subtitle: "Все функции v4.2.4 и их новый адрес",
+                      value: "\(ParityMapV5View.itemCount)", valueTint: accent, tint: accent,
+                      keywords: "карта переноса parity map функции v4.2.4 адрес",
+                      kind: .action({ sheet = .parityMap })),
+        ])
+        return items
+    }
+
+    private var quickEntries: [MoreEntry] {
+        [
+            MoreEntry(id: "quick.log", icon: "list.bullet.rectangle", title: "Журнал",
+                      subtitle: "aghmanager://log", tint: accent,
+                      keywords: "журнал log ссылка aghmanager команды livecontainer быстрый доступ",
+                      kind: .copyLink(AGHDeepLink.liveContainerLink(to: "log"))),
+            MoreEntry(id: "quick.media", icon: "play.circle", title: "Медиа",
+                      subtitle: "aghmanager://media", tint: accent,
+                      keywords: "медиа media ссылка aghmanager команды livecontainer быстрый доступ",
+                      kind: .copyLink(AGHDeepLink.liveContainerLink(to: "media"))),
+            MoreEntry(id: "quick.events", icon: "clock.arrow.circlepath", title: "События дома",
+                      subtitle: "aghmanager://events · «Другое» и события", tint: accent,
+                      keywords: "события дома events ссылка aghmanager команды livecontainer быстрый доступ",
+                      kind: .copyLink(AGHDeepLink.liveContainerLink(to: "events"))),
+        ]
+    }
+
+    private var quickAccessNote: String {
+        "В «Командах»: действие «Открыть URL» и вставь скопированную ссылку. LiveContainer запустит приложение сразу на нужной вкладке. Папка приложения и контейнер подставляются в ссылку сами — копируй её из той копии, которую ставишь через LiveContainer."
     }
 
     private func quickLinkRow(icon: String, title: String, subtitle: String, link: String) -> some View {
