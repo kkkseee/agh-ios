@@ -29,7 +29,7 @@ struct V5LocatorMemberSheet: View {
 
     private var accent: Color { theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49) }
     private var member: LocatorMember? {
-        tools.locatorState?.members.first { $0.id == memberId }
+        tools.locatorState?.members.first(where: { $0.id == memberId })
     }
     private var links: [LocatorShareLink] {
         (tools.locatorState?.shareLinks ?? []).filter { $0.memberId == memberId }
@@ -1209,7 +1209,7 @@ struct V5LocatorOwnTracksSheet: View {
 
     private var accent: Color { theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49) }
     private var member: LocatorMember? {
-        tools.locatorState?.members.first { $0.id == memberId }
+        tools.locatorState?.members.first(where: { $0.id == memberId })
     }
     private var url: String? {
         guard let created = tools.locatorCreated, created.member?.id == memberId else { return nil }
