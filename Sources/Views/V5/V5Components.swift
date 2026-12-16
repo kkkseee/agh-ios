@@ -277,6 +277,8 @@ enum V5Sheet: String, Identifiable {
     case nextdnsLog
     // v5.3.3: служба Appleseum — установка .ipa с iPhone, по умолчанию выключена.
     case appleseum
+    // v6.3: «Локатор» — круг семьи на карте, геозоны, чат и SOS.
+    case locator
     // v6.0: локальные файлы на iPhone — любые расширения, правка и «Поделиться».
     case localFiles
 
@@ -358,6 +360,7 @@ struct V5SheetHost: ViewModifier {
                     case .wifiJournal: WiFiJournalV5View()
                     case .nextdnsLog: NextDNSLogView(showsCloseButton: true)
                     case .appleseum: V5AppleseumView()
+                    case .locator: V5LocatorView()
                     case .localFiles: LocalFilesView()
                     }
                 }

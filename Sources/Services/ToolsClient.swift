@@ -32,6 +32,19 @@ final class ToolsClient: ObservableObject {
     @Published var appleseum: AppleseumState?
     @Published var isLoadingAppleseum = false
     @Published var appleseumWorking = false
+    // v6.3: «Локатор» — круг семьи на карте, геозоны, чат и SOS через
+    // `/cgi-bin/locator`. Состояние одно (`/api/state`), история — по участникам.
+    @Published var locatorState: LocatorState?
+    @Published var isLoadingLocator = false
+    @Published var locatorWorking = false
+    @Published var locatorError: String?
+    @Published var locatorInfo: String?
+    @Published var locatorHistory: [Int: [LocatorPoint]] = [:]
+    @Published var locatorMessages: [LocatorMessage] = []
+    /// Последний созданный/перевыпущенный конфиг OwnTracks (QR + ссылка).
+    @Published var locatorCreated: LocatorMemberCreated?
+    @Published var locatorLastPush: LocatorPushResult?
+
     // v6.2: Apple ID внутри Appleseum и добавление приложений по ссылке
     @Published var appleseumAccounts: [AppleseumAccount] = []
     @Published var appleseumActiveSession: String?
@@ -1277,6 +1290,390 @@ final class ToolsClient: ObservableObject {
             ErrorLogStore.shared.add(where_: "pc_rescue_action", message: text)
             Haptics.error()
             return text
+        }
+    }
+
+    // MARK: - v6.3: Локатор (`/cgi-bin/locator`)
+    //
+    // CGI-мост на `:8089` проксирует запросы в сервер Локатора на роутере
+    // (`127.0.0.1:8099`) и сам подставляет админ-токен — в приложении его нет.
+    //   GET  /cgi-bin/locator?path=/api/state
+    //   POST /cgi-bin/locator  {"path": "/api/members", "body": {…}}
+    //   POST /cgi-bin/locator  {"path": "/api/members/2", "method": "DELETE"}
+
+    /// Путь сервера уходит в параметр `path` CGI: `?` и `=` внутри него обязаны
+    /// быть закодированы, иначе CGI разберёт их как свои параметры.
+    func locatorQuote(_ raw: String) -> String {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~/")
+        return raw.addingPercentEncoding(withAllowedCharacters: allowed) ?? raw
+    }
+
+    func locatorGet<T: Decodable>(_ type: T.Type, _ path: String,
+                                  timeout: TimeInterval = 25) async throws -> T {
+        let raw = try await send("/cgi-bin/locator?path=" + locatorQuote(path), timeout: timeout)
+        do { return try decoder.decode(T.self, from: raw) }
+        catch { throw ToolsError.decoding(String(describing: error).prefix(120).description) }
+    }
+
+    func locatorCall<T: Decodable>(_ type: T.Type, _ path: String,
+                                   method: String = "POST",
+                                   body: [String: Any]? = nil,
+                                   timeout: TimeInterval = 30) async throws -> T {
+        var payload: [String: Any] = ["path": path, "method": method]
+        if let body { payload["body"] = body }
+        let raw = try await send("/cgi-bin/locator", method: "POST", body: payload, timeout: timeout)
+        do { return try decoder.decode(T.self, from: raw) }
+        catch { throw ToolsError.decoding(String(describing: error).prefix(120).description) }
+    }
+
+    /// Всё состояние круга одним запросом. `historyHours > 0` — сразу с треком.
+    func fetchLocatorState(historyHours: Int = 24) async {
+        if isLoadingLocator { return }
+        isLoadingLocator = true
+        defer { isLoadingLocator = false }
+        let path = historyHours > 0 ? "/api/state?history=1" : "/api/state"
+        do {
+            let res = try await locatorGet(LocatorState.self, path)
+            guard res.ok != false else {
+                locatorError = "Локатор на роутере вернул ошибку"
+                return
+            }
+            locatorState = res
+            locatorError = nil
+            if let rows = res.messages, !rows.isEmpty { locatorMessages = rows }
+        } catch {
+            fail("locator_state", error)
+            locatorError = NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
+        }
+    }
+
+    /// Ленты круга: новые сверху (так их отдаёт сервер).
+    func fetchLocatorMessages(limit: Int = 60) async {
+        do {
+            let res = try await locatorGet(LocatorMessagesResponse.self, "/api/messages?limit=\(limit)")
+            if let rows = res.messages { locatorMessages = rows }
+        } catch {
+            fail("locator_messages", error)
+        }
+    }
+
+    /// Трек участника за N часов — для полилинии на карте.
+    @discardableResult
+    func fetchLocatorHistory(memberId: Int, hours: Int = 24) async -> [LocatorPoint] {
+        do {
+            let res = try await locatorGet(LocatorHistoryResponse.self,
+                                           "/api/members/\(memberId)/history?hours=\(hours)")
+            let points = res.points ?? []
+            locatorHistory[memberId] = points
+            return points
+        } catch {
+            fail("locator_history", error)
+            return []
+        }
+    }
+
+    @discardableResult
+    func createLocatorMember(name: String, emoji: String = "🙂", tid: String = "",
+                             color: String? = nil, barkKey: String = "") async -> LocatorMemberCreated? {
+        locatorWorking = true
+        defer { locatorWorking = false }
+        var body: [String: Any] = ["name": name, "avatar_emoji": emoji]
+        let cleanTID = tid.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        if !cleanTID.isEmpty { body["tid"] = cleanTID }
+        if let color, !color.isEmpty { body["color"] = color }
+        let key = barkKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !key.isEmpty { body["bark_key"] = key }
+        do {
+            let res = try await locatorCall(LocatorMemberCreated.self, "/api/members", body: body)
+            guard res.ok != false else {
+                lastError = res.error ?? "не удалось добавить участника"
+                Haptics.error()
+                return nil
+            }
+            locatorCreated = res
+            Haptics.success()
+            await fetchLocatorState()
+            return res
+        } catch {
+            fail("locator_member_create", error)
+            Haptics.error()
+            return nil
+        }
+    }
+
+    @discardableResult
+    func deleteLocatorMember(id: Int) async -> Bool {
+        locatorWorking = true
+        defer { locatorWorking = false }
+        do {
+            let res = try await locatorCall(LocatorAck.self, "/api/members/\(id)", method: "DELETE")
+            guard res.ok != false else {
+                lastError = res.error ?? "не удалось удалить участника"
+                Haptics.error()
+                return false
+            }
+            locatorHistory[id] = nil
+            Haptics.success()
+            await fetchLocatorState()
+            return true
+        } catch {
+            fail("locator_member_delete", error)
+            Haptics.error()
+            return false
+        }
+    }
+
+    /// Новый токен участника: старый конфиг OwnTracks (и его QR) на телефоне умирает.
+    @discardableResult
+    func rotateLocatorToken(id: Int) async -> LocatorMemberCreated? {
+        locatorWorking = true
+        defer { locatorWorking = false }
+        do {
+            let res = try await locatorCall(LocatorMemberCreated.self, "/api/members/\(id)/rotate")
+            guard res.ok != false else {
+                lastError = res.error ?? "не удалось перевыпустить токен"
+                Haptics.error()
+                return nil
+            }
+            locatorCreated = res
+            Haptics.success()
+            return res
+        } catch {
+            fail("locator_rotate", error)
+            Haptics.error()
+            return nil
+        }
+    }
+
+    @discardableResult
+    func createLocatorPlace(name: String, lat: Double, lon: Double, radiusM: Int = 150,
+                            icon: String = "📍", isPrivacyZone: Bool = false) async -> Bool {
+        locatorWorking = true
+        defer { locatorWorking = false }
+        var body: [String: Any] = ["name": name, "lat": lat, "lon": lon,
+                                   "radius_m": radiusM, "icon": icon]
+        if isPrivacyZone { body["is_privacy_zone"] = true }
+        do {
+            let res = try await locatorCall(LocatorPlaceCreated.self, "/api/places", body: body)
+            guard res.ok != false else {
+                lastError = res.error ?? "не удалось добавить место"
+                Haptics.error()
+                return false
+            }
+            locatorInfo = "Место «\(res.place?.title ?? name)» добавлено"
+            Haptics.success()
+            await fetchLocatorState()
+            return true
+        } catch {
+            fail("locator_place_create", error)
+            Haptics.error()
+            return false
+        }
+    }
+
+    @discardableResult
+    func deleteLocatorPlace(id: Int) async -> Bool {
+        locatorWorking = true
+        defer { locatorWorking = false }
+        do {
+            let res = try await locatorCall(LocatorAck.self, "/api/places/\(id)", method: "DELETE")
+            guard res.ok != false else {
+                lastError = res.error ?? "не удалось удалить место"
+                Haptics.error()
+                return false
+            }
+            Haptics.success()
+            await fetchLocatorState()
+            return true
+        } catch {
+            fail("locator_place_delete", error)
+            Haptics.error()
+            return false
+        }
+    }
+
+    /// Подписка на события: без `id` — новая, с `id` — правка существующей
+    /// (меняются только те поля, что пришли: `onEnter`, `onExit`, `enabled`, тихие часы).
+    @discardableResult
+    func setLocatorSubscription(id: Int? = nil, targetMemberId: Int, placeId: Int? = nil,
+                                onEnter: Bool = true, onExit: Bool = true,
+                                quietStartMin: Int? = nil, quietEndMin: Int? = nil,
+                                enabled: Bool = true) async -> Bool {
+        locatorWorking = true
+        defer { locatorWorking = false }
+        var body: [String: Any] = [
+            "target_member_id": targetMemberId,
+            "on_enter": onEnter,
+            "on_exit": onExit,
+            "enabled": enabled,
+        ]
+        if let placeId { body["place_id"] = placeId }
+        if let quietStartMin { body["quiet_start_min"] = quietStartMin }
+        if let quietEndMin { body["quiet_end_min"] = quietEndMin }
+        let path = id.map { "/api/subscriptions/\($0)" } ?? "/api/subscriptions"
+        do {
+            let res = try await locatorCall(LocatorAck.self, path, body: body)
+            guard res.ok != false else {
+                lastError = res.error ?? "не удалось сохранить подписку"
+                Haptics.error()
+                return false
+            }
+            Haptics.success()
+            await fetchLocatorState()
+            return true
+        } catch {
+            fail("locator_subscription", error)
+            Haptics.error()
+            return false
+        }
+    }
+
+    @discardableResult
+    func deleteLocatorSubscription(id: Int) async -> Bool {
+        locatorWorking = true
+        defer { locatorWorking = false }
+        do {
+            let res = try await locatorCall(LocatorAck.self, "/api/subscriptions/\(id)", method: "DELETE")
+            guard res.ok != false else {
+                lastError = res.error ?? "не удалось удалить подписку"
+                Haptics.error()
+                return false
+            }
+            Haptics.success()
+            await fetchLocatorState()
+            return true
+        } catch {
+            fail("locator_subscription_delete", error)
+            Haptics.error()
+            return false
+        }
+    }
+
+    /// Временная ссылка для друзей: `ttlSeconds` 1 ч / 24 ч / 7 дней.
+    @discardableResult
+    func createLocatorShare(memberId: Int, ttlSeconds: Int = 3600) async -> LocatorShareLink? {
+        locatorWorking = true
+        defer { locatorWorking = false }
+        let hours = max(0.02, Double(ttlSeconds) / 3600.0)
+        let body: [String: Any] = ["member_id": memberId, "hours": hours]
+        do {
+            let res = try await locatorCall(LocatorShareCreated.self, "/api/share", body: body)
+            guard res.ok != false, let share = res.share else {
+                lastError = res.error ?? "не удалось создать ссылку"
+                Haptics.error()
+                return nil
+            }
+            Haptics.success()
+            await fetchLocatorState(historyHours: 0)
+            return share
+        } catch {
+            fail("locator_share", error)
+            Haptics.error()
+            return nil
+        }
+    }
+
+    /// `id` — сам токен ссылки (сервер отзывает по нему).
+    @discardableResult
+    func revokeLocatorShare(id: String) async -> Bool {
+        locatorWorking = true
+        defer { locatorWorking = false }
+        do {
+            let res = try await locatorCall(LocatorAck.self, "/api/share/\(id)", method: "DELETE")
+            guard res.ok != false else {
+                lastError = res.error ?? "не удалось отозвать ссылку"
+                Haptics.error()
+                return false
+            }
+            Haptics.success()
+            await fetchLocatorState(historyHours: 0)
+            return true
+        } catch {
+            fail("locator_share_revoke", error)
+            Haptics.error()
+            return false
+        }
+    }
+
+    @discardableResult
+    func sendLocatorCheckin(memberId: Int, note: String? = nil) async -> LocatorPushResult? {
+        await locatorSignal(memberId: memberId, note: note, sos: false)
+    }
+
+    @discardableResult
+    func sendLocatorSOS(memberId: Int, note: String? = nil) async -> LocatorPushResult? {
+        await locatorSignal(memberId: memberId, note: note, sos: true)
+    }
+
+    /// «Я в порядке» и «SOS»: админ-запрос за выбранного участника (CGI уже
+    /// подставляет админ-токен), SOS уходит критичным пушем с пробитием «Не беспокоить».
+    private func locatorSignal(memberId: Int, note: String?, sos: Bool) async -> LocatorPushResult? {
+        locatorWorking = true
+        defer { locatorWorking = false }
+        var body: [String: Any] = ["member_id": memberId]
+        let text = (note ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !text.isEmpty { body["message"] = text }
+        if sos { body["level"] = "critical" }
+        do {
+            let res = try await locatorCall(LocatorPushResult.self,
+                                           sos ? "/api/sos" : "/api/checkin",
+                                           body: body, timeout: 40)
+            guard res.ok != false else {
+                lastError = res.error ?? "не удалось отправить"
+                Haptics.error()
+                return nil
+            }
+            locatorLastPush = res
+            Haptics.success()
+            return res
+        } catch {
+            fail(sos ? "locator_sos" : "locator_checkin", error)
+            Haptics.error()
+            return nil
+        }
+    }
+
+    @discardableResult
+    func sendLocatorMessage(memberId: Int, text: String, recipientId: Int? = nil) async -> LocatorMessage? {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        var body: [String: Any] = ["sender_id": memberId, "text": clean]
+        if let recipientId { body["recipient_id"] = recipientId }
+        do {
+            let res = try await locatorCall(LocatorMessageCreated.self, "/api/messages", body: body)
+            guard res.ok != false, let message = res.message else {
+                lastError = res.error ?? "сообщение не ушло"
+                Haptics.error()
+                return nil
+            }
+            locatorMessages.insert(message, at: 0)
+            Haptics.success()
+            return message
+        } catch {
+            fail("locator_message", error)
+            Haptics.error()
+            return nil
+        }
+    }
+
+    /// Настройки сервера: порог низкого заряда (`low_battery_pct`, 0 — выключить)
+    /// и повторы «нет связи» (`offline_repeat_hours`).
+    @discardableResult
+    func setLocatorSettings(_ body: [String: Any]) async -> Bool {
+        do {
+            let res = try await locatorCall(LocatorAck.self, "/api/settings", body: body)
+            guard res.ok != false else {
+                lastError = res.error ?? "настройка не применилась"
+                Haptics.error()
+                return false
+            }
+            Haptics.success()
+            return true
+        } catch {
+            fail("locator_settings", error)
+            Haptics.error()
+            return false
         }
     }
 }

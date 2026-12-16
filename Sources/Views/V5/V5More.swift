@@ -368,6 +368,11 @@ struct MoreV5View: View {
 
     private var homeEntries: [MoreEntry] {
         [
+            MoreEntry(id: "home.locator", icon: "location.circle", title: "Локатор",
+                      subtitle: "Круг семьи на карте: геозоны, чат и SOS",
+                      value: locatorValue, valueTint: locatorTint, tint: .pink,
+                      keywords: "локатор locator карта семья круг друзья где кто геозоны геозона owntracks sos check-in чат геопозиция координаты",
+                      kind: .action({ sheet = .locator })),
             MoreEntry(id: "home.clients", icon: "desktopcomputer", title: "Клиенты AdGuard Home",
                       subtitle: "Кто спрашивает DNS: имена, пауза, журнал",
                       value: aghOnlineCount, valueTint: .green, tint: .blue,
@@ -747,6 +752,18 @@ struct MoreV5View: View {
     private var aghOnlineCount: String? {
         let online = client.onlineDevices.count
         return online > 0 ? "\(online) онлайн" : nil
+    }
+
+    /// Сколько людей в круге Локатора и кто сейчас на связи — прямо в строке.
+    private var locatorValue: String? {
+        guard let members = tools.locatorState?.members, !members.isEmpty else { return nil }
+        let online = members.filter { $0.connected == true }.count
+        return online > 0 ? "\(online) из \(members.count) на связи" : "\(members.count)"
+    }
+
+    private var locatorTint: Color {
+        guard let members = tools.locatorState?.members else { return .secondary }
+        return members.contains { $0.connected == true } ? .green : .secondary
     }
 
     /// Сколько слепков знает роутер — видно прямо в строке, без открытия экрана.
