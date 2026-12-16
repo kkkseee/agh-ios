@@ -32,6 +32,15 @@ final class ToolsClient: ObservableObject {
     @Published var appleseum: AppleseumState?
     @Published var isLoadingAppleseum = false
     @Published var appleseumWorking = false
+    // v6.2: Apple ID внутри Appleseum и добавление приложений по ссылке
+    @Published var appleseumAccounts: [AppleseumAccount] = []
+    @Published var appleseumActiveSession: String?
+    @Published var isLoadingAppleseumAccounts = false
+    @Published var appleseumAccountWorking: String?
+    @Published var appleseumAcquire: AppleseumAcquireResult?
+    @Published var appleseumAcquireStage = ""
+    @Published var appleseumAcquirePercent = 0
+    @Published var appleseumAcquiring = false
 
     // Гостевая сеть
     @Published var guest: GuestState?
@@ -166,7 +175,9 @@ final class ToolsClient: ObservableObject {
     init() {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 20
-        cfg.timeoutIntervalForResource = 120
+        // v6.2: добавление приложения и скачивание .ipa в Appleseum может идти
+        // до нескольких минут — общий лимит ресурса поднят с 120 с до 7 мин.
+        cfg.timeoutIntervalForResource = 420
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.httpMaximumConnectionsPerHost = 4
         self.session = URLSession(configuration: cfg)
@@ -417,6 +428,119 @@ final class ToolsClient: ObservableObject {
             Haptics.warning()
             return res.running != true
         } catch { fail("appleseum_stop", error); Haptics.error(); return false }
+    }
+
+    // MARK: - Appleseum: аккаунты и добавление по ссылке (v6.2)
+
+    /// Сохранённые Apple ID и активная сессия. Служба поднимается на время
+    /// запроса и сама выключается — на роутере остаётся 0 МБ RAM.
+    @discardableResult
+    func appleseumSavedAccounts() async -> Bool {
+        isLoadingAppleseumAccounts = true
+        defer { isLoadingAppleseumAccounts = false }
+        do {
+            let res = try await post(AppleseumAccountsResponse.self, "/cgi-bin/appleseum",
+                                     ["action": "saved_accounts"], timeout: 60)
+            appleseumAccounts = res.accounts ?? []
+            appleseumActiveSession = res.activeSessionId
+            if res.ok == false { lastError = res.error ?? "не удалось прочитать аккаунты" }
+            return res.ok == true
+        } catch { fail("appleseum_accounts", error); return false }
+    }
+
+    /// «Сохранить сессию» на аккаунте: сессия не стирается при переключении и выходе.
+    @discardableResult
+    func appleseumPinAccount(_ account: AppleseumAccount, pinned: Bool) async -> Bool {
+        appleseumAccountWorking = account.id
+        defer { appleseumAccountWorking = nil }
+        do {
+            let res = try await post(AppleseumAccountsResponse.self, "/cgi-bin/appleseum",
+                                     ["action": "pin_account", "session_id": account.sessionId,
+                                      "pinned": pinned], timeout: 60)
+            if let list = res.accounts { appleseumAccounts = list }
+            if let active = res.activeSessionId { appleseumActiveSession = active }
+            if res.ok == false {
+                lastError = res.error ?? "не удалось сохранить сессию"
+                Haptics.error()
+                return false
+            }
+            Haptics.success()
+            return true
+        } catch { fail("appleseum_pin", error); Haptics.error(); return false }
+    }
+
+    /// Сделать сохранённую сессию активной (без удаления остальных).
+    @discardableResult
+    func appleseumSwitchAccount(_ account: AppleseumAccount) async -> Bool {
+        appleseumAccountWorking = account.id
+        defer { appleseumAccountWorking = nil }
+        do {
+            let res = try await post(AppleseumAccountsResponse.self, "/cgi-bin/appleseum",
+                                     ["action": "switch_account", "session_id": account.sessionId],
+                                     timeout: 60)
+            if let list = res.accounts { appleseumAccounts = list }
+            if let active = res.activeSessionId { appleseumActiveSession = active }
+            if res.ok == false {
+                lastError = res.error ?? "не удалось переключить аккаунт"
+                Haptics.error()
+                return false
+            }
+            Haptics.tap()
+            return true
+        } catch { fail("appleseum_switch", error); Haptics.error(); return false }
+    }
+
+    /// Добавить бесплатное приложение по ссылке App Store на выбранный Apple ID.
+    /// Скачивание .ipa может идти несколько минут — запрос живёт до 6 минут,
+    /// а прогресс подтягивается опросом, чтобы экран не замирал.
+    @discardableResult
+    func appleseumAcquire(url: String, sessionId: String?, download: Bool) async -> Bool {
+        appleseumAcquiring = true
+        appleseumAcquire = nil
+        appleseumAcquireStage = "starting"
+        appleseumAcquirePercent = 0
+        var body: [String: Any] = ["action": "acquire", "url": url, "download": download]
+        if let sessionId, !sessionId.isEmpty { body["session_id"] = sessionId }
+        let poll = Task { @MainActor [weak self] in
+            while let strongSelf = self, strongSelf.appleseumAcquiring, !Task.isCancelled {
+                await strongSelf.appleseumProgress()
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+        }
+        defer {
+            appleseumAcquiring = false
+            poll.cancel()
+        }
+        do {
+            let res = try await post(AppleseumAcquireResult.self, "/cgi-bin/appleseum",
+                                     body, timeout: 420)
+            appleseumAcquire = res
+            await loadAppleseum()
+            if res.ok == true {
+                Haptics.success()
+                return true
+            }
+            lastError = res.error ?? "не получилось добавить приложение"
+            Haptics.error()
+            return false
+        } catch {
+            fail("appleseum_acquire", error)
+            Haptics.error()
+            return false
+        }
+    }
+
+    /// Ход текущей операции (CGI пишет его в файл на роутере).
+    func appleseumProgress() async {
+        do {
+            let res = try await post(AppleseumProgress.self, "/cgi-bin/appleseum",
+                                     ["action": "acquire_status"], timeout: 15)
+            let stage = res.stage ?? ""
+            if !stage.isEmpty { appleseumAcquireStage = stage }
+            if let percent = res.percent { appleseumAcquirePercent = percent }
+        } catch {
+            // тихо: прогресс не важнее самой операции
+        }
     }
 
     // MARK: - Файлы

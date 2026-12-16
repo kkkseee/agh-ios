@@ -95,6 +95,77 @@ struct AppleseumState: Decodable {
     var error: String?
 }
 
+// MARK: - v6.2: аккаунты и добавление приложений по ссылке (Appleseum)
+
+/// Один сохранённый Apple ID в Appleseum. Секретов в ответе нет — только
+/// идентификатор сессии, почта, страна и флаг «сессия сохранена».
+struct AppleseumAccount: Decodable, Identifiable, Hashable {
+    var sessionId: String
+    var email: String?
+    var name: String?
+    var country: String?
+    var storefront: String?
+    var pinned: Bool?
+
+    var id: String { sessionId }
+
+    /// Что показываем в списке: почта, а если её нет — имя или id.
+    var title: String {
+        let mail = (email ?? "").trimmingCharacters(in: .whitespaces)
+        if !mail.isEmpty { return mail }
+        let nick = (name ?? "").trimmingCharacters(in: .whitespaces)
+        return nick.isEmpty ? sessionId : nick
+    }
+
+    var countryBadge: String? {
+        guard let c = country?.uppercased(), !c.isEmpty else { return nil }
+        return c
+    }
+
+    var isPinned: Bool { pinned == true }
+}
+
+struct AppleseumAccountsResponse: Decodable {
+    var ok: Bool?
+    var accounts: [AppleseumAccount]?
+    var activeSessionId: String?
+    var appleseumStopped: Bool?
+    var seconds: Int?
+    var error: String?
+}
+
+/// Итог добавления приложения: добавлено / уже было / скачано ли .ipa.
+struct AppleseumAcquireResult: Decodable {
+    var ok: Bool?
+    var appId: String?
+    var status: String?
+    var accountEmail: String?
+    var downloaded: Bool?
+    var download: Bool?
+    var version: String?
+    var name: String?
+    var size: Int?
+    var seconds: Int?
+    var appleseumStopped: Bool?
+    var warning: String?
+    var error: String?
+}
+
+/// Ход операции для живого прогресса (CGI пишет его в файл).
+struct AppleseumProgress: Decodable {
+    var ok: Bool?
+    var stage: String?
+    var done: Bool?
+    var percent: Int?
+    var email: String?
+    var appId: String?
+    var version: String?
+    var downloaded: Bool?
+    var bytesTotal: Int?
+    var bytesReceived: Int?
+    var error: String?
+}
+
 struct GuestState: Decodable {
     var ok: Bool?
     var enabled: Bool?
