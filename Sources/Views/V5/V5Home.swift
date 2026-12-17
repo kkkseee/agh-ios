@@ -652,15 +652,23 @@ struct HomeV5View: View {
         let queries = client.stats?.dns_queries ?? []
         let blocked = client.stats?.blocked_filtering ?? []
         let top = topBlocked
+        // v6.5: `num_dns_queries` у AdGuard Home — сумма за весь срок хранения
+        // статистики (30 дней), а не за сутки. Поэтому «За сутки» показывало
+        // цифру за месяц рядом с графиком за 24 часа. Считаем честно по
+        // почасовым корзинам: в каждом массиве ровно 24 значения.
+        let dayQueries = queries.reduce(0, +)
+        let dayBlocked = blocked.reduce(0, +)
 
         return VStack(alignment: .leading, spacing: 9) {
             HStack {
-                Text("За сутки")
+                Text("За 24 часа")
                     .font(.system(size: 12.5, weight: .bold))
                 Spacer(minLength: 4)
-                Text("\(client.stats?.num_dns_queries ?? 0) запросов")
+                Text("\(dayQueries) запросов · \(dayBlocked) блок")
                     .font(.system(size: 9.5).monospacedDigit())
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             }
 
             if queries.isEmpty && blocked.isEmpty {

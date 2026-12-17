@@ -294,23 +294,71 @@ final class AGHClient: ObservableObject {
         }
     }
 
+    /// Догрузка старой ленты («Все» → «Догрузить»).
+    ///
+    /// v6.5: `older_than` у AdGuard Home v1.0.2 на Flint 4 отвечает пустым
+    /// списком даже за пять минут (проверено 17-12-2026), поэтому старые
+    /// записи берём из своего CGI `/cgi-bin/qlog?action=older`, который читает
+    /// тот же журнал AGH с SSD. Ответ — в формате `/control/querylog`.
     func loadMoreQueryLog() async {
         guard !isLoadingMoreLog,
               let oldest = queryLogOldest,
-              !oldest.isEmpty,
-              let encoded = oldest.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else {
+              !oldest.isEmpty else {
             return
         }
         isLoadingMoreLog = true
         defer { isLoadingMoreLog = false }
-        guard let data = try? await request("/control/querylog?older_than=\(encoded)&limit=500"),
-              let decoded = try? JSONDecoder().decode(QueryLogResponse.self, from: data) else {
+        let path = "/cgi-bin/qlog?action=older&before=\(Self.queryEncoded(oldest))&limit=500"
+        guard let page = try? await routerGet(QLogPage.self, path) else { return }
+        if page.ok == false { return }
+        let existingIDs = Set(self.queryLog.map { $0.id })
+        let older = page.data.filter { !existingIDs.contains($0.id) }
+        if older.isEmpty && (page.done ?? true) {
+            queryLogOldest = ""
             return
         }
-        let existingIDs = Set(self.queryLog.map { $0.id })
-        let older = decoded.data.filter { !existingIDs.contains($0.id) }
         self.queryLog.append(contentsOf: older)
-        self.queryLogOldest = decoded.oldest
+        if let next = page.oldest, !next.isEmpty {
+            self.queryLogOldest = next
+        }
+    }
+
+    // MARK: - v6.5: журнал за день из своего CGI (AGH не умеет `older_than`)
+
+    /// Страница журнала из `/cgi-bin/qlog`.
+    struct QLogPage: Decodable {
+        let ok: Bool?
+        let data: [QueryLogItem]
+        let oldest: String?
+        let next: Int?
+        let done: Bool?
+        let scanned: Int?
+        let error: String?
+    }
+
+    /// GET к CGI роутера с ключом X-AGH-Token.
+    func routerGet<T: Decodable>(_ type: T.Type, _ path: String,
+                                 timeout: TimeInterval = 30) async throws -> T {
+        guard let cfg = config else { throw AGHError.notConfigured }
+        let router = cfg.routerURL.isEmpty ? "http://192.168.8.1" : cfg.routerURL
+        let base = RouteManager.shared.rewrite(router)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        guard let url = URL(string: base + ":8089" + path) else { throw AGHError.invalidURL }
+        var req = URLRequest(url: url)
+        req.timeoutInterval = timeout
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        for (key, value) in AGHTokenStore.shared.headers {
+            req.setValue(value, forHTTPHeaderField: key)
+        }
+        let (data, response) = try await session.data(for: req)
+        if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+            throw AGHError.httpError(http.statusCode, String(data: data.prefix(200), encoding: .utf8) ?? "")
+        }
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    nonisolated static func queryEncoded(_ value: String) -> String {
+        value.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? value
     }
 
     /// Журнал AdGuard Home за конкретный день.
@@ -337,47 +385,40 @@ final class AGHClient: ObservableObject {
         var collected: [QueryLogItem] = []
         var scanned = 0
         var pages = 0
-        var cursor = Self.aghTimestamp(end)
+        var cursor = 0
 
-        while pages < 80 {
+        let from = Self.aghTimestamp(start)
+        let to = Self.aghTimestamp(end)
+
+        // v6.5: свой CGI `/cgi-bin/qlog` читает журнал AGH с SSD по курсору
+        // в байтах. Штатный `older_than` у AGH v1.0.2 на Flint 4 всегда
+        // отдавал пустой список, поэтому прошлые дни не открывались вовсе.
+        while pages < 40 {
             if Task.isCancelled { return }
             pages += 1
-            guard let encoded = cursor.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-                  let data = try? await request("/control/querylog?older_than=\(encoded)&limit=\(pageSize)"),
-                  let resp = try? JSONDecoder().decode(QueryLogResponse.self, from: data) else {
+            let path = "/cgi-bin/qlog?action=day&from=\(Self.queryEncoded(from))"
+                + "&to=\(Self.queryEncoded(to))&limit=\(pageSize)&cursor=\(cursor)"
+            guard let page = try? await routerGet(QLogPage.self, path) else {
                 break
             }
-            let items = resp.data
             if dayLogToken != token { return }
-            if items.isEmpty {
+            if page.ok == false {
                 dayLogDone = true
                 break
             }
-            scanned += items.count
+            scanned += page.scanned ?? page.data.count
             dayLogScanned = scanned
-
-            var reachedBeforeDay = false
-            for item in items {
-                guard let date = item.queryDate else { continue }
-                if date >= start && date < end {
-                    collected.append(item)
-                } else if date < start {
-                    reachedBeforeDay = true
-                }
+            if !page.data.isEmpty {
+                collected.append(contentsOf: page.data)
+                dayLogItems = collected
+                dayLogLoaded = collected.count
             }
-            dayLogItems = collected
-            dayLogLoaded = collected.count
-
-            if reachedBeforeDay {
+            if page.done == true || (page.next ?? 0) == 0 {
                 dayLogDone = true
                 break
             }
+            cursor = page.next ?? 0
             if collected.count >= maxItems { break }
-            guard let oldest = resp.oldest, !oldest.isEmpty, oldest != cursor else {
-                dayLogDone = true
-                break
-            }
-            cursor = oldest
         }
     }
 

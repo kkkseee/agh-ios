@@ -281,6 +281,10 @@ enum V5Sheet: String, Identifiable {
     case locator
     // v6.0: локальные файлы на iPhone — любые расширения, правка и «Поделиться».
     case localFiles
+    // v6.5: «Друзьям» — ссылки на файлы SSD и общий доступ по SFTPGo.
+    case sharing
+    // v6.5: ключ X-AGH-Token и токен медиасервера в Keychain.
+    case security
 
     var id: String { rawValue }
 }
@@ -362,6 +366,8 @@ struct V5SheetHost: ViewModifier {
                     case .appleseum: V5AppleseumView()
                     case .locator: V5LocatorView()
                     case .localFiles: LocalFilesView()
+                    case .sharing: V5SharingView()
+                    case .security: V5SecurityView()
                     }
                 }
                 .environmentObject(client)

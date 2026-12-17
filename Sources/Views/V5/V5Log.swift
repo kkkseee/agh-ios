@@ -552,7 +552,7 @@ struct LogV5View: View {
             if client.isLoadingDayLog {
                 return "Догружаю журнал за \(V5LogDayFilter.longTitle(day))… просмотрено \(client.dayLogScanned) записей."
             }
-            return "За \(V5LogDayFilter.longTitle(day)) в журнале AdGuard Home записей нет: он держит только последние записи в памяти, и эта дата уже за их границей."
+            return "За \(V5LogDayFilter.longTitle(day)) записей нет: в журнале AdGuard Home на SSD их не нашлось. Проверь дату — и «Обновить»."
         }
         switch logFilter {
         case .all:

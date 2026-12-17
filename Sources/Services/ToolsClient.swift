@@ -214,6 +214,10 @@ final class ToolsClient: ObservableObject {
         var req = URLRequest(url: u)
         req.httpMethod = method
         req.timeoutInterval = timeout
+        // v6.5: ключ X-AGH-Token аудита 17-12-2026 — на каждый запрос к CGI роутера.
+        for (key, value) in AGHTokenStore.shared.headers {
+            req.setValue(value, forHTTPHeaderField: key)
+        }
         if let body {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -1745,5 +1749,252 @@ final class ToolsClient: ObservableObject {
             Haptics.error()
             return false
         }
+    }
+
+    // MARK: - v6.5: Локатор — включение/выключение службы на роутере
+
+    @Published var locatorService: LocatorServiceState?
+    @Published var locatorServiceWorking = false
+
+    /// Включена ли служба `locator` на Flint 4 (без обращения к её API).
+    func loadLocatorService() async {
+        do {
+            let res = try await get(LocatorServiceState.self, "/cgi-bin/locator?action=service",
+                                    timeout: 15)
+            locatorService = res
+            if res.running == false {
+                // Служба выключена: состояние круга больше не актуально.
+                locatorState = nil
+                locatorMessages = []
+                locatorHistory = [:]
+            }
+        } catch {
+            // Молча: экран Локатора покажет состояние «нет связи».
+        }
+    }
+
+    /// Полное включение/отключение Локатора (`/etc/init.d/locator start|stop`).
+    @discardableResult
+    func setLocatorService(on: Bool) async -> Bool {
+        locatorServiceWorking = true
+        defer { locatorServiceWorking = false }
+        do {
+            let res = try await post(LocatorServiceState.self, "/cgi-bin/locator",
+                                     ["action": "service", "run": on], timeout: 90)
+            locatorService = res
+            guard res.ok != false, (res.running ?? false) == on else {
+                lastError = res.error ?? (on ? "Локатор не включился" : "Локатор не выключился")
+                Haptics.error()
+                return false
+            }
+            if !on {
+                locatorState = nil
+                locatorMessages = []
+                locatorHistory = [:]
+            }
+            Haptics.success()
+            return true
+        } catch {
+            fail("locator_service", error)
+            Haptics.error()
+            return false
+        }
+    }
+
+    // MARK: - v6.5: общий доступ к SSD — ссылки на файлы и SFTPGo
+
+    @Published var fileLinks: [FileShareLink] = []
+    @Published var fileLinksHost = ""
+    @Published var isLoadingLinks = false
+    @Published var linksWorking = false
+
+    @Published var sftpgo: SftpgoState?
+    @Published var isLoadingSftpgo = false
+    @Published var sftpgoWorking = false
+
+    /// Все созданные ссылки на файлы SSD (`/cgi-bin/links?action=list`).
+    func loadFileLinks() async {
+        isLoadingLinks = true
+        defer { isLoadingLinks = false }
+        do {
+            let res = try await get(FileShareLinks.self, "/cgi-bin/links?action=list", timeout: 20)
+            fileLinks = res.links ?? []
+            fileLinksHost = res.host ?? fileLinksHost
+            if res.ok == false { lastError = res.error }
+        } catch { fail("links", error) }
+    }
+
+    /// Новая ссылка на файл: `days` (1–30) и лимит скачиваний.
+    @discardableResult
+    func createFileLink(path: String, days: Int, downloads: Int, name: String?) async -> FileShareLinks? {
+        linksWorking = true
+        defer { linksWorking = false }
+        var body: [String: Any] = ["action": "create", "path": path, "days": days,
+                                   "downloads": downloads]
+        if let name, !name.isEmpty { body["name"] = name }
+        do {
+            let res = try await post(FileShareLinks.self, "/cgi-bin/links", body, timeout: 45)
+            guard res.ok != false, (res.token ?? "").isEmpty == false else {
+                lastError = res.error ?? "ссылка не создалась"
+                Haptics.error()
+                return nil
+            }
+            Haptics.success()
+            await loadFileLinks()
+            return res
+        } catch {
+            fail("links_create", error)
+            Haptics.error()
+            return nil
+        }
+    }
+
+    @discardableResult
+    func deleteFileLink(token: String) async -> Bool {
+        linksWorking = true
+        defer { linksWorking = false }
+        do {
+            let res = try await post(SharingActionReply.self, "/cgi-bin/links",
+                                     ["action": "delete", "token": token], timeout: 25)
+            guard res.ok != false else {
+                lastError = res.error ?? "ссылка не удалилась"
+                Haptics.error()
+                return false
+            }
+            fileLinks.removeAll { $0.token == token }
+            Haptics.success()
+            return true
+        } catch {
+            fail("links_delete", error)
+            Haptics.error()
+            return false
+        }
+    }
+
+    /// SFTPGo: служба, пользователи и ссылки на папки (`/cgi-bin/sftpgo`).
+    func loadSftpgo() async {
+        isLoadingSftpgo = true
+        defer { isLoadingSftpgo = false }
+        do {
+            sftpgo = try await get(SftpgoState.self, "/cgi-bin/sftpgo", timeout: 40)
+            if sftpgo?.ok == false { lastError = sftpgo?.error }
+        } catch { fail("sftpgo", error) }
+    }
+
+    @discardableResult
+    func sftpgoService(on: Bool) async -> Bool {
+        sftpgoWorking = true
+        defer { sftpgoWorking = false }
+        do {
+            let res = try await post(SftpgoState.self, "/cgi-bin/sftpgo",
+                                     ["action": on ? "start" : "stop"], timeout: 60)
+            sftpgo = res
+            Haptics.success()
+            return res.ok != false
+        } catch {
+            fail("sftpgo_service", error)
+            Haptics.error()
+            return false
+        }
+    }
+
+    @discardableResult
+    func sftpgoCreateUser(name: String, path: String, write: Bool, days: Int,
+                          password: String?) async -> SftpgoState? {
+        sftpgoWorking = true
+        defer { sftpgoWorking = false }
+        var body: [String: Any] = ["action": "user_create", "name": name, "path": path,
+                                   "perm": write ? "rw" : "ro", "days": days]
+        if let password, !password.isEmpty { body["password"] = password }
+        do {
+            let res = try await post(SftpgoState.self, "/cgi-bin/sftpgo", body, timeout: 90)
+            guard res.ok != false else {
+                lastError = res.error ?? "пользователь не создался"
+                Haptics.error()
+                return nil
+            }
+            Haptics.success()
+            await loadSftpgo()
+            return res
+        } catch {
+            fail("sftpgo_user", error)
+            Haptics.error()
+            return nil
+        }
+    }
+
+    @discardableResult
+    func sftpgoDeleteUser(name: String) async -> Bool {
+        sftpgoWorking = true
+        defer { sftpgoWorking = false }
+        do {
+            let res = try await post(SharingActionReply.self, "/cgi-bin/sftpgo",
+                                     ["action": "user_delete", "name": name], timeout: 40)
+            guard res.ok != false else {
+                lastError = res.error ?? "пользователь не удалился"
+                Haptics.error()
+                return false
+            }
+            await loadSftpgo()
+            Haptics.success()
+            return true
+        } catch {
+            fail("sftpgo_user_delete", error)
+            Haptics.error()
+            return false
+        }
+    }
+
+    @discardableResult
+    func sftpgoCreateShare(user: String, path: String, days: Int, downloads: Int,
+                           password: String?) async -> SftpgoState? {
+        sftpgoWorking = true
+        defer { sftpgoWorking = false }
+        var body: [String: Any] = ["action": "share_create", "user": user, "path": path,
+                                   "days": days, "max_downloads": downloads]
+        if let password, !password.isEmpty { body["password"] = password }
+        do {
+            let res = try await post(SftpgoState.self, "/cgi-bin/sftpgo", body, timeout: 90)
+            guard res.ok != false else {
+                lastError = res.error ?? "ссылка на папку не создалась"
+                Haptics.error()
+                return nil
+            }
+            Haptics.success()
+            await loadSftpgo()
+            return res
+        } catch {
+            fail("sftpgo_share", error)
+            Haptics.error()
+            return nil
+        }
+    }
+
+    @discardableResult
+    func sftpgoDeleteShare(id: String) async -> Bool {
+        sftpgoWorking = true
+        defer { sftpgoWorking = false }
+        do {
+            let res = try await post(SharingActionReply.self, "/cgi-bin/sftpgo",
+                                     ["action": "share_delete", "id": id], timeout: 40)
+            guard res.ok != false else {
+                lastError = res.error ?? "ссылка не удалилась"
+                Haptics.error()
+                return false
+            }
+            await loadSftpgo()
+            Haptics.success()
+            return true
+        } catch {
+            fail("sftpgo_share_delete", error)
+            Haptics.error()
+            return false
+        }
+    }
+
+    /// Список папки SSD без изменения состояния «Файлов» (для выбора пути).
+    func listing(_ path: String) async throws -> FileListing {
+        let enc = path.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+        return try await get(FileListing.self, "/cgi-bin/files?path=\(enc)", timeout: 25)
     }
 }

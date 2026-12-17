@@ -83,4 +83,46 @@ final class KeychainStore {
         ]
         SecItemDelete(query as CFDictionary)
     }
+
+    // MARK: - v6.5: ключ X-AGH-Token (доступ к опасным CGI роутера)
+
+    private let aghTokenAccount = "agh_access_token_v1"
+
+    func saveAGHToken(_ token: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: aghTokenAccount
+        ]
+        SecItemDelete(query as CFDictionary)
+        let clean = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, let data = clean.data(using: .utf8) else { return }
+        var addQuery = query
+        addQuery[kSecValueData as String] = data
+        addQuery[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        SecItemAdd(addQuery as CFDictionary, nil)
+    }
+
+    func loadAGHToken() -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: aghTokenAccount,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        guard status == errSecSuccess, let data = item as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    func deleteAGHToken() {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: aghTokenAccount
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
 }

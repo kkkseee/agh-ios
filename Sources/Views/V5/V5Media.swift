@@ -67,6 +67,13 @@ struct MediaV5View: View {
                             sheet = .files
                         }
                         divider
+                        V5HubRow(icon: "person.2.badge.key", title: "Друзьям",
+                                 subtitle: "Ссылки на файлы и доступ к папкам SSD",
+                                 value: tools.fileLinks.isEmpty ? nil : "\(tools.fileLinks.count)",
+                                 tint: .cyan) {
+                            sheet = .sharing
+                        }
+                        divider
                         V5HubRow(icon: "folder", title: "Локальные файлы (iPhone)",
                                  subtitle: "Любые файлы и расширения: .conf, .yaml, .json, .log",
                                  value: "\(localFiles.items.count)",

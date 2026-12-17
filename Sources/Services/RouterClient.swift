@@ -92,6 +92,10 @@ final class RouterClient: ObservableObject {
         var req = URLRequest(url: url)
         req.httpMethod = method
         req.timeoutInterval = timeout
+        // v6.5: X-AGH-Token на все CGI-запросы (аудит 17-12-2026).
+        for (key, value) in AGHTokenStore.shared.headers {
+            req.setValue(value, forHTTPHeaderField: key)
+        }
         if let body = body {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try JSONSerialization.data(withJSONObject: body)

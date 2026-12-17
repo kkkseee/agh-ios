@@ -104,8 +104,21 @@ final class LocatorAnnotation: NSObject, MKAnnotation {
         coordinate = pin.coordinate
     }
 
+    /// v6.5: картинка маркера рисуется один раз на (эмодзи, цвет) и лежит в кэше.
+    /// Раньше `UIGraphicsImageRenderer` перерисовывал её при каждой перезагрузке
+    /// аннотаций — на карте с несколькими людьми это заметный нагрев.
+    private static var imageCache: [String: UIImage] = [:]
+
     /// Кружок с эмодзи и цветным ободком статуса — как маркер в SwiftUI-версии.
     func markerImage() -> UIImage {
+        let key = emoji + "|" + String(describing: tint)
+        if let cached = LocatorAnnotation.imageCache[key] { return cached }
+        let image = renderMarker()
+        LocatorAnnotation.imageCache[key] = image
+        return image
+    }
+
+    private func renderMarker() -> UIImage {
         let size = CGSize(width: 36, height: 36)
         let renderer = UIGraphicsImageRenderer(size: size)
         return renderer.image { ctx in
@@ -131,7 +144,7 @@ final class LocatorAnnotationView: MKAnnotationView {
 
 // MARK: - Карта
 
-struct LocatorMapCanvas: UIViewRepresentable {
+struct LocatorMapCanvas: UIViewRepresentable, Equatable {
     var pins: [LocatorMapPin] = []
     var zones: [LocatorMapZone] = []
     var tracks: [LocatorMapTrack] = []
@@ -144,6 +157,31 @@ struct LocatorMapCanvas: UIViewRepresentable {
     /// Центр карты и масштаб (сколько метров в одном пикселе) — для прицела
     /// и круга радиуса в выборе места.
     var onRegionChange: ((CLLocationCoordinate2D, Double) -> Void)? = nil
+
+    /// v6.5: нагрев iPhone. Пока подписи не менялись, SwiftUI не пересобирает
+    /// представление: карта не перекладывает оверлеи и не дёргает тайлы OSM на
+    /// каждом обновлении состояния (раз в минуту), а только когда пришла новая
+    /// точка, зона, трек или другой слой.
+    static func == (lhs: LocatorMapCanvas, rhs: LocatorMapCanvas) -> Bool {
+        guard lhs.style == rhs.style,
+              lhs.camera.token == rhs.camera.token,
+              lhs.pins.count == rhs.pins.count,
+              lhs.zones.count == rhs.zones.count,
+              lhs.tracks.count == rhs.tracks.count else { return false }
+        for (a, b) in zip(lhs.pins, rhs.pins) {
+            if a.id != b.id { return false }
+            if abs(a.coordinate.latitude - b.coordinate.latitude) > 1e-6 { return false }
+            if abs(a.coordinate.longitude - b.coordinate.longitude) > 1e-6 { return false }
+            if a.member.status != b.member.status { return false }
+        }
+        for (a, b) in zip(lhs.zones, rhs.zones) {
+            if a.id != b.id || abs(a.radius - b.radius) > 0.5 { return false }
+        }
+        for (a, b) in zip(lhs.tracks, rhs.tracks) {
+            if a.id != b.id || a.coordinates.count != b.coordinates.count { return false }
+        }
+        return true
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 

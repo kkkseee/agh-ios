@@ -382,6 +382,10 @@ final class UploadQueue: ObservableObject {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = 40
+        // v6.5: загрузка файлов — это запись в `files` CGI, нужен X-AGH-Token.
+        for (key, value) in AGHTokenStore.shared.headers {
+            request.setValue(value, forHTTPHeaderField: key)
+        }
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, response) = try await session.data(for: request)
@@ -392,6 +396,9 @@ final class UploadQueue: ObservableObject {
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.timeoutInterval = 60
+        for (key, value) in AGHTokenStore.shared.headers {
+            request.setValue(value, forHTTPHeaderField: key)
+        }
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         let (reply, response) = try await session.upload(for: request, from: data)
         try Self.check(response, reply)

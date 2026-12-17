@@ -261,8 +261,12 @@ struct V5LocatorView: View {
     @EnvironmentObject var tools: ToolsClient
     @EnvironmentObject var theme: ThemeSettings
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var tab: LocatorTab = .people
+    /// v6.5: служба Локатора на роутере включена?
+    @State private var serviceOn = true
+    @State private var serviceLoaded = false
     @State private var camera: LocatorMapCamera = .initial
     @State private var mapStyle: LocatorMapStyle = .apple
     @State private var showsTrack = true
@@ -306,9 +310,14 @@ struct V5LocatorView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 6) {
-                mapBoard
-                tabBar
-                contentScroll
+                serviceCard
+                if serviceOn {
+                    mapBoard
+                    tabBar
+                    contentScroll
+                } else {
+                    offCard
+                }
             }
             .background(AuroraBackground(accent: accent).opacity(0.9))
             .navigationTitle("Локатор")
@@ -332,19 +341,32 @@ struct V5LocatorView: View {
                     .accessibilityLabel("Обновить")
                 }
             }
-            .task {
+            .task(id: serviceOn) {
+                if !serviceLoaded {
+                    await tools.loadLocatorService()
+                    serviceLoaded = true
+                    let running = tools.locatorService?.running ?? true
+                    if running != serviceOn {
+                        serviceOn = running
+                        return          // задача перезапустится с новым id
+                    }
+                }
+                guard serviceOn else { return }
                 await refreshAll()
-                // v6.4: пока экран открыт, состояние само обновляется раз в 20 с —
-                // точки, минуты «назад» и заряд не надо дёргать вручную.
-                // Каждый третий такт (раз в минуту) — ещё переписка и трек.
+                // v6.5: нагрев iPhone. Раньше состояние опрашивалось каждые 20 с,
+                // а возраст «8 мин назад» тикал каждые 15 с — карта и список
+                // перерисовывались без остановки. Теперь раз в минуту, только
+                // пока экран активен и Локатор включён; каждые 5 минут — переписка
+                // и трек.
                 var tick = 0
                 while !Task.isCancelled {
-                    try? await Task.sleep(nanoseconds: 20 * 1_000_000_000)
+                    try? await Task.sleep(nanoseconds: 60 * 1_000_000_000)
                     if Task.isCancelled { break }
+                    guard scenePhase == .active else { continue }
                     tick += 1
                     if tools.locatorWorking { continue }
                     await tools.fetchLocatorState(historyHours: 0)
-                    if tick % 3 == 0 {
+                    if tick % 5 == 0 {
                         await tools.fetchLocatorMessages()
                         if let id = selectedMember?.id {
                             _ = await tools.fetchLocatorHistory(memberId: id, hours: 24)
@@ -412,6 +434,107 @@ struct V5LocatorView: View {
             }
         }
         .presentationDetents([.large])
+    }
+
+    // MARK: - v6.5: включить / выключить сам Локатор
+
+    /// Строка-тумблер: полное отключение службы `locator` на Flint 4.
+    private var serviceCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                ZStack {
+                    Circle().fill((serviceOn ? Color.green : Color.orange).opacity(0.14))
+                        .frame(width: 30, height: 30)
+                    Image(systemName: serviceOn ? "location.circle.fill" : "location.slash")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(serviceOn ? .green : .orange)
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Локатор")
+                        .font(.system(size: 13, weight: .bold))
+                    Text(serviceOn
+                         ? "работает: точки, геозоны и уведомления"
+                         : "выключен: не держит память и не шлёт уведомлений")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 4)
+                if tools.locatorServiceWorking {
+                    ProgressView().scaleEffect(0.7).frame(width: 18, height: 18)
+                } else {
+                    Toggle("", isOn: Binding(
+                        get: { serviceOn },
+                        set: { want in
+                            guard serviceLoaded else { return }
+                            serviceOn = want
+                            Task {
+                                let ok = await tools.setLocatorService(on: want)
+                                serviceOn = ok ? want : (tools.locatorService?.running ?? !want)
+                                if ok && want { await refreshAll() }
+                            }
+                        }
+                    ))
+                    .labelsHidden()
+                    .tint(accent)
+                }
+            }
+        }
+        .padding(11)
+        .glassCard(corner: 16, tint: serviceOn ? nil : .orange, padding: 0)
+        .padding(.horizontal, 14)
+        .padding(.top, 4)
+    }
+
+    /// Аккуратная карточка вместо пустых экранов, когда Локатор выключен.
+    private var offCard: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "location.slash.fill")
+                .font(.system(size: 30, weight: .semibold))
+                .foregroundStyle(.orange)
+            Text("Локатор выключен")
+                .font(.system(size: 15, weight: .bold))
+            Text("Служба на Flint 4 остановлена: координаты не принимаются, геозоны и уведомления не работают, а роутер не тратит на неё память. Включи — и круг снова появится на карте.")
+                .font(.system(size: 10.5))
+                .multilineTextAlignment(.center)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                Haptics.tap()
+                serviceOn = true
+                Task {
+                    let ok = await tools.setLocatorService(on: true)
+                    serviceOn = ok
+                    if ok { await refreshAll() }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    if tools.locatorServiceWorking {
+                        ProgressView().scaleEffect(0.7).frame(width: 14, height: 14)
+                    } else {
+                        Image(systemName: "power")
+                            .font(.system(size: 11, weight: .bold))
+                    }
+                    Text("Включить Локатор")
+                        .font(.system(size: 12.5, weight: .semibold))
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 9)
+                .background(accent.opacity(0.15), in: Capsule())
+                .foregroundStyle(accent)
+            }
+            .buttonStyle(.plain)
+            .disabled(tools.locatorServiceWorking)
+            if let error = tools.lastError {
+                Text(error)
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.orange)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(18)
+        .glassCard(corner: 18, tint: nil, padding: 0)
+        .padding(.horizontal, 14)
     }
 
     // MARK: - Карта сверху
@@ -740,7 +863,7 @@ struct V5LocatorView: View {
                             .foregroundStyle(.tertiary)
                     }
                     // v6.4: живой возраст — минуты тикают сами, раз в 15 с.
-                    TimelineView(.periodic(from: .now, by: 15)) { context in
+                    TimelineView(.periodic(from: .now, by: 60)) { context in
                         Text(member.liveAgeText(at: context.date))
                             .font(.system(size: 9.5))
                             .foregroundStyle(.tertiary)

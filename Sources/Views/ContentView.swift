@@ -104,6 +104,10 @@ struct ContentView: View {
         // тот же адрес роутера нужен плееру для Range-потоков с SSD
         if MediaPlayer.shared.baseURL != base { MediaPlayer.shared.baseURL = base }
         tools.aghNameResolver = { ip in client.deviceName(for: ip) }
+        // v6.5: ключ X-AGH-Token и токен медиасервера — один запрос к роутеру,
+        // если в Keychain их ещё нет. Дальше ключ уходит в каждом запросе.
+        AGHTokenStore.shared.baseURL = base
+        Task { await AGHTokenStore.shared.fetch() }
     }
 
     /// v5.0: на новом каркасе живые данные нужны только «Дому».
