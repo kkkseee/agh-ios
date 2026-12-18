@@ -287,6 +287,12 @@ enum V5Sheet: String, Identifiable {
     case security
     // v6.6: «Тест скорости DoH» — замер DNS-over-HTTPS и выбор серверов OpenClash.
     case dohBench
+    // v6.7: «Ключи и CID» — PKeyMaster: CID по IID, проверка ключей, живые ленты.
+    case pkey
+    // v6.7: двойной Speedtest — «Прямой РФ» и «Зарубежный VPN».
+    case speedtest
+    // v6.7: почта @kiski.loc.cc (+ запасной mail.tm) — ящики, письма, коды.
+    case tempMail
 
     var id: String { rawValue }
 }
@@ -371,6 +377,9 @@ struct V5SheetHost: ViewModifier {
                     case .sharing: V5SharingView()
                     case .security: V5SecurityView()
                     case .dohBench: V5DohBenchView()
+                    case .pkey: V5PKeyView()
+                    case .speedtest: V5SpeedtestView()
+                    case .tempMail: V5TempMailView()
                     }
                 }
                 .environmentObject(client)

@@ -2107,6 +2107,410 @@ final class ToolsClient: ObservableObject {
         }
     }
 
+    // MARK: - v6.7: «Ключи и CID» (`/cgi-bin/pkey`)
+
+    @Published var pkeyItems: [PKeyItem] = []
+    @Published var pkeyFeedsBrief: PKeyFeedsBrief?
+    @Published var pkeyFeedPkeytool: [PKeyFeedEntry] = []
+    @Published var pkeyFeedKichhoat: [PKeyFeedEntry] = []
+    @Published var pkeyFeedsTs: Int?
+    @Published var pkeyFeedsError: String?
+    @Published var pkeyCid: PKeyCidResponse?
+    @Published var pkeyCheck: PKeyCheckResponse?
+    @Published var isLoadingPKey = false
+    @Published var isLoadingPKeyCid = false
+    @Published var isLoadingPKeyCheck = false
+    @Published var isLoadingPKeyFeeds = false
+    @Published var pkeyWorking = false
+    @Published var pkeyError: String?
+    @Published var pkeyMessage: String?
+
+    private func pkeyEncode(_ value: String) -> String {
+        var cs = CharacterSet.urlQueryAllowed
+        cs.subtract(CharacterSet(charactersIn: "&=?+"))
+        return value.addingPercentEncoding(withAllowedCharacters: cs) ?? ""
+    }
+
+    /// Сохранённые ключи/CID (с серверным поиском по слову `q`).
+    @discardableResult
+    func loadPKey(q: String = "") async -> Bool {
+        isLoadingPKey = true
+        defer { isLoadingPKey = false }
+        do {
+            let qq = q.isEmpty ? "" : "&q=\(pkeyEncode(q))"
+            let res = try await get(PKeyListResponse.self, "/cgi-bin/pkey?action=list\(qq)", timeout: 15)
+            guard res.ok != false else {
+                pkeyError = res.error ?? "список ключей не пришёл"
+                return false
+            }
+            pkeyItems = res.items ?? []
+            pkeyFeedsBrief = res.feeds
+            pkeyError = nil
+            return true
+        } catch {
+            fail("pkey_list", error)
+            pkeyError = NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
+            return false
+        }
+    }
+
+    /// CID по IID (ntriver.org API; расходует слот активации Microsoft).
+    @discardableResult
+    func pkeyGetCid(iid: String) async -> PKeyCidResponse? {
+        isLoadingPKeyCid = true
+        pkeyMessage = nil
+        defer { isLoadingPKeyCid = false }
+        do {
+            let res = try await get(PKeyCidResponse.self,
+                                    "/cgi-bin/pkey?action=cid&iid=\(pkeyEncode(iid))", timeout: 45)
+            pkeyCid = res
+            if res.ok == true { pkeyError = nil; Haptics.success() }
+            else { pkeyError = res.error ?? "CID не получен"; Haptics.error() }
+            return res
+        } catch {
+            fail("pkey_cid", error)
+            pkeyError = NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
+            Haptics.error()
+            return nil
+        }
+    }
+
+    /// Проверка ключа: продукт, тип (MAK/Retail/OEM), остаток MAK-активаций.
+    @discardableResult
+    func pkeyCheckKey(_ key: String) async -> PKeyCheckResponse? {
+        isLoadingPKeyCheck = true
+        pkeyMessage = nil
+        defer { isLoadingPKeyCheck = false }
+        do {
+            let res = try await get(PKeyCheckResponse.self,
+                                    "/cgi-bin/pkey?action=check&key=\(pkeyEncode(key))", timeout: 45)
+            pkeyCheck = res
+            if res.ok == true { pkeyError = nil; Haptics.success() }
+            else { pkeyError = res.error ?? "ключ не проверен"; Haptics.error() }
+            return res
+        } catch {
+            fail("pkey_check", error)
+            pkeyError = NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
+            Haptics.error()
+            return nil
+        }
+    }
+
+    /// Живые ленты ключей (pkeytool.com + kichhoat24h.com), кэш на SSD.
+    @discardableResult
+    func loadPKeyFeeds(refresh: Bool = false) async -> Bool {
+        isLoadingPKeyFeeds = true
+        defer { isLoadingPKeyFeeds = false }
+        do {
+            let path = "/cgi-bin/pkey?action=feeds" + (refresh ? "&refresh=1" : "")
+            let res = try await get(PKeyFeedsResponse.self, path, timeout: 60)
+            guard res.ok != false else {
+                pkeyError = res.error ?? "ленты не пришли"
+                return false
+            }
+            pkeyFeedPkeytool = res.pkeytool?.entries ?? []
+            pkeyFeedKichhoat = res.kichhoat?.entries ?? []
+            pkeyFeedsTs = res.ts
+            let errs = [res.pkeytool?.error, res.kichhoat?.error].compactMap { $0 }.filter { !$0.isEmpty }
+            pkeyFeedsError = errs.isEmpty ? nil : errs.joined(separator: " · ")
+            pkeyError = nil
+            return true
+        } catch {
+            fail("pkey_feeds", error)
+            pkeyError = NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
+            return false
+        }
+    }
+
+    /// Сохранить CID на SSD (POST).
+    @discardableResult
+    func pkeySaveCid(iid: String, cid: String, title: String, product: String) async -> PKeySaveResponse? {
+        pkeyWorking = true
+        defer { pkeyWorking = false }
+        do {
+            let res = try await post(PKeySaveResponse.self, "/cgi-bin/pkey", [
+                "action": "save", "kind": "cid", "title": title,
+                "iid": iid, "cid": cid, "product": product
+            ], timeout: 25)
+            if res.ok == true {
+                pkeyMessage = res.duplicate == true ? (res.message ?? "Уже сохранено") : "CID сохранён на SSD"
+                pkeyError = nil
+                Haptics.success()
+                _ = await loadPKey()
+            } else {
+                pkeyError = res.error ?? "не сохранилось"
+                Haptics.error()
+            }
+            return res
+        } catch {
+            fail("pkey_save_cid", error)
+            pkeyError = NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
+            Haptics.error()
+            return nil
+        }
+    }
+
+    /// Сохранить ключ на SSD (POST).
+    @discardableResult
+    func pkeySaveKey(key: String, title: String, product: String,
+                     type: String, remaining: Int?) async -> PKeySaveResponse? {
+        pkeyWorking = true
+        defer { pkeyWorking = false }
+        do {
+            var body: [String: Any] = [
+                "action": "save", "kind": "key", "title": title,
+                "key": key, "product": product, "type": type
+            ]
+            if let remaining { body["remaining"] = remaining }
+            let res = try await post(PKeySaveResponse.self, "/cgi-bin/pkey", body, timeout: 25)
+            if res.ok == true {
+                pkeyMessage = res.duplicate == true ? (res.message ?? "Уже сохранено") : "Ключ сохранён на SSD"
+                pkeyError = nil
+                Haptics.success()
+                _ = await loadPKey()
+            } else {
+                pkeyError = res.error ?? "не сохранилось"
+                Haptics.error()
+            }
+            return res
+        } catch {
+            fail("pkey_save_key", error)
+            pkeyError = NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
+            Haptics.error()
+            return nil
+        }
+    }
+
+    /// Удалить запись из сохранённых (POST).
+    @discardableResult
+    func pkeyDelete(id: String) async -> Bool {
+        pkeyWorking = true
+        defer { pkeyWorking = false }
+        do {
+            let res = try await post(PKeyDeleteResponse.self, "/cgi-bin/pkey",
+                                     ["action": "delete", "id": id], timeout: 25)
+            if res.ok == true {
+                Haptics.success()
+                _ = await loadPKey()
+                return true
+            }
+            pkeyError = res.error ?? "не удалилось"
+            Haptics.error()
+            return false
+        } catch {
+            fail("pkey_delete", error)
+            pkeyError = NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
+            Haptics.error()
+            return false
+        }
+    }
+
+    // MARK: - v6.7: двойной Speedtest (`/cgi-bin/speedtest`)
+
+    @Published var speedtestResult: SpeedtestRunResponse?
+    @Published var speedtestHistory: [SpeedtestHistoryItem] = []
+    @Published var isRunningSpeedtest = false
+    @Published var isLoadingSpeedtestHistory = false
+    @Published var speedtestError: String?
+
+    /// Оба замера разом: Прямой РФ (Selectel, DIRECT) и VPN (Cloudflare через OpenClash).
+    @discardableResult
+    func runSpeedtest() async -> Bool {
+        isRunningSpeedtest = true
+        speedtestError = nil
+        defer { isRunningSpeedtest = false }
+        do {
+            let res = try await get(SpeedtestRunResponse.self, "/cgi-bin/speedtest?action=run", timeout: 90)
+            guard res.ok != false else {
+                speedtestError = res.error ?? "замер не прошёл"
+                Haptics.error()
+                return false
+            }
+            speedtestResult = res
+            Haptics.success()
+            _ = await loadSpeedtestHistory()
+            return true
+        } catch {
+            fail("speedtest_run", error)
+            speedtestError = NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
+            Haptics.error()
+            return false
+        }
+    }
+
+    @discardableResult
+    func loadSpeedtestHistory() async -> Bool {
+        isLoadingSpeedtestHistory = true
+        defer { isLoadingSpeedtestHistory = false }
+        do {
+            let res = try await get(SpeedtestHistoryResponse.self,
+                                    "/cgi-bin/speedtest?action=history", timeout: 15)
+            guard res.ok != false else { return false }
+            speedtestHistory = res.items ?? []
+            return true
+        } catch {
+            fail("speedtest_history", error)
+            return false
+        }
+    }
+
+    // MARK: - v6.7: почта @kiski.loc.cc (`/cgi-bin/tempmail`)
+
+    @Published var tempMailboxes: [TempMailbox] = []
+    @Published var tempMailHiddenCount = 0
+    @Published var tempMailShowHidden = false
+    @Published var tempMailDomain = "kiski.loc.cc"
+    @Published var tempMailMessages: [TempMailMessageSummary] = []
+    @Published var tempMailMessagesBoxId: String?
+    @Published var tempMailOpened: TempMailMessage?
+    @Published var isLoadingTempMail = false
+    @Published var isLoadingTempMailMessages = false
+    @Published var isLoadingTempMailMessage = false
+    @Published var tempMailWorking = false
+    @Published var tempMailError: String?
+
+    @discardableResult
+    func loadTempMailList(showHidden: Bool? = nil) async -> Bool {
+        isLoadingTempMail = true
+        defer { isLoadingTempMail = false }
+        let show = showHidden ?? tempMailShowHidden
+        tempMailShowHidden = show
+        do {
+            let res = try await get(TempMailListResponse.self,
+                                    "/cgi-bin/tempmail?action=list" + (show ? "&show_hidden=1" : ""),
+                                    timeout: 15)
+            guard res.ok != false else {
+                tempMailError = res.error ?? "список ящиков не пришёл"
+                return false
+            }
+            tempMailboxes = res.mailboxes ?? []
+            tempMailHiddenCount = res.hiddenCount ?? 0
+            if let dom = res.domain, !dom.isEmpty { tempMailDomain = dom }
+            tempMailError = nil
+            return true
+        } catch {
+            fail("tempmail_list", error)
+            tempMailError = NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
+            return false
+        }
+    }
+
+    @discardableResult
+    func createTempMailbox(name: String = "") async -> TempMailbox? {
+        tempMailWorking = true
+        defer { tempMailWorking = false }
+        do {
+            let res = try await post(TempMailboxResponse.self, "/cgi-bin/tempmail",
+                                     ["action": "create", "name": name], timeout: 20)
+            if res.ok == true {
+                tempMailError = nil
+                Haptics.success()
+                _ = await loadTempMailList()
+                return res.mailbox
+            }
+            tempMailError = res.error ?? "ящик не создан"
+            Haptics.error()
+            return nil
+        } catch {
+            fail("tempmail_create", error)
+            tempMailError = NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
+            Haptics.error()
+            return nil
+        }
+    }
+
+    /// Запасной адрес на mail.tm.
+    @discardableResult
+    func createTempMailTM() async -> TempMailbox? {
+        tempMailWorking = true
+        defer { tempMailWorking = false }
+        do {
+            let res = try await post(TempMailboxResponse.self, "/cgi-bin/tempmail",
+                                     ["action": "create_mailtm"], timeout: 50)
+            if res.ok == true {
+                tempMailError = nil
+                Haptics.success()
+                _ = await loadTempMailList()
+                return res.mailbox
+            }
+            tempMailError = res.error ?? "адрес mail.tm не создан"
+            Haptics.error()
+            return nil
+        } catch {
+            fail("tempmail_mailtm", error)
+            tempMailError = NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
+            Haptics.error()
+            return nil
+        }
+    }
+
+    @discardableResult
+    func setTempMailboxHidden(id: String, hidden: Bool) async -> Bool {
+        tempMailWorking = true
+        defer { tempMailWorking = false }
+        do {
+            let res = try await post(TempMailboxResponse.self, "/cgi-bin/tempmail",
+                                     ["action": "hide", "id": id, "hidden": hidden], timeout: 20)
+            if res.ok == true {
+                tempMailError = nil
+                Haptics.success()
+                _ = await loadTempMailList()
+                return true
+            }
+            tempMailError = res.error ?? "не изменилось"
+            Haptics.error()
+            return false
+        } catch {
+            fail("tempmail_hide", error)
+            tempMailError = NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
+            Haptics.error()
+            return false
+        }
+    }
+
+    @discardableResult
+    func loadTempMailMessages(boxId: String) async -> Bool {
+        isLoadingTempMailMessages = true
+        tempMailMessagesBoxId = boxId
+        defer { isLoadingTempMailMessages = false }
+        do {
+            let path = "/cgi-bin/tempmail?action=messages&id=\(pkeyEncode(boxId))"
+            let res = try await get(TempMailMessagesResponse.self, path, timeout: 40)
+            guard res.ok != false else {
+                tempMailError = res.error ?? "письма не пришли"
+                return false
+            }
+            tempMailMessages = res.messages ?? []
+            tempMailError = nil
+            return true
+        } catch {
+            fail("tempmail_messages", error)
+            tempMailError = NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
+            return false
+        }
+    }
+
+    @discardableResult
+    func loadTempMailMessage(boxId: String, msgId: String) async -> TempMailMessage? {
+        isLoadingTempMailMessage = true
+        defer { isLoadingTempMailMessage = false }
+        do {
+            let path = "/cgi-bin/tempmail?action=message&id=\(pkeyEncode(boxId))&msg=\(pkeyEncode(msgId))"
+            let res = try await get(TempMailMessageResponse.self, path, timeout: 40)
+            guard res.ok == true, let m = res.message else {
+                tempMailError = res.error ?? "письмо не получено"
+                return nil
+            }
+            tempMailOpened = m
+            tempMailError = nil
+            return m
+        } catch {
+            fail("tempmail_message", error)
+            tempMailError = NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
+            return nil
+        }
+    }
+
     /// Список папки SSD без изменения состояния «Файлов» (для выбора пути).
     func listing(_ path: String) async throws -> FileListing {
         let enc = path.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
