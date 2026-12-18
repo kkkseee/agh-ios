@@ -4,6 +4,9 @@ struct TrackerInfo {
     let name: String
     let category: String
     let source: String
+    /// Корневой домен сайта бренда из trackers.json (`entry.url`), если он есть:
+    /// `https://www.youtube.com/` → `youtube.com`. Резерв для иконок CDN-доменов.
+    let site: String?
 }
 
 private struct TrackersDB: Decodable {
@@ -60,7 +63,13 @@ enum TrackerLookup {
                let entry = db.trackers[trackerKey] {
                 let rawCat = db.categories[String(entry.categoryId)] ?? "unknown"
                 let catName = categoryLabels[rawCat] ?? rawCat.replacingOccurrences(of: "_", with: " ").capitalized
-                return TrackerInfo(name: entry.name, category: catName, source: "Whotracks.me")
+                var site: String?
+                if let rawURL = entry.url, let host = URL(string: rawURL)?.host?.lowercased() {
+                    let root = DomainRoot.of(host)
+                    if !root.isEmpty { site = root }
+                }
+                return TrackerInfo(name: entry.name, category: catName,
+                                   source: "Whotracks.me", site: site)
             }
         }
         return nil

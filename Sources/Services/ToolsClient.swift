@@ -1992,6 +1992,121 @@ final class ToolsClient: ObservableObject {
         }
     }
 
+    // MARK: - v6.6: тест скорости DoH (`/cgi-bin/doh_bench`)
+
+    @Published var dohServers: [DohBenchServer] = []
+    @Published var dohTestedAt: Date?
+    @Published var dohElapsedMs: Double?
+    @Published var dohProxy: String?
+    @Published var isLoadingDohList = false
+    @Published var isRunningDohTest = false
+    @Published var isApplyingDoh = false
+    @Published var dohError: String?
+    @Published var dohMessage: String?
+    @Published var dohLastApply: DohApplyResponse?
+
+    /// Быстрый список DoH-серверов и их статус `enabled` в OpenClash (без замера).
+    @discardableResult
+    func loadDohList() async -> Bool {
+        isLoadingDohList = true
+        defer { isLoadingDohList = false }
+        do {
+            let res = try await get(DohBenchResponse.self, "/cgi-bin/doh_bench?action=list",
+                                    timeout: 15)
+            guard res.ok != false else {
+                dohError = res.error ?? "список DoH не пришёл"
+                return false
+            }
+            let incoming = res.servers ?? []
+            if dohServers.isEmpty || dohTestedAt == nil {
+                dohServers = incoming
+            } else {
+                // Результаты замера сохраняем, обновляем только состояние UCI.
+                var byID = Dictionary(uniqueKeysWithValues: dohServers.map { ($0.id, $0) })
+                var merged: [DohBenchServer] = []
+                for fresh in incoming {
+                    if var old = byID.removeValue(forKey: fresh.id) {
+                        old.name = fresh.name
+                        old.url = fresh.url
+                        old.host = fresh.host
+                        old.path = fresh.path
+                        old.enabled = fresh.enabled
+                        old.uciIndex = fresh.uciIndex
+                        old.group = fresh.group
+                        merged.append(old)
+                    } else {
+                        merged.append(fresh)
+                    }
+                }
+                dohServers = merged
+            }
+            dohError = nil
+            return true
+        } catch {
+            fail("doh_list", error)
+            dohError = NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
+            return false
+        }
+    }
+
+    /// Живой замер через OpenClash (127.0.0.1:7893): cold_ms, warm_ms, loss_pct.
+    @discardableResult
+    func runDohTest() async -> Bool {
+        isRunningDohTest = true
+        dohMessage = nil
+        defer { isRunningDohTest = false }
+        do {
+            // Сервер меряет все серверы параллельно с лимитом 4 с на каждый.
+            let res = try await get(DohBenchResponse.self, "/cgi-bin/doh_bench?action=run",
+                                    timeout: 45)
+            guard res.ok != false else {
+                dohError = res.error ?? "тест не запустился"
+                Haptics.error()
+                return false
+            }
+            dohServers = res.servers ?? dohServers
+            dohElapsedMs = res.elapsedMs
+            dohProxy = res.proxy
+            dohTestedAt = Date()
+            dohError = nil
+            Haptics.success()
+            return true
+        } catch {
+            fail("doh_run", error)
+            dohError = NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
+            Haptics.error()
+            return false
+        }
+    }
+
+    /// Применить выбранные DoH URL в OpenClash (POST action=apply).
+    /// Роутер сам делает бэкап, обновляет `enabled` в UCI и перезапускает
+    /// OpenClash в фоне (~25 с).
+    @discardableResult
+    func applyDohServers(_ urls: [String]) async -> DohApplyResponse? {
+        isApplyingDoh = true
+        dohMessage = nil
+        defer { isApplyingDoh = false }
+        do {
+            let res = try await post(DohApplyResponse.self, "/cgi-bin/doh_bench",
+                                     ["action": "apply", "urls": urls], timeout: 45)
+            dohLastApply = res
+            guard res.ok != false else {
+                dohError = res.error ?? "выбор не применился"
+                Haptics.error()
+                return res
+            }
+            dohError = nil
+            Haptics.success()
+            return res
+        } catch {
+            fail("doh_apply", error)
+            dohError = NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
+            Haptics.error()
+            return nil
+        }
+    }
+
     /// Список папки SSD без изменения состояния «Файлов» (для выбора пути).
     func listing(_ path: String) async throws -> FileListing {
         let enc = path.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""

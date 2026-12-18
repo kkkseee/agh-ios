@@ -451,6 +451,11 @@ struct MoreV5View: View {
                       tint: .blue,
                       keywords: "сброс dns кэша cache clear перезапрос",
                       kind: .action({ confirmCacheReset = true })),
+            MoreEntry(id: "filters.dohBench", icon: "bolt.horizontal.circle", title: "Тест скорости DoH",
+                      subtitle: "Замер DNS-over-HTTPS и выбор серверов OpenClash",
+                      tint: .orange,
+                      keywords: "doh dns-over-https dns over https тест скорости серверы openclash замер пинг ping cloudflare google adguard quad9",
+                      kind: .action({ sheet = .dohBench })),
         ]
     }
 

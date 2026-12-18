@@ -5,6 +5,7 @@ import UIKit
 
 /// Приводит любой домен к корню: `api.apple.com` → `apple.com`,
 /// `vk-analytics.ru` → `vk-analytics.ru`, `a.b.co.uk` → `b.co.uk`.
+/// IP-адреса (IPv4 и IPv6) отбрасываются: у них нет favicon → "".
 enum DomainRoot {
     /// Двухуровневые публичные суффиксы: для них корень — три метки, а не две.
     private static let twoLevelSuffixes: Set<String> = [
@@ -28,16 +29,43 @@ enum DomainRoot {
         "blogspot.com", "vercel.app", "netlify.app", "fly.dev", "onrender.com",
     ]
 
+    /// `1.2.3.4` (каждая часть 0…255).
+    private static func isIPv4(_ host: String) -> Bool {
+        let parts = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return false }
+        return parts.allSatisfy { part in
+            !part.isEmpty && part.count <= 3 && part.allSatisfy(\.isNumber)
+                && (Int(part).map { $0 <= 255 } ?? false)
+        }
+    }
+
     static func of(_ raw: String) -> String {
-        var host = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if host.contains("://"), let parsed = URL(string: host), let h = parsed.host {
-            host = h
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return "" }
+
+        let hasScheme = trimmed.contains("://")
+        let candidate = hasScheme ? trimmed : "https://" + trimmed
+        var host = URLComponents(string: candidate)?.host ?? ""
+        if host.isEmpty {
+            // Запасной разбор для строк, которые URLComponents не принял.
+            var fallback = trimmed
+            if let scheme = fallback.range(of: "://") {
+                fallback = String(fallback[scheme.upperBound...])
+            }
+            if let slash = fallback.firstIndex(of: "/") { fallback = String(fallback[..<slash]) }
+            if let query = fallback.firstIndex(of: "?") { fallback = String(fallback[..<query]) }
+            if let hash = fallback.firstIndex(of: "#") { fallback = String(fallback[..<hash]) }
+            host = fallback
         }
-        if let colon = host.firstIndex(of: ":") {
-            host = String(host[host.startIndex..<colon])
-        }
+
         while host.hasPrefix(".") { host.removeFirst() }
         while host.hasSuffix(".") { host.removeLast() }
+        if host.hasPrefix("[") && host.hasSuffix("]") {
+            host.removeFirst()
+            host.removeLast()
+        }
+        // IPv6 (двоеточие) и IPv4: иконки нет, не пытаемся.
+        if host.contains(":") || isIPv4(host) { return "" }
         if host.hasPrefix("www.") { host.removeFirst(4) }
         guard !host.isEmpty else { return "" }
 
@@ -52,20 +80,84 @@ enum DomainRoot {
     }
 }
 
+// MARK: - Бренды для CDN и служебных доменов
+
+/// CDN/служебный домен → сайт бренда, у которого есть узнаваемая иконка
+/// (`cdninstagram.com` → `instagram.com`, `ytimg.com` → `youtube.com` и т. д.).
+private let domainBrandAliases: [String: String] = [
+    "oneme.ru": "max.ru",
+    "cdninstagram.com": "instagram.com",
+    "fbcdn.net": "facebook.com",
+    "twimg.com": "x.com",
+    "ytimg.com": "youtube.com",
+    "googlevideo.com": "youtube.com",
+    "mzstatic.com": "apple.com",
+    "cdn-apple.com": "apple.com",
+    "edge.apple": "apple.com",
+    "itunes-nocookie.com": "apple.com",
+    "icloud-content.com": "apple.com",
+    "googleapis.com": "google.com",
+    "gstatic.com": "google.com",
+    "googleusercontent.com": "google.com",
+    "ggpht.com": "google.com",
+    "app-measurement.com": "google.com",
+    "app-analytics-services.com": "google.com",
+    "firebaseio.com": "google.com",
+    "google-analytics.com": "google.com",
+    "googlesyndication.com": "google.com",
+    "crashlytics.com": "google.com",
+    "githubusercontent.com": "github.com",
+    "spotifycdn.com": "spotify.com",
+    "scdn.co": "spotify.com",
+    "tospotify.com": "spotify.com",
+    "vk-analytics.ru": "vk.com",
+    "userapi.com": "vk.com",
+    "vk-cdn.net": "vk.com",
+    "okcdn.ru": "vk.com",
+    "avito.st": "avito.ru",
+    "t-bank-app.ru": "tbank.ru",
+    "argotunnel.com": "cloudflare.com",
+    "whatsapp.net": "whatsapp.com",
+    "wa.me": "whatsapp.com",
+    "telegram-cdn.org": "telegram.org",
+    "telesco.pe": "telegram.org",
+    "wbbasket.ru": "wildberries.ru",
+    "imgsmail.ru": "mail.ru",
+    "mycdn.me": "mail.ru",
+    "a2z.com": "amazon.com",
+    "amazon-adsystem.com": "amazon.com",
+    "myqcloud.com": "tencent.com",
+    "appsflyersdk.com": "appsflyer.com",
+    "wiselg.com": "lge.com",
+    "featureassets.org": "statsig.com",
+    "prodregistryv2.org": "statsig.com",
+    "beyondwickedmapping.org": "statsig.com",
+    "restream-media.net": "wink.ru",
+    "mediavitrina.ru": "wink.ru",
+    "vitrinabeat.ru": "wink.ru",
+    "jsdelivr.net": "jsdelivr.com",
+    "datadoghq.com": "datadoghq.com",
+]
+
 // MARK: - Кэш иконок
 
 /// Иконки доменов: favicon в памяти (NSCache) и на диске (URLCache),
 /// чтобы журнал не дёргал сеть на каждой строке.
+/// Неизвестный домен (не нашлось ни одного источника) запоминается на 18 ч,
+/// чтобы не повторять 404 на каждой строке журнала.
 @MainActor
 final class DomainIconStore {
     static let shared = DomainIconStore()
 
     private let cache = NSCache<NSString, UIImage>()
     private var inFlight: [String: Task<UIImage?, Never>] = [:]
+    /// Отрицательный кэш: канонический домен → когда не нашли иконку.
+    private var misses: [String: Date] = [:]
+    private let negativeTTL: TimeInterval = 18 * 60 * 60
     private let session: URLSession
 
     private init() {
-        cache.countLimit = 400
+        cache.countLimit = 600
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 8
         cfg.requestCachePolicy = .returnCacheDataElseLoad
@@ -75,26 +167,48 @@ final class DomainIconStore {
         session = URLSession(configuration: cfg)
     }
 
-    func cachedImage(for root: String) -> UIImage? {
-        guard !root.isEmpty else { return nil }
-        return cache.object(forKey: root as NSString)
+    /// Канонический домен для иконки: алиас CDN → бренд, затем резерв через
+    /// TrackerLookup (сайт бренда из trackers.json), иначе сам корень.
+    nonisolated static func canonicalDomain(for root: String) -> String {
+        if let brand = domainBrandAliases[root] { return brand }
+        if root == "datadoghq.com" || root.hasSuffix(".datadoghq.com") { return "datadoghq.com" }
+        if let info = TrackerLookup.find(root), let site = info.site, !site.isEmpty, site != root {
+            return site
+        }
+        return root
     }
 
-    /// Сброс кэша иконок: память + диск (URLCache). Кнопка есть в «Управлении».
+    func cachedImage(for root: String) -> UIImage? {
+        guard !root.isEmpty else { return nil }
+        let key = DomainIconStore.canonicalDomain(for: root)
+        return cache.object(forKey: key as NSString)
+    }
+
+    private func isNegative(root key: String) -> Bool {
+        guard let when = misses[key] else { return false }
+        if Date().timeIntervalSince(when) < negativeTTL { return true }
+        misses[key] = nil
+        return false
+    }
+
+    /// Сброс кэша иконок: память, отрицательный кэш и диск (URLCache сессии).
+    /// Кнопка есть в «Управлении» / «Другое → Сбросить кэш иконок».
     func clear() {
         cache.removeAllObjects()
         inFlight.removeAll()
+        misses.removeAll()
         session.configuration.urlCache?.removeAllCachedResponses()
-        URLCache.shared.removeAllCachedResponses()
     }
 
     func image(for root: String) async -> UIImage? {
         guard !root.isEmpty else { return nil }
-        if let hit = cachedImage(for: root) { return hit }
-        if let running = inFlight[root] { return await running.value }
+        let key = DomainIconStore.canonicalDomain(for: root)
+        if let hit = cache.object(forKey: key as NSString) { return hit }
+        if isNegative(root: key) { return nil }
+        if let running = inFlight[key] { return await running.value }
 
         let task = Task<UIImage?, Never> { [session] in
-            for candidate in DomainIconStore.sources(root) {
+            for candidate in DomainIconStore.sources(key) {
                 guard let url = URL(string: candidate) else { continue }
                 do {
                     let (data, response) = try await session.data(from: url)
@@ -109,22 +223,24 @@ final class DomainIconStore {
             }
             return nil
         }
-        inFlight[root] = task
+        inFlight[key] = task
         let image = await task.value
-        inFlight[root] = nil
+        inFlight[key] = nil
         if let image = image {
-            cache.setObject(image, forKey: root as NSString)
+            cache.setObject(image, forKey: key as NSString)
+        } else {
+            misses[key] = Date()
         }
         return image
     }
 
-    /// Сначала DuckDuckGo (честный 404, если иконки нет), потом Google s2.
-    nonisolated static func sources(_ root: String) -> [String] {
-        let enc = root.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? root
+    /// Google s2 (128 px) → DuckDuckGo (.ico) → Yandex favicon v2 (32 px).
+    nonisolated static func sources(_ domain: String) -> [String] {
+        let enc = domain.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? domain
         return [
+            "https://www.google.com/s2/favicons?domain=\(enc)&sz=128",
             "https://icons.duckduckgo.com/ip3/\(enc).ico",
-            "https://icons.duckduckgo.com/ip3/\(enc).png",
-            "https://www.google.com/s2/favicons?domain=\(enc)&sz=64",
+            "https://favicon.yandex.net/favicon/v2/\(enc)?size=32",
         ]
     }
 }
@@ -158,6 +274,7 @@ struct DomainIconView: View {
         }
         .frame(width: size, height: size)
         .task(id: root) {
+            if root.isEmpty { image = nil; return }
             if let hit = DomainIconStore.shared.cachedImage(for: root) {
                 image = hit
                 return

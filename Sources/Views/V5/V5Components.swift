@@ -285,6 +285,8 @@ enum V5Sheet: String, Identifiable {
     case sharing
     // v6.5: ключ X-AGH-Token и токен медиасервера в Keychain.
     case security
+    // v6.6: «Тест скорости DoH» — замер DNS-over-HTTPS и выбор серверов OpenClash.
+    case dohBench
 
     var id: String { rawValue }
 }
@@ -368,6 +370,7 @@ struct V5SheetHost: ViewModifier {
                     case .localFiles: LocalFilesView()
                     case .sharing: V5SharingView()
                     case .security: V5SecurityView()
+                    case .dohBench: V5DohBenchView()
                     }
                 }
                 .environmentObject(client)
