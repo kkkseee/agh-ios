@@ -2152,6 +2152,8 @@ final class ToolsClient: ObservableObject {
     @Published var pkeyFeedPkeytool: [PKeyFeedEntry] = []
     @Published var pkeyFeedKichhoat: [PKeyFeedEntry] = []
     @Published var pkeyFeedJike: [PKeyFeedEntry] = []
+    /// v6.9: запрос, по которому сервер уже отфильтровал текущие ленты (`feeds&q=`).
+    @Published var pkeyFeedsQuery = ""
     @Published var pkeyFeedsTs: Int?
     @Published var pkeyFeedsError: String?
     @Published var pkeyCidHistory: [PKeyCidHistoryItem] = []
@@ -2281,6 +2283,7 @@ final class ToolsClient: ObservableObject {
             pkeyFeedPkeytool = res.pkeytool?.entries ?? []
             pkeyFeedKichhoat = res.kichhoat?.entries ?? []
             pkeyFeedJike = res.jike?.entries ?? []
+            pkeyFeedsQuery = cleanQ.lowercased()
             pkeyFeedsTs = res.ts
             let errs = [res.pkeytool?.error, res.kichhoat?.error, res.jike?.error]
                 .compactMap { $0 }.filter { !$0.isEmpty }

@@ -121,6 +121,31 @@ struct TVRemoteStatusResponse: Decodable {
     }
 }
 
+/// v6.9: поле `device` в ответах `pair_start`, `pair_finish` и `key` — это
+/// **строка**-идентификатор (`"apple_tv"` / `"lg_tv"`), а не словарь
+/// устройства: словарь `devices` приходит только в `status`. Разбираем оба
+/// вида (старый словарь тоже), чтобы Пульт ТВ не падал с `DecodingError`.
+struct TVRemoteDeviceRef: Decodable, Hashable {
+    var ident: String
+    var info: TVRemoteDevice?
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if let s = try? c.decode(String.self) {
+            ident = s.trimmingCharacters(in: .whitespaces).lowercased()
+            info = nil
+            return
+        }
+        if let d = try? c.decode(TVRemoteDevice.self) {
+            ident = d.ident
+            info = d
+            return
+        }
+        ident = ""
+        info = nil
+    }
+}
+
 struct TVRemoteActionResponse: Decodable {
     var ok: Bool?
     var error: String?
@@ -143,7 +168,7 @@ struct TVRemoteActionResponse: Decodable {
     var paired: Bool?
     var pairedDevices: [String]?
     var result: String?
-    var device: TVRemoteDevice?
+    var device: TVRemoteDeviceRef?
     var devices: [TVRemoteDevice]?
 }
 

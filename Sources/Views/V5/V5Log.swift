@@ -734,6 +734,23 @@ struct LogV5View: View {
                 .background(AuroraBackground(accent: accent).opacity(0.9))
                 .navigationTitle(selectedDevice?.name ?? "Все устройства")
                 .navigationBarTitleDisplayMode(.inline)
+                // v6.9: одна общая кнопка «Пауза / Включить» всего трафика
+                // выбранного устройства — справа от заголовка с его именем
+                // (не рядом с кнопкой (i) в шапке). Для «Все устройства» и
+                // NextDNS кнопки нет.
+                .toolbar {
+                    ToolbarItem(placement: .principal) {
+                        HStack(spacing: 8) {
+                            Text(selectedDevice?.name ?? "Все устройства")
+                                .font(.system(size: 17, weight: .semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.75)
+                            if let device = selectedDevice {
+                                devicePauseButton(device)
+                            }
+                        }
+                    }
+                }
                 // Ряд фильтров живёт вне List: в строке списка горизонтальный
                 // ScrollView обрезал левый чип («ытия» вместо «Все события»).
                 // Здесь он под заголовком, всегда виден и ничего не режет.
@@ -1161,7 +1178,6 @@ struct LogV5View: View {
                         .font(.system(size: 13, weight: row.blocked ? .semibold : .regular))
                         .foregroundStyle(row.blocked ? Color.red : Color.primary)
                         .lineLimit(1)
-                    routeBadge(row)
                 }
                 HStack(spacing: 5) {
                     Text(row.source)
@@ -1171,7 +1187,10 @@ struct LogV5View: View {
                         .foregroundStyle(sourceTint(row.source))
                         .background(sourceTint(row.source).opacity(0.14), in: Capsule())
                     deviceButton(row)
-                    pauseButton(row)
+                    // v6.9: метка маршрута (узел прокси / DIRECT / REJECT)
+                    // в нижней строке после источника и имени устройства —
+                    // кнопка «Пауза» из строк доменов убрана.
+                    routeBadge(row)
                 }
                 if let rule = row.rule, !rule.isEmpty {
                     // Подсветка виновника: какой список и какое правило закрыли домен.
@@ -1262,11 +1281,12 @@ struct LogV5View: View {
         return nil
     }
 
-    /// v6.8: тумблер «Пауза / Включить интернет» справа от имени устройства.
-    /// Домашние — `/cgi-bin/devices` `action=internet`, уличные — `action=street_pause`.
+    /// v6.9: одна общая кнопка «Пауза / Включить» всего трафика выбранного
+    /// устройства — справа от его имени в заголовке. Домашние LAN —
+    /// `/cgi-bin/devices` `action=internet`, уличные `xray_sr` — `action=street_pause`.
+    /// Для «Все устройства» (device == nil), NextDNS и локальных не показывается.
     @ViewBuilder
-    private func pauseButton(_ row: V5MergedRow) -> some View {
-        let dev = device(for: row)
+    private func devicePauseButton(_ dev: V5JournalDevice) -> some View {
         if dev.kind != .nextdns, dev.id != V5JournalFeed.localDeviceID,
            let target = pauseTarget(dev) {
             let working = pausingDeviceID == dev.id
@@ -1287,20 +1307,20 @@ struct LogV5View: View {
                     pausingDeviceID = nil
                 }
             } label: {
-                HStack(spacing: 3) {
+                HStack(spacing: 4) {
                     if working {
-                        ProgressView().scaleEffect(0.55).frame(width: 10, height: 10)
+                        ProgressView().scaleEffect(0.6).frame(width: 12, height: 12)
                     } else {
-                        Image(systemName: dev.paused ? "play.circle.fill" : "pause.circle")
-                            .font(.system(size: 11, weight: .semibold))
+                        Image(systemName: dev.paused ? "play.circle.fill" : "pause.circle.fill")
+                            .font(.system(size: 12.5, weight: .semibold))
                     }
                     Text(dev.paused ? "Включить" : "Пауза")
-                        .font(.system(size: 8.5, weight: .bold))
+                        .font(.system(size: 11, weight: .bold))
                         .lineLimit(1)
                 }
                 .foregroundStyle(dev.paused ? Color.orange : Color.secondary)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 2)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
                 .background((dev.paused ? Color.orange : Color.secondary).opacity(0.14), in: Capsule())
                 .contentShape(Capsule())
             }

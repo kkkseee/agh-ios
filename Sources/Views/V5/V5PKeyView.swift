@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import Foundation
 
 // MARK: - v6.7: «Ключи и CID» (PKeyMaster), v6.8: правки Fibeo
 //
@@ -544,14 +545,47 @@ struct V5PKeyView: View {
         }
     }
 
+    /// v6.9: локальный фильтр лент повторяет серверный `_norm_product_text`
+    /// из `cgi-bin/pkey`: «Win 8.1» / «Windows 8.1» / «Win 10» / «Office24» / «Office 2024»
+    /// находятся одинаково (раньше `windows 8.1` отбрасывал `Win 8.1` и показывал 0).
+    private static func normalizedProductText(_ raw: String) -> String {
+        var t = " " + raw + " "
+        let rules: [(String, String)] = [
+            (#"\bwin\s*(7|8|8\.1|10|11)\b"#, "windows $1 win$1"),
+            (#"\bwindows\s*(7|8|8\.1|10|11)\b"#, "windows $1 win$1"),
+            (#"\boffice\s*24\b"#, "office 2024 office24"),
+            (#"\boffice\s*20(16|19|21|24)\b"#, "office 20$1 office$1"),
+        ]
+        for (pattern, template) in rules {
+            t = t.replacingOccurrences(of: pattern, with: template,
+                                       options: [.regularExpression, .caseInsensitive])
+        }
+        return t
+    }
+
+    private static func tokenMatches(_ token: String, in hay: String) -> Bool {
+        if !token.isEmpty, token.allSatisfy({ $0.isNumber }) {
+            let escaped = NSRegularExpression.escapedPattern(for: token)
+            return hay.range(of: "(?<![0-9])" + escaped + "(?![0-9])",
+                             options: [.regularExpression]) != nil
+        }
+        return hay.contains(token)
+    }
+
     private func filterFeed(_ entries: [PKeyFeedEntry]) -> [PKeyFeedEntry] {
         let q = feedSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !q.isEmpty else { return entries }
+        // v6.9: если сервер уже ответил именно на этот запрос (`feeds&q=`),
+        // доверяем его фильтру целиком (он знает и license_type/sub_type,
+        // и сокращения Win/Office). Пока ответ в пути — фильтруем локально
+        // с той же нормализацией.
+        if tools.pkeyFeedsQuery == q { return entries }
         let tokens = q.split(whereSeparator: { $0.isWhitespace }).map(String.init)
         return entries.filter { e in
-            let hay = [e.product, e.type, e.key, e.author, e.status, e.count, e.source, e.time]
+            let raw = [e.product, e.type, e.key, e.author, e.status, e.count, e.source, e.time]
                 .compactMap { $0 }.joined(separator: " ").lowercased()
-            return tokens.allSatisfy { hay.contains($0) }
+            let hay = Self.normalizedProductText(raw)
+            return tokens.allSatisfy { Self.tokenMatches($0, in: hay) }
         }
     }
 
