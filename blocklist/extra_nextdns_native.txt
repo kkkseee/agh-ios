@@ -1,5 +1,5 @@
 ! Title: agh-ios — телеметрия Apple/LG/Windows/Xiaomi
-! Generated: 2026-12-18 04:15 UTC
+! Generated: 2026-12-19 04:08 UTC
 ! Компактный список для denylist NextDNS: домены телеметрии из HaGeZi Native
 !   (Apple, LG webOS, Windows/Office, Xiaomi), без EXCLUSIONS.
 ! My🩷 — это список AdGuard Home, в NextDNS его нет, поэтому дубли здесь не мешают:
@@ -8,7 +8,6 @@
 11-c3.bigdata.ctc.neo.xiaomi.com
 3rdupgrade.pandora.xiaomi.com
 5-c3.bigdata.ctc.neo.xiaomi.com
-75bc19db85aa9954cde5a58575d3a319.fp.measure.office.com.homeonair.net
 a-ring-fallback.msedge.net
 a-ring.msedge.net
 a.hl.mi.com
@@ -581,7 +580,6 @@ iadcontent.apple.com
 iadmoo.apple.com
 iadsdk.apple.com
 iadsdk.apple.com.akadns.net
-iadsdk.apple.com.edgekey.net
 iadworkbench.apple.com
 id-ad-lgsmartad-com.aws-prd.net
 id-info-lgsmartad-com.aws-prd.net
@@ -664,6 +662,7 @@ jp-info-lgsmartad-com.aws-prd.net
 jp-rdx2-lgtvsdp-com.aws-prd.net
 js.cdn.applicationinsights.io
 js.monitor.azure.com
+js.monitor.azure.com.homeonair.net
 js0.cdn.applicationinsights.io
 js0.tst.applicationinsights.io
 js1.cdn.applicationinsights.io
@@ -748,10 +747,12 @@ me.apple-dns.net
 measure.microsoft.com
 measure.office.com
 measure.office.com.akamaized.net
+measure.office.com.homeonair.net
 measure.office.net
 measure.office.net.edgesuite.net
 measure.office.net.homeonair.net
 measure.office.net.intern.schreinereistumpf.de
+measure.office.net.wifi.microdoc.com
 media.pre.pandora.xiaomi.com
 metok.sys.miui.com
 metric.appex-rf.msn.com
@@ -1162,7 +1163,6 @@ sys.intl.xiaomi.com
 sys.tv.india.xiaomi.com
 sz-ad-lgsmartad-com.aws-prd.net
 sz-info-lgsmartad-com.aws-prd.net
-t-ring-fallback-s2.msedge.net
 t-ring-fallback.msedge.net
 t-ring-fallbacks1.msedge.net
 t-ring-s2.msedge.net
