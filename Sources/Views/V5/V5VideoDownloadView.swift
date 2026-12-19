@@ -359,8 +359,9 @@ struct V5VideoDownloadView: View {
                 if let eta = job.eta, !eta.isEmpty {
                     Text("ETA \(eta)").font(.system(size: 9.5, design: .monospaced)).foregroundStyle(.secondary)
                 }
-                if let size = job.size, !size.isEmpty {
-                    Text(size).font(.system(size: 9.5, design: .monospaced)).foregroundStyle(.secondary)
+                if let size = job.size, size > 0 {
+                    Text(ByteCountFormatter.string(fromByteCount: Int64(size), countStyle: .file))
+                        .font(.system(size: 9.5, design: .monospaced)).foregroundStyle(.secondary)
                 }
                 if let dest = job.dest, !dest.isEmpty {
                     Text("· \(dest)").font(.system(size: 9.5)).foregroundStyle(.tertiary)

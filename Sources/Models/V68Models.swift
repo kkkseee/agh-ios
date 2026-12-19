@@ -216,7 +216,8 @@ struct YtdlJob: Decodable, Hashable {
     var quality: String?
     var error: String?
     var message: String?
-    var size: String?
+    /// Размер файла в байтах (CGI пишет числом).
+    var size: Double?
     var total: Double?
     var downloaded: Double?
     var downloadedBytes: Double?
