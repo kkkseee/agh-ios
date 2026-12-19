@@ -2659,6 +2659,27 @@ final class ToolsClient: ObservableObject {
         }
     }
 
+    /// v6.10: движение/скролл тачпада LG C3 — `key=move&dx=..&dy=..` и
+    /// `key=scroll&dx=..&dy=..`. Не трогает `tvRemoteWorking`, чтобы
+    /// перетаскивание пальца не блокировало кнопки и не дёргало спиннер.
+    @discardableResult
+    func tvRemotePointer(device: String, key: String, dx: Int, dy: Int) async -> TVRemoteActionResponse? {
+        do {
+            let q = tvQuery(["action": "key", "device": device, "target": device,
+                             "key": key, "dx": String(dx), "dy": String(dy)])
+            let res = try await get(TVRemoteActionResponse.self, "/cgi-bin/tv_remote?\(q)", timeout: 10)
+            if res.ok == false {
+                if let err = res.error, !err.isEmpty { tvRemoteError = err }
+            } else {
+                tvRemoteError = nil
+            }
+            return res
+        } catch {
+            // Ошибки сети при движении не спамим: тачпад и так шлёт пачками.
+            return nil
+        }
+    }
+
     /// Запуск приложения на ТВ (bundle id / app id из списка устройства):
     /// CGI ждёт `action=key&key=launch&app=<id>` (apple_tv — bundle id, lg_tv — app id).
     @discardableResult

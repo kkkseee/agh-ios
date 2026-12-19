@@ -16,6 +16,13 @@ struct V5TVRemoteView: View {
     @State private var selectedID = ""
     @State private var pinText = ""
     @State private var pairStarted = false
+    // v6.10: тачпад (по умолчанию, как на оригинальном пульте) или D-pad.
+    @State private var inputMode: TVRemoteInputMode = .touchpad
+    @State private var movePump = TVTouchpadPump()
+    @State private var scrollPump = TVTouchpadPump()
+    // v6.10: поиск и сворачивание длинного списка реальных приложений с ТВ.
+    @State private var appSearch = ""
+    @State private var appsExpanded = false
 
     private var accent: Color { theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49) }
 
@@ -90,6 +97,16 @@ struct V5TVRemoteView: View {
                 if tools.tvRemoteDevices.isEmpty { await reload() }
             }
             .refreshable { await reload() }
+            .onChange(of: selectedID) { _, _ in
+                appSearch = ""
+                appsExpanded = false
+                movePump.reset()
+                scrollPump.reset()
+            }
+            .onDisappear {
+                movePump.reset()
+                scrollPump.reset()
+            }
         }
     }
 
@@ -337,19 +354,65 @@ struct V5TVRemoteView: View {
 
     // MARK: - Пульт
 
+    private func inputModeButton(_ title: String, icon: String,
+                                 mode: TVRemoteInputMode) -> some View {
+        let active = inputMode == mode
+        return Button {
+            Haptics.select()
+            inputMode = mode
+            movePump.reset()
+            scrollPump.reset()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 11, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 11, weight: .bold))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .foregroundStyle(active ? accent : .secondary)
+            .background((active ? accent : Color.secondary).opacity(active ? 0.16 : 0.08), in: Capsule())
+            .overlay(Capsule().strokeBorder(active ? accent.opacity(0.5) : Color.clear, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+
     private func remoteCard(_ device: TVRemoteDevice) -> some View {
         return VStack(spacing: 10) {
-            // D-pad: вверх / влево / OK / вправо / вниз
-            VStack(spacing: 6) {
-                remoteKeyButton(device, key: "up", icon: "chevron.up", highlight: true)
-                HStack(spacing: 6) {
-                    remoteKeyButton(device, key: "left", icon: "chevron.left", highlight: true)
-                    remoteKeyButton(device, key: "select", title: "OK", highlight: true, wide: true)
-                    remoteKeyButton(device, key: "right", icon: "chevron.right", highlight: true)
+            // v6.10: тачпад — как на оригинальном пульте (IMG_1625), плюс
+            // переключатель на классический D-pad.
+            HStack(spacing: 6) {
+                inputModeButton("Тачпад", icon: "hand.point.up.left.fill", mode: .touchpad)
+                inputModeButton("D-pad", icon: "plus.circle", mode: .dpad)
+                Spacer(minLength: 0)
+                if let last = tools.tvWorkingKey, !last.isEmpty {
+                    Text("→ \(last)")
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
                 }
-                remoteKeyButton(device, key: "down", icon: "chevron.down", highlight: true)
             }
-            .padding(.vertical, 4)
+
+            if inputMode == .touchpad {
+                if device.isLG {
+                    lgTouchpad(device)
+                } else {
+                    appleTouchpad(device)
+                }
+            } else {
+                // D-pad: вверх / влево / OK / вправо / вниз
+                VStack(spacing: 6) {
+                    remoteKeyButton(device, key: "up", icon: "chevron.up", highlight: true)
+                    HStack(spacing: 6) {
+                        remoteKeyButton(device, key: "left", icon: "chevron.left", highlight: true)
+                        remoteKeyButton(device, key: "select", title: "OK", highlight: true, wide: true)
+                        remoteKeyButton(device, key: "right", icon: "chevron.right", highlight: true)
+                    }
+                    remoteKeyButton(device, key: "down", icon: "chevron.down", highlight: true)
+                }
+                .padding(.vertical, 4)
+            }
 
             Divider().opacity(0.25)
 
@@ -374,17 +437,155 @@ struct V5TVRemoteView: View {
             HStack(spacing: 6) {
                 remoteKeyButton(device, key: "power", icon: "power", title: "Питание", tint: .red)
                 Spacer(minLength: 0)
-                if let last = tools.tvWorkingKey, !last.isEmpty {
-                    Text("→ \(last)")
-                        .font(.system(size: 9, design: .monospaced))
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                }
             }
         }
         .padding(12)
         .glassCard(corner: 18, tint: accent, padding: 0)
     }
+
+    // MARK: - v6.10: тачпад
+
+    private func touchpadHint(_ title: String, _ subtitle: String, icon: String) -> some View {
+        VStack(spacing: 5) {
+            Image(systemName: icon)
+                .font(.system(size: 22, weight: .semibold))
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+            Text(subtitle)
+                .font(.system(size: 9.5))
+                .multilineTextAlignment(.center)
+        }
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 18)
+        .allowsHitTesting(false)
+    }
+
+    /// Тачпад LG C3: перетаскивание — относительные `move`, тап — `click`,
+    /// справа — полоса прокрутки (`scroll`).
+    private func lgTouchpad(_ device: TVRemoteDevice) -> some View {
+        let key = deviceKey(device)
+        let online = device.isOnline
+        return HStack(spacing: 8) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .fill(Color.primary.opacity(0.05))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .strokeBorder(accent.opacity(online ? 0.22 : 0.08), lineWidth: 1)
+                    )
+                touchpadHint(online ? "Тачпад LG" : "LG C3 не в сети",
+                             online ? "Веду пальцем — курсор\nТап — клик" : "Включи ТВ и обнови",
+                             icon: "hand.point.up.left.fill")
+            }
+            .frame(height: 210)
+            .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .gesture(
+                DragGesture(minimumDistance: 4, coordinateSpace: .local)
+                    .onChanged { value in
+                        guard online else { return }
+                        movePump.dragChanged(translation: value.translation, scale: 1.6,
+                                             device: key, kind: "move", tools: tools)
+                    }
+                    .onEnded { value in
+                        guard online else { movePump.reset(); return }
+                        movePump.dragEnded(translation: value.translation, scale: 1.6,
+                                           device: key, kind: "move", tools: tools)
+                    }
+            )
+            .onTapGesture {
+                guard online else { return }
+                Haptics.tap()
+                Task { _ = await tools.tvRemoteKey(device: key, key: "click") }
+            }
+
+            scrollStrip(device)
+                .frame(width: 46)
+                .frame(height: 210)
+        }
+    }
+
+    /// Правая полоса прокрутки тачпада — как на оригинальном пульте LG.
+    private func scrollStrip(_ device: TVRemoteDevice) -> some View {
+        let key = deviceKey(device)
+        let online = device.isOnline
+        return ZStack {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(Color.primary.opacity(0.05))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(accent.opacity(online ? 0.18 : 0.08), lineWidth: 1)
+                )
+            VStack(spacing: 6) {
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.tertiary)
+                Capsule()
+                    .fill(accent.opacity(online ? 0.45 : 0.15))
+                    .frame(width: 14, height: 58)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .gesture(
+            DragGesture(minimumDistance: 2, coordinateSpace: .local)
+                .onChanged { value in
+                    guard online else { return }
+                    // ~14 pt пальца на один шаг колеса прокрутки.
+                    scrollPump.dragChanged(translation: value.translation, scale: 1.0 / 14.0,
+                                           device: key, kind: "scroll", tools: tools)
+                }
+                .onEnded { value in
+                    guard online else { scrollPump.reset(); return }
+                    scrollPump.dragEnded(translation: value.translation, scale: 1.0 / 14.0,
+                                         device: key, kind: "scroll", tools: tools)
+                }
+        )
+    }
+
+    /// Тачпад Apple TV 4K: свайп вверх/вниз/влево/вправо — `up/down/left/right`,
+    /// тап — `select` (OK).
+    private func appleTouchpad(_ device: TVRemoteDevice) -> some View {
+        let key = deviceKey(device)
+        let online = device.isOnline
+        return ZStack {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(Color.primary.opacity(0.05))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .strokeBorder(accent.opacity(online ? 0.22 : 0.08), lineWidth: 1)
+                )
+            touchpadHint(online ? "Тачпад Apple TV" : "Apple TV не в сети",
+                         online ? "Свайп вверх/вниз/влево/вправо\nТап — OK" : "Включи ТВ и обнови",
+                         icon: "hand.point.up.left.fill")
+        }
+        .frame(height: 210)
+        .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .gesture(
+            DragGesture(minimumDistance: 10, coordinateSpace: .local)
+                .onEnded { value in
+                    guard online, !tools.tvRemoteWorking else { return }
+                    let w = value.translation.width
+                    let h = value.translation.height
+                    guard max(abs(w), abs(h)) >= 16 else { return }
+                    let swipeKey: String
+                    if abs(w) > abs(h) {
+                        swipeKey = w > 0 ? "right" : "left"
+                    } else {
+                        swipeKey = h > 0 ? "down" : "up"
+                    }
+                    Haptics.select()
+                    Task { _ = await tools.tvRemoteKey(device: key, key: swipeKey) }
+                }
+        )
+        .onTapGesture {
+            guard online else { return }
+            Haptics.tap()
+            Task { _ = await tools.tvRemoteKey(device: key, key: "select") }
+        }
+    }
+
 
     private func remoteKeyButton(_ device: TVRemoteDevice, key: String,
                                  icon: String? = nil, title: String? = nil,
@@ -467,41 +668,113 @@ struct V5TVRemoteView: View {
     }
 
     private func appsCard(_ device: TVRemoteDevice) -> some View {
-        let apps = appButtons(for: device)
+        let real = device.appsList
+        let usingReal = !real.isEmpty
+        let all = appButtons(for: device)
+        let q = appSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let filtered = q.isEmpty ? all : all.filter {
+            $0.name.lowercased().contains(q) || $0.id.lowercased().contains(q)
+        }
+        let collapsedLimit = 6
+        let showCollapse = q.isEmpty && all.count > collapsedLimit
+        let visibleApps = showCollapse && !appsExpanded
+            ? Array(filtered.prefix(collapsedLimit))
+            : filtered
         return VStack(alignment: .leading, spacing: 8) {
-            ToolSectionHeader(title: "Приложения", icon: "square.grid.2x2.fill", tint: .pink)
-            if apps.isEmpty {
+            HStack(spacing: 6) {
+                ToolSectionHeader(title: "Приложения", icon: "square.grid.2x2.fill", tint: .pink)
+                Spacer(minLength: 0)
+                if usingReal {
+                    Text("с ТВ · \(all.count)")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("базовые")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            if all.isEmpty {
                 Text("Список приложений появится здесь.")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
             } else {
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 6)], spacing: 6) {
-                    ForEach(Array(apps.enumerated()), id: \.offset) { _, app in
-                        let working = tools.tvWorkingKey == "app:\(app.id)"
-                        Button {
-                            Haptics.tap()
-                            Task { _ = await tools.tvRemoteLaunch(device: deviceKey(device), app: app.id) }
-                        } label: {
-                            HStack(spacing: 5) {
-                                if working {
-                                    ProgressView().scaleEffect(0.6).frame(width: 12, height: 12)
-                                } else {
-                                    Image(systemName: "play.rectangle.fill")
-                                        .font(.system(size: 11, weight: .semibold))
-                                }
-                                Text(app.name)
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .lineLimit(1)
+                if all.count > collapsedLimit {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        TextField("Поиск приложения", text: $appSearch)
+                            .font(.system(size: 12))
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        if !appSearch.isEmpty {
+                            Button {
+                                appSearch = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(.secondary)
                             }
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 9)
-                            .padding(.horizontal, 6)
-                            .foregroundStyle(accent)
-                            .background(accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
-                        .disabled(tools.tvRemoteWorking)
                     }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 7)
+                    .background(Color.primary.opacity(0.05),
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                }
+                if visibleApps.isEmpty {
+                    Text("Ничего не найдено")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                } else {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 6)], spacing: 6) {
+                        ForEach(Array(visibleApps.enumerated()), id: \.offset) { _, app in
+                            let working = tools.tvWorkingKey == "app:\(app.id)"
+                            Button {
+                                Haptics.tap()
+                                Task { _ = await tools.tvRemoteLaunch(device: deviceKey(device), app: app.id) }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    if working {
+                                        ProgressView().scaleEffect(0.6).frame(width: 12, height: 12)
+                                    } else {
+                                        Image(systemName: "play.rectangle.fill")
+                                            .font(.system(size: 11, weight: .semibold))
+                                    }
+                                    Text(app.name)
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 9)
+                                .padding(.horizontal, 6)
+                                .foregroundStyle(accent)
+                                .background(accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(tools.tvRemoteWorking)
+                        }
+                    }
+                }
+                if showCollapse {
+                    Button {
+                        Haptics.tap()
+                        appsExpanded.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: appsExpanded ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 9, weight: .bold))
+                            Text(appsExpanded ? "Свернуть" : "Показать все (\(all.count))")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        .foregroundStyle(accent)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                        .background(accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
                 }
             }
         }
@@ -526,5 +799,101 @@ struct V5TVRemoteView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 4)
             .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+// MARK: - v6.10: тачпад
+
+/// Режим области пульта: тачпад или классический D-pad.
+private enum TVRemoteInputMode {
+    case touchpad
+    case dpad
+}
+
+/// v6.10: накопитель дельт тачпада с троттлингом (~60 мс) и обратным
+/// давлением: одновременно в полёте только один запрос `move`/`scroll`,
+/// а всё накопленное за время ответа уходит следующей пачкой — курсор
+/// двигается плавно и без очереди запросов.
+final class TVTouchpadPump {
+    private var pendingDX = 0.0
+    private var pendingDY = 0.0
+    private var lastTranslation: CGSize = .zero
+    private var inFlight = false
+    private var lastSentAt = Date.distantPast
+    private var schedule: Task<Void, Never>?
+    private weak var tools: ToolsClient?
+    private var device = ""
+    private var kind = "move"
+    private let minInterval: TimeInterval = 0.06   // ~60 мс между отправками
+    private let maxStep = 240.0
+
+    /// Палец двигается: добавляем разницу с прошлым кадром (`translation`
+    /// у DragGesture накопительная, а нужна дельта).
+    func dragChanged(translation: CGSize, scale: Double, device: String, kind: String, tools: ToolsClient) {
+        let dx = Double(translation.width - lastTranslation.width) * scale
+        let dy = Double(translation.height - lastTranslation.height) * scale
+        lastTranslation = translation
+        guard abs(dx) > 0.0001 || abs(dy) > 0.0001 else { return }
+        add(dx: dx, dy: dy, device: device, kind: kind, tools: tools)
+    }
+
+    /// Палец отпущен: досылаем остаток дельты и сбрасываем начало жеста.
+    func dragEnded(translation: CGSize, scale: Double, device: String, kind: String, tools: ToolsClient) {
+        dragChanged(translation: translation, scale: scale, device: device, kind: kind, tools: tools)
+        lastTranslation = .zero
+    }
+
+    func reset() {
+        schedule?.cancel()
+        schedule = nil
+        pendingDX = 0
+        pendingDY = 0
+        lastTranslation = .zero
+    }
+
+    private func add(dx: Double, dy: Double, device: String, kind: String, tools: ToolsClient) {
+        self.tools = tools
+        self.device = device
+        self.kind = kind
+        pendingDX += dx
+        pendingDY += dy
+        pump()
+    }
+
+    private func pump() {
+        guard !inFlight, let tools else { return }
+        let now = Date()
+        let wait = minInterval - now.timeIntervalSince(lastSentAt)
+        if wait > 0.002 {
+            guard schedule == nil else { return }
+            let ns = UInt64(max(0, wait) * 1_000_000_000)
+            schedule = Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: ns)
+                guard !Task.isCancelled else { return }
+                guard let self else { return }
+                self.schedule = nil
+                self.pump()
+            }
+            return
+        }
+        let dx = pendingDX
+        let dy = pendingDY
+        guard abs(dx) >= 0.5 || abs(dy) >= 0.5 else { return }
+        let limit = Int(maxStep)
+        let stepX = max(-limit, min(limit, Int(dx.rounded())))
+        let stepY = max(-limit, min(limit, Int(dy.rounded())))
+        guard stepX != 0 || stepY != 0 else { return }
+        pendingDX -= Double(stepX)
+        pendingDY -= Double(stepY)
+        inFlight = true
+        lastSentAt = Date()
+        let dev = device
+        let k = kind
+        Task { @MainActor [weak self] in
+            await tools.tvRemotePointer(device: dev, key: k, dx: stepX, dy: stepY)
+            guard let self else { return }
+            self.inFlight = false
+            self.pump()
+        }
     }
 }

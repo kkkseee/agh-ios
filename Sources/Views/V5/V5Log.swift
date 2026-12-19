@@ -372,20 +372,28 @@ struct LogV5View: View {
 
     // MARK: - v6.8: пакетная метка маршрута (DIRECT / узел)
 
-    /// Домены видимых строк (без NextDNS) для `route_map?action=batch`.
+    /// Домены всех строк журнала (без NextDNS) для `route_map?action=batch`.
+    /// v6.10: без ограничения на первые 120 строк — при большом журнале
+    /// (900+ событий) домены ниже не получали метку маршрута.
     private var routeBatchDomains: [String] {
         var seen = Set<String>()
         var out: [String] = []
-        for row in rows.prefix(120) where row.source != "NextDNS" {
+        for row in rows where row.source != "NextDNS" {
             let d = row.domain.lowercased()
             if seen.insert(d).inserted { out.append(d) }
         }
         return out
     }
 
-    /// Стабильный ключ: переводит задачу на новый день только когда сменились домены.
+    /// Стабильный ключ: переводит задачу, когда меняется набор доменов
+    /// в строках (новые события, догрузка, поиск, фильтр). Длина строки не
+    /// растёт с числом доменов — только счётчик и хеш.
     private var routeBatchKey: String {
-        Array(routeBatchDomains.prefix(60)).sorted().joined(separator: ",")
+        let domains = routeBatchDomains
+        guard !domains.isEmpty else { return "" }
+        var hasher = Hasher()
+        for d in domains { hasher.combine(d) }
+        return "\(domains.count)|\(hasher.finalize())"
     }
 
     private var selectedDevice: V5JournalDevice? {
@@ -634,6 +642,13 @@ struct LogV5View: View {
                         ForEach(rows) { row in
                             mergedRow(row)
                                 .contentShape(Rectangle())
+                                .onAppear {
+                                    // v6.10: строка появилась — метка маршрута
+                                    // подгрузится (только не для NextDNS).
+                                    if row.source != "NextDNS" {
+                                        client.requestRouteBatch(domain: row.domain)
+                                    }
+                                }
                                 .onTapGesture {
                                     Haptics.tap()
                                     activeSheet = .details(row)
@@ -784,11 +799,12 @@ struct LogV5View: View {
                     Task { await client.refreshRouterDeviceNamesIfStale() }
                 }
                 .onChange(of: routeBatchKey, initial: true) { _, _ in
-                    // v6.8: пакетный route_map разом на видимые домены — метка
-                    // «DIRECT / SE #1 / Finland-AWG» в строке журнала.
-                    let domains = Array(routeBatchDomains.prefix(60))
+                    // v6.10: пакетный route_map для ВСЕХ доменов журнала — не
+                    // только первых 60. Клиент копит очередь и сам шлёт её
+                    // пачками по 60 уникальных доменов без свежего кэша.
+                    let domains = routeBatchDomains
                     guard !domains.isEmpty else { return }
-                    Task { await client.loadRouteBatch(domains: domains) }
+                    client.enqueueRouteBatch(domains: domains)
                 }
                 .task(id: liveKey) {
                     // 6.1: имена с роутера обновляем при каждом открытии

@@ -788,6 +788,94 @@ final class AGHClient: ObservableObject {
         for key in matched { routeMapLoadedAt[key] = stamp }
     }
 
+    // MARK: - v6.10: очередь пакетной метки маршрута для всего журнала
+
+    /// Домены, которым нужна метка маршрута (их попросили строки журнала
+    /// через `onAppear` или список строк целиком).
+    private var routePendingDomains: Set<String> = []
+    /// Когда домен уже пытались запросить — чтобы при сбое CGI не долбить
+    /// его повторно на каждом появлении строки.
+    private var routeBatchAttemptedAt: [String: Date] = [:]
+    private var routeFlushScheduled = false
+    private var routeFlushRunning = false
+
+    /// v6.10: попросить метку маршрута для домена строки журнала
+    /// (`onAppear`). Свежий кэш (TTL 5 минут) не трогаем, а накопленные
+    /// домены уходят в `route_map?action=batch` пачками по 60.
+    func requestRouteBatch(domain: String) {
+        let key = domain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !key.isEmpty, key.count <= 253 else { return }
+        let now = Date()
+        if let at = routeMapLoadedAt[key], now.timeIntervalSince(at) < Self.routeBatchTTL { return }
+        if let tried = routeBatchAttemptedAt[key], now.timeIntervalSince(tried) < 20 { return }
+        if routePendingDomains.insert(key).inserted {
+            scheduleRouteFlush()
+        }
+    }
+
+    /// v6.10: поставить в очередь сразу все домены строк журнала.
+    /// В запрос уйдут только те, у кого нет свежего кэша или истёк TTL.
+    func enqueueRouteBatch(domains: [String]) {
+        let now = Date()
+        var added = false
+        for raw in domains {
+            let key = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !key.isEmpty, key.count <= 253 else { continue }
+            if let at = routeMapLoadedAt[key], now.timeIntervalSince(at) < Self.routeBatchTTL { continue }
+            if let tried = routeBatchAttemptedAt[key], now.timeIntervalSince(tried) < 20 { continue }
+            if routePendingDomains.insert(key).inserted { added = true }
+        }
+        if added { scheduleRouteFlush() }
+    }
+
+    /// Одна отложенная задача на разбор очереди: за кадр прокрутки
+    /// прилетает много строк — они собираются в общую пачку.
+    private func scheduleRouteFlush() {
+        guard !routeFlushScheduled, !routeFlushRunning else { return }
+        routeFlushScheduled = true
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            self.routeFlushScheduled = false
+            await self.flushRouteBatchQueue()
+        }
+    }
+
+    /// v6.10: разобрать очередь пачками по 60 уникальных доменов, которых
+    /// нет в кэше или у которых истёк TTL. Запросы идут строго по одному,
+    /// между пачками — короткая пауза (никакого шторма запросов).
+    func flushRouteBatchQueue() async {
+        guard !routeFlushRunning else { return }
+        routeFlushRunning = true
+        defer { routeFlushRunning = false }
+        while !routePendingDomains.isEmpty {
+            let now = Date()
+            let keys = routePendingDomains.sorted()
+            routePendingDomains.removeAll()
+            var need: [String] = []
+            for key in keys {
+                if let at = routeMapLoadedAt[key], now.timeIntervalSince(at) < Self.routeBatchTTL { continue }
+                if let tried = routeBatchAttemptedAt[key], now.timeIntervalSince(tried) < 20 { continue }
+                need.append(key)
+            }
+            guard !need.isEmpty else { continue }
+            var index = 0
+            while index < need.count {
+                let end = min(index + 60, need.count)
+                let chunk = Array(need[index..<end])
+                index = end
+                let stamp = Date()
+                for key in chunk { routeBatchAttemptedAt[key] = stamp }
+                await loadRouteBatch(domains: chunk)
+                if index < need.count {
+                    try? await Task.sleep(nanoseconds: 60_000_000)
+                }
+            }
+            if !routePendingDomains.isEmpty {
+                try? await Task.sleep(nanoseconds: 80_000_000)
+            }
+        }
+    }
+
     /// Разбор ответа пакетного режима: `{domain: {kind,target,node}}` или
     /// он же под ключом `results` / `domains` / `batch` / `matches`.
     @discardableResult
