@@ -2627,16 +2627,18 @@ final class ToolsClient: ObservableObject {
         }
     }
 
-    /// Кнопка пульта: навигация, пауза/плей, громкость, HDMI, питание.
+    /// Кнопка пульта: навигация, пауза/плей, громкость, HDMI (`key=set_input` + `input`), питание.
     @discardableResult
-    func tvRemoteKey(device: String, key: String) async -> TVRemoteActionResponse? {
+    func tvRemoteKey(device: String, key: String, input: String = "") async -> TVRemoteActionResponse? {
         tvRemoteWorking = true
-        tvWorkingKey = key
+        tvWorkingKey = input.isEmpty ? key : "\(key):\(input)"
         tvRemoteMessage = nil
         defer { tvRemoteWorking = false; tvWorkingKey = nil }
         do {
-            let q = tvQuery(["action": "key", "device": device, "target": device, "key": key])
-            let res = try await get(TVRemoteActionResponse.self, "/cgi-bin/tv_remote?\(q)", timeout: 30)
+            var params = ["action": "key", "device": device, "target": device, "key": key]
+            if !input.isEmpty { params["input"] = input }
+            let q = tvQuery(params)
+            let res = try await get(TVRemoteActionResponse.self, "/cgi-bin/tv_remote?\(q)", timeout: 35)
             if res.ok == false {
                 tvRemoteError = res.error ?? res.message ?? "кнопка не сработала"
                 Haptics.error()
@@ -2654,7 +2656,8 @@ final class ToolsClient: ObservableObject {
         }
     }
 
-    /// Запуск приложения на ТВ (bundle id / app id из списка устройства).
+    /// Запуск приложения на ТВ (bundle id / app id из списка устройства):
+    /// CGI ждёт `action=key&key=launch&app=<id>` (apple_tv — bundle id, lg_tv — app id).
     @discardableResult
     func tvRemoteLaunch(device: String, app: String) async -> TVRemoteActionResponse? {
         tvRemoteWorking = true
@@ -2663,26 +2666,16 @@ final class ToolsClient: ObservableObject {
         defer { tvRemoteWorking = false; tvWorkingKey = nil }
         do {
             let q = tvQuery(["action": "key", "device": device, "target": device,
-                             "key": "launch", "app": app, "bundle": app])
+                             "key": "launch", "app": app])
             let res = try await get(TVRemoteActionResponse.self, "/cgi-bin/tv_remote?\(q)", timeout: 45)
             if res.ok == false {
-                // запасной вариант: отдельное действие launch
-                let q2 = tvQuery(["action": "launch", "device": device, "target": device,
-                                  "app": app, "bundle": app])
-                let res2 = try await get(TVRemoteActionResponse.self, "/cgi-bin/tv_remote?\(q2)", timeout: 45)
-                if res2.ok == false {
-                    tvRemoteError = res2.error ?? res.error ?? "приложение не запустилось"
-                    Haptics.error()
-                } else {
-                    tvRemoteError = nil
-                    Haptics.success()
-                    if let m = res2.message, !m.isEmpty { tvRemoteMessage = m }
-                }
-                return res2
+                tvRemoteError = res.error ?? res.message ?? "приложение не запустилось"
+                Haptics.error()
+            } else {
+                tvRemoteError = nil
+                Haptics.success()
+                if let m = res.message, !m.isEmpty { tvRemoteMessage = m }
             }
-            tvRemoteError = nil
-            Haptics.success()
-            if let m = res.message, !m.isEmpty { tvRemoteMessage = m }
             return res
         } catch {
             fail("tv_remote_launch", error)
@@ -2769,16 +2762,18 @@ final class ToolsClient: ObservableObject {
         ytdlError = nil
         defer { isVideoInfoLoading = false }
         do {
-            let res = try await get(VideoInfoResponse.self,
+            let res = try await get(VideoInfoEnvelope.self,
                                     "/cgi-bin/ytdl?action=info&url=\(pkeyEncode(clean))", timeout: 90)
             if res.ok == false {
                 ytdlError = res.error ?? "ссылка не разобрана"
                 Haptics.error()
-                return res
+                return nil
             }
-            videoInfo = res
+            // CGI кладёт поля в `info`; на всякий случай поддержим и плоский ответ
+            let info = res.info
+            videoInfo = info
             Haptics.success()
-            return res
+            return info
         } catch {
             fail("ytdl_info", error)
             ytdlError = NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
@@ -2844,12 +2839,24 @@ final class ToolsClient: ObservableObject {
                     }
                 }
                 if jobs.isEmpty {
-                    for key in ["job", "current", "active"] {
+                    for key in ["job", "current"] {
                         if let obj = root[key] as? [String: Any],
                            let d = try? JSONSerialization.data(withJSONObject: obj),
                            let job = try? dec.decode(YtdlJob.self, from: d) {
                             jobs = [job]
                             break
+                        }
+                    }
+                }
+                // Текущий CGI отвечает плоско: сам ответ — одна загрузка
+                // (`job_id`, `state`, `progress`, `file`, ...) или idle.
+                if jobs.isEmpty {
+                    let state = (root["state"] as? String ?? "").lowercased()
+                    let jobID = root["job_id"] as? String ?? ""
+                    if !jobID.isEmpty || (state != "" && state != "idle") {
+                        if let d = try? JSONSerialization.data(withJSONObject: root),
+                           let job = try? dec.decode(YtdlJob.self, from: d) {
+                            jobs = [job]
                         }
                     }
                 }

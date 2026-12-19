@@ -327,7 +327,10 @@ struct V5PKeyView: View {
     private func iidDisplay(_ r: PKeyCidResponse) -> String {
         if let f = r.iidFormatted, !f.isEmpty { return f }
         let raw = r.iid ?? iidDigits
-        return raw.contains("-") ? raw : Self.dashGroups(raw, size: 7)
+        if raw.contains("-") { return raw }
+        // Как форматирует сервер: 63 цифры — по 7, 50/54 — по 6.
+        let block = raw.filter { $0.isNumber }.count == 63 ? 7 : 6
+        return Self.dashGroups(raw, size: block)
     }
 
     private func displayKey(_ serverKey: String?, fallback: String) -> String {
@@ -745,8 +748,10 @@ struct V5PKeyView: View {
             let cidShown = item.cidFormatted
                 ?? ((item.cid ?? "").contains("-") ? (item.cid ?? "") : Self.dashGroups(item.cid ?? "", size: 6))
             if !cidShown.isEmpty { copyRow(title: "CID", value: cidShown) }
+            let rawIid = item.iid ?? ""
             let iidShown = item.iidFormatted
-                ?? ((item.iid ?? "").contains("-") ? (item.iid ?? "") : Self.dashGroups(item.iid ?? "", size: 7))
+                ?? (rawIid.contains("-") ? rawIid
+                    : Self.dashGroups(rawIid, size: rawIid.filter { $0.isNumber }.count == 63 ? 7 : 6))
             if !iidShown.isEmpty { copyRow(title: "IID", value: iidShown, small: true) }
             if let key = item.key, !key.isEmpty { copyRow(title: "Ключ", value: key, small: true) }
         }

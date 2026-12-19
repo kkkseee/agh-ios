@@ -234,7 +234,7 @@ final class V5BrowserModel: NSObject, ObservableObject, WKNavigationDelegate, WK
     func clearCookies() async {
         let types = WKWebsiteDataStore.allWebsiteDataTypes()
         await dataStore.removeData(ofTypes: types, modifiedSince: .distantPast)
-        if let store = webView?.websiteDataStore, store !== dataStore {
+        if let store = webView?.configuration.websiteDataStore, store !== dataStore {
             await store.removeData(ofTypes: types, modifiedSince: .distantPast)
         }
         history = []

@@ -702,7 +702,7 @@ final class AGHClient: ObservableObject {
         }
         if let c = decoded.clients {
             self.streetClients = c
-            if let ids = decoded.paused ?? decoded.streetPaused {
+            if let ids = decoded.paused ?? decoded.street_paused {
                 self.streetPausedIDs = Set(ids)
             } else if c.contains(where: { $0.paused != nil }) {
                 self.streetPausedIDs = Set(c.filter { $0.paused == true }.map { $0.id })

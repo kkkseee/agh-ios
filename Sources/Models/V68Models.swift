@@ -50,6 +50,12 @@ struct TVRemoteDevice: Decodable, Hashable {
     var state: String?
     var model: String?
     var version: String?
+    var power: String?
+    var app: String?
+    var artist: String?
+    var deviceState: String?
+    var volume: Int?
+    var muted: Bool?
     var apps: [TVRemoteApp]?
     var error: String?
 
@@ -57,12 +63,17 @@ struct TVRemoteDevice: Decodable, Hashable {
     var isAppleTV: Bool { ident.contains("apple") || ident.contains("atv") }
     var isLG: Bool { ident.contains("lg") || ident.contains("webos") }
 
+    /// Постоянная подпись устройства: «Apple TV 4K» / «LG C3».
     var titleText: String {
-        let t = (title ?? name ?? "").trimmingCharacters(in: .whitespaces)
-        if !t.isEmpty { return t }
         if isAppleTV { return "Apple TV 4K" }
         if isLG { return "LG C3" }
-        return ident.isEmpty ? "ТВ" : ident
+        let t = (title ?? name ?? "").trimmingCharacters(in: .whitespaces)
+        return t.isEmpty ? (ident.isEmpty ? "ТВ" : ident) : t
+    }
+
+    /// Имя из pyatv/webOS (например, «ATV») — только как подпись.
+    var deviceName: String {
+        (name ?? title ?? "").trimmingCharacters(in: .whitespaces)
     }
 
     var isOnline: Bool {
@@ -79,30 +90,34 @@ struct TVRemoteDevice: Decodable, Hashable {
 
 struct TVRemoteStatusResponse: Decodable {
     var ok: Bool?
-    var devices: [TVRemoteDevice]?
-    var appletv: TVRemoteDevice?
+    /// CGI отдаёт `devices` словарём `{apple_tv: {...}, lg_tv: {...}}` и
+    /// `items` массивом — поддерживаем оба вида.
+    var devices: [String: TVRemoteDevice]?
+    var items: [TVRemoteDevice]?
     var appleTv: TVRemoteDevice?
-    var lg: TVRemoteDevice?
-    var tv: TVRemoteDevice?
+    var lgTv: TVRemoteDevice?
     var error: String?
     var message: String?
 
-    /// Все ТВ одним списком — как бы их ни прислал CGI.
+    /// Все ТВ одним списком — как бы их ни прислал CGI (сначала Apple TV).
     var all: [TVRemoteDevice] {
         var out: [TVRemoteDevice] = []
         var seen = Set<String>()
-        func add(_ raw: TVRemoteDevice?, fallbackID: String) {
+        func add(_ raw: TVRemoteDevice?, fallback: String = "") {
             guard var d = raw else { return }
-            if d.ident.isEmpty { d.id = fallbackID }
-            let key = d.ident.isEmpty ? fallbackID : d.ident
-            if seen.insert(key).inserted { out.append(d) }
+            if d.ident.isEmpty, !fallback.isEmpty { d.id = fallback }
+            let key = d.ident.isEmpty ? fallback : d.ident
+            guard !key.isEmpty, seen.insert(key).inserted else { return }
+            out.append(d)
         }
-        for d in (devices ?? []) { add(d, fallbackID: d.ident) }
-        add(appletv, fallbackID: "appletv")
-        add(appleTv, fallbackID: "appletv")
-        add(lg, fallbackID: "lg")
-        add(tv, fallbackID: "tv")
-        return out
+        if let items, !items.isEmpty {
+            for d in items { add(d) }
+        } else if let devices {
+            for key in devices.keys.sorted() { add(devices[key], fallback: key) }
+        }
+        add(appleTv, fallback: "apple_tv")
+        add(lgTv, fallback: "lg_tv")
+        return out.sorted { ($0.isAppleTV ? 0 : 1) < ($1.isAppleTV ? 0 : 1) }
     }
 }
 
@@ -110,6 +125,7 @@ struct TVRemoteActionResponse: Decodable {
     var ok: Bool?
     var error: String?
     var message: String?
+    var hint: String?
     var prompt: String?
     var instructions: String?
     var pin: String?
@@ -117,7 +133,13 @@ struct TVRemoteActionResponse: Decodable {
     var session: String?
     var state: String?
     var status: String?
+    var pinRequired: Bool?
+    var deviceProvidesPin: Bool?
+    var waitingTv: Bool?
     var needPin: Bool?
+    var pairing: Bool?
+    var pending: Bool?
+    var cancelled: Bool?
     var paired: Bool?
     var pairedDevices: [String]?
     var result: String?
@@ -155,8 +177,22 @@ struct VideoInfoResponse: Decodable {
     var viewCount: Int?
     var webpageUrl: String?
     var extractor: String?
+    var ext: String?
+    var heights: [Int]?
+    var isLive: Bool?
+    var liveStatus: String?
+    var uploadDate: String?
+    var description: String?
     var error: String?
     var entries: [VideoInfoEntry]?
+}
+
+/// Обёртка ответа `action=info`: CGI кладёт поля в `info` (+ эхо `url`).
+struct VideoInfoEnvelope: Decodable {
+    var ok: Bool?
+    var error: String?
+    var url: String?
+    var info: VideoInfoResponse?
 }
 
 struct YtdlJob: Decodable, Hashable {
@@ -167,6 +203,7 @@ struct YtdlJob: Decodable, Hashable {
     var title: String?
     var status: String?
     var state: String?
+    var active: Bool?
     var percent: Double?
     var progress: Double?
     var speed: String?
@@ -182,8 +219,13 @@ struct YtdlJob: Decodable, Hashable {
     var size: String?
     var total: Double?
     var downloaded: Double?
+    var downloadedBytes: Double?
+    var totalBytes: Double?
     var pid: Int?
+    var started: Int?
     var startedAt: Int?
+    var updated: Int?
+    var finished: Int?
     var finishedAt: Int?
     var ts: Int?
     var time: String?
@@ -249,6 +291,12 @@ struct YtdlActionResponse: Decodable {
     var message: String?
     var id: String?
     var jobId: String?
+    var state: String?
+    var dest: String?
+    var quality: String?
+    var dir: String?
+    var title: String?
+    var busy: Bool?
     var job: YtdlJob?
     var jobs: [YtdlJob]?
     var info: VideoInfoResponse?

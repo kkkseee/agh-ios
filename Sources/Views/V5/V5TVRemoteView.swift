@@ -228,6 +228,8 @@ struct V5TVRemoteView: View {
         let key = deviceKey(device)
         let apple = device.isAppleTV
         let response = tools.tvPairResult
+        // CGI сам говорит, нужен ли код с экрана (`pin_required`).
+        let needsPin = response?.pinRequired ?? apple
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 9) {
                 ZStack {
@@ -247,7 +249,7 @@ struct V5TVRemoteView: View {
             }
 
             if apple {
-                Text("1. Нажми «Начать привязку».\n2. На экране Apple TV появится 4-значный код.\n3. Введи код сюда и нажми «Подтвердить».")
+                Text("1. Нажми «Начать привязку».\n2. На экране Apple TV появится код.\n3. Введи код сюда и нажми «Подтвердить».")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -288,7 +290,7 @@ struct V5TVRemoteView: View {
             .disabled(tools.tvRemoteWorking)
 
             if pairStarted {
-                if apple {
+                if needsPin {
                     TextField("Код с экрана Apple TV", text: $pinText)
                         .font(.system(size: 18, weight: .bold, design: .monospaced))
                         .multilineTextAlignment(.center)
@@ -307,7 +309,7 @@ struct V5TVRemoteView: View {
                     let session = tools.tvPairResult?.session ?? ""
                     Task {
                         _ = await tools.tvPairFinish(device: key,
-                                                     pin: apple ? pinText : "",
+                                                     pin: needsPin ? pinText : "",
                                                      session: session)
                     }
                 } label: {
@@ -317,7 +319,7 @@ struct V5TVRemoteView: View {
                         } else {
                             Image(systemName: "checkmark.circle.fill").font(.system(size: 13, weight: .semibold))
                         }
-                        Text(apple ? "Подтвердить код" : "Проверить и завершить")
+                        Text(needsPin ? "Подтвердить код" : "Проверить и завершить")
                             .font(.system(size: 13, weight: .semibold))
                     }
                     .frame(maxWidth: .infinity)
@@ -326,7 +328,7 @@ struct V5TVRemoteView: View {
                     .foregroundStyle(.green)
                 }
                 .buttonStyle(.plain)
-                .disabled(tools.tvRemoteWorking || (apple && pinText.isEmpty))
+                .disabled(tools.tvRemoteWorking || (needsPin && pinText.isEmpty))
             }
         }
         .padding(12)
@@ -336,7 +338,6 @@ struct V5TVRemoteView: View {
     // MARK: - Пульт
 
     private func remoteCard(_ device: TVRemoteDevice) -> some View {
-        let key = deviceKey(device)
         return VStack(spacing: 10) {
             // D-pad: вверх / влево / OK / вправо / вниз
             VStack(spacing: 6) {
@@ -363,7 +364,10 @@ struct V5TVRemoteView: View {
 
             HStack(spacing: 6) {
                 remoteKeyButton(device, key: "volume_down", icon: "speaker.minus.fill", title: "Тише")
-                remoteKeyButton(device, key: "mute", icon: "speaker.slash.fill", title: "Звук")
+                // Mute есть только у LG (у Apple TV в pyatv нет отдельной кнопки mute).
+                if device.isLG {
+                    remoteKeyButton(device, key: "mute", icon: "speaker.slash.fill", title: "Звук")
+                }
                 remoteKeyButton(device, key: "volume_up", icon: "speaker.plus.fill", title: "Громче")
             }
 
@@ -385,12 +389,14 @@ struct V5TVRemoteView: View {
     private func remoteKeyButton(_ device: TVRemoteDevice, key: String,
                                  icon: String? = nil, title: String? = nil,
                                  highlight: Bool = false, wide: Bool = false,
-                                 tint: Color? = nil) -> some View {
-        let working = tools.tvWorkingKey == key
+                                 tint: Color? = nil,
+                                 input: String = "", workingTag: String? = nil) -> some View {
+        let tag = workingTag ?? (input.isEmpty ? key : "\(key):\(input)")
+        let working = tools.tvWorkingKey == tag
         let color = tint ?? (highlight ? accent : Color.secondary)
         return Button {
             Haptics.tap()
-            Task { _ = await tools.tvRemoteKey(device: deviceKey(device), key: key) }
+            Task { _ = await tools.tvRemoteKey(device: deviceKey(device), key: key, input: input) }
         } label: {
             VStack(spacing: 3) {
                 if working {
@@ -422,7 +428,9 @@ struct V5TVRemoteView: View {
             ToolSectionHeader(title: "Входы HDMI", icon: "cable.connector", tint: .indigo)
             HStack(spacing: 6) {
                 ForEach(1...4, id: \.self) { n in
-                    remoteKeyButton(device, key: "hdmi\(n)", icon: nil, title: "HDMI \(n)", tint: .indigo)
+                    remoteKeyButton(device, key: "set_input", icon: nil, title: "HDMI \(n)",
+                                    tint: .indigo, input: "HDMI_\(n)",
+                                    workingTag: "set_input:HDMI_\(n)")
                 }
             }
         }
@@ -438,11 +446,12 @@ struct V5TVRemoteView: View {
             .filter { !$0.id.isEmpty }
         if !list.isEmpty { return list }
         if device.isLG {
+            // CGI сам переводит короткие имена (LG_APPS: youtube/netflix/prime/disney)
             return [
-                ("YouTube", "com.webos.app.youtube"),
-                ("Netflix", "com.webos.app.netflix"),
-                ("Prime Video", "com.webos.app.amazon"),
-                ("Disney+", "com.webos.app.disneyplus"),
+                ("YouTube", "youtube"),
+                ("Netflix", "netflix"),
+                ("Prime Video", "prime"),
+                ("Disney+", "disney"),
             ]
         }
         if device.isAppleTV {
