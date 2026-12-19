@@ -742,7 +742,7 @@ struct LogV5View: View {
                     ToolbarItem(placement: .principal) {
                         HStack(spacing: 8) {
                             Text(selectedDevice?.name ?? "Все устройства")
-                                .font(.system(size: 17, weight: .semibold))
+                                .font(.system(size: 20, weight: .bold))
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.75)
                             if let device = selectedDevice {
