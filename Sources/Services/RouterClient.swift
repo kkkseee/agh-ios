@@ -88,7 +88,9 @@ final class RouterClient: ObservableObject {
 
     private func send(_ path: String, method: String = "GET", body: [String: Any]? = nil,
                       timeout: TimeInterval = 15) async throws -> Data {
-        guard let url = makeURL(path) else { throw RouterError.badURL }
+        guard let u0 = makeURL(path) else { throw RouterError.badURL }
+        // v6.8: `?token=` — uhttpd на :8089 обрезает заголовок X-AGH-Token.
+        let url = AGHTokenStore.shared.urlWithToken(u0)
         var req = URLRequest(url: url)
         req.httpMethod = method
         req.timeoutInterval = timeout

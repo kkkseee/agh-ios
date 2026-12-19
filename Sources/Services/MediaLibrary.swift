@@ -394,8 +394,11 @@ final class MediaLibrary: ObservableObject {
     }
 
     var headers: [String: String] {
+        var out: [String: String] = [:]
         let token = MediaPlayer.shared.mediaToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        return token.isEmpty ? [:] : ["X-Media-Token": token]
+        if !token.isEmpty { out["X-Media-Token"] = token }
+        if let agh = AGHTokenStore.shared.queryToken { out["X-AGH-Token"] = agh }
+        return out
     }
 
     func remoteURL(_ item: MediaItem) -> URL? {
@@ -410,7 +413,7 @@ final class MediaLibrary: ObservableObject {
             let t = token.addingPercentEncoding(withAllowedCharacters: MediaPlayer.querySet) ?? ""
             link += "&t=\(t)"
         }
-        return URL(string: link)
+        return URL(string: AGHTokenStore.shared.appendingToken(to: link))
     }
 
     // MARK: codable

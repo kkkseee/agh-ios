@@ -50,6 +50,34 @@ final class AGHTokenStore: ObservableObject {
         for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
     }
 
+    // MARK: - v6.8: `?token=` в URL
+
+    /// Ключ как query-параметр (`nil`, пока ключа нет).
+    /// `uhttpd` на `:8089` обрезает заголовок `X-AGH-Token`, поэтому на роутере
+    /// он теряется — а `_v424.token_ok()` читает `?token=` из строки запроса.
+    /// Его же ждёт медиасервер `:8095` (в паре с `?t=<media_token>`).
+    var queryToken: String? {
+        let clean = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        return clean.isEmpty ? nil : clean
+    }
+
+    /// Тот же URL с параметром `token=<ключ>`.
+    func urlWithToken(_ url: URL) -> URL {
+        guard let clean = queryToken,
+              var comp = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        var items = comp.queryItems ?? []
+        items.removeAll { $0.name == "token" }
+        items.append(URLQueryItem(name: "token", value: clean))
+        comp.queryItems = items
+        return comp.url ?? url
+    }
+
+    /// Строковая ссылка с `token=<ключ>` (потоки и обложки медиасервера).
+    func appendingToken(to link: String) -> String {
+        guard queryToken != nil, let url = URL(string: link) else { return link }
+        return urlWithToken(url).absoluteString
+    }
+
     /// Ручная установка ключа: «Безопасность» в «Другое → Приложение».
     func setToken(_ value: String) {
         let clean = value.trimmingCharacters(in: .whitespacesAndNewlines)

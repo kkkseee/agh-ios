@@ -276,7 +276,7 @@ enum V5JournalFeed {
                                                   ip: (item.source_ip ?? "").isEmpty ? nil : item.source_ip,
                                                   mac: nil,
                                                   online: item.isOnline,
-                                                  paused: false,
+                                                  paused: item.paused == true || client.streetPausedIDs.contains(item.id),
                                                   street: item,
                                                   events: count.events,
                                                   blocked: count.blocked))

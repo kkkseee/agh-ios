@@ -73,6 +73,8 @@ final class AGHClient: ObservableObject {
     /// v4.2.2: клиенты «с улицы» (XHTTP / WS через Cloudflare) и их домены.
     @Published var streetClients: [StreetClient] = []
     @Published var streetDomains: [StreetDomain] = []
+    /// v6.8: клиенты с улицы, поставленные на паузу (`xray_sr`, `street_pause`).
+    @Published var streetPausedIDs: Set<String> = []
     @Published var isLoadingStreet = false
     // MARK: v5.3.2: маршрут и реальный выходной IP (`cgi-bin/route_map`)
     /// Сопоставление домена с правилом, группой и узлом — по домену запроса.
@@ -87,6 +89,8 @@ final class AGHClient: ObservableObject {
     private var routeMapInFlight: Set<String> = []
     /// Ответ route_map живёт минуту: узел может смениться, а IP МТС — тем более.
     static let routeMapTTL: TimeInterval = 60
+    /// v6.8: пакетной метке маршрута в журнале (без замера exit-IP) хватает 5 минут.
+    static let routeBatchTTL: TimeInterval = 300
     /// Когда последний раз тянули имена устройств с роутера.
     private var lastRouterNamesLoad = Date.distantPast
     private var lastTempPrune = Date.distantPast
@@ -336,14 +340,15 @@ final class AGHClient: ObservableObject {
         let error: String?
     }
 
-    /// GET к CGI роутера с ключом X-AGH-Token.
+    /// GET к CGI роутера с ключом X-AGH-Token (и `?token=` в URL, v6.8).
     func routerGet<T: Decodable>(_ type: T.Type, _ path: String,
                                  timeout: TimeInterval = 30) async throws -> T {
         guard let cfg = config else { throw AGHError.notConfigured }
         let router = cfg.routerURL.isEmpty ? "http://192.168.8.1" : cfg.routerURL
         let base = RouteManager.shared.rewrite(router)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-        guard let url = URL(string: base + ":8089" + path) else { throw AGHError.invalidURL }
+        guard let url0 = URL(string: base + ":8089" + path) else { throw AGHError.invalidURL }
+        let url = AGHTokenStore.shared.urlWithToken(url0)
         var req = URLRequest(url: url)
         req.timeoutInterval = timeout
         req.cachePolicy = .reloadIgnoringLocalCacheData
@@ -355,6 +360,26 @@ final class AGHClient: ObservableObject {
             throw AGHError.httpError(http.statusCode, String(data: data.prefix(200), encoding: .utf8) ?? "")
         }
         return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    /// v6.8: сырой GET к CGI роутера (пакетный `route_map`, токен в `?token=`).
+    func routerData(_ path: String, timeout: TimeInterval = 20) async -> Data? {
+        guard let cfg = config else { return nil }
+        let router = cfg.routerURL.isEmpty ? "http://192.168.8.1" : cfg.routerURL
+        let base = RouteManager.shared.rewrite(router)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        guard let url0 = URL(string: base + ":8089" + path) else { return nil }
+        var req = URLRequest(url: AGHTokenStore.shared.urlWithToken(url0))
+        req.timeoutInterval = timeout
+        req.cachePolicy = .reloadIgnoringLocalCacheData
+        for (key, value) in AGHTokenStore.shared.headers {
+            req.setValue(value, forHTTPHeaderField: key)
+        }
+        guard let (data, response) = try? await session.data(for: req),
+              let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
+            return nil
+        }
+        return data
     }
 
     nonisolated static func queryEncoded(_ value: String) -> String {
@@ -510,7 +535,8 @@ final class AGHClient: ObservableObject {
     func loadRouterDeviceNames() async {
         let base = (config?.routerURL.isEmpty == false ? config?.routerURL : nil) ?? "http://192.168.8.1"
         let clean = RouteManager.shared.rewrite(base).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard let url = URL(string: "\(clean):8089/cgi-bin/devices") else { return }
+        guard let url0 = URL(string: "\(clean):8089/cgi-bin/devices") else { return }
+        let url = AGHTokenStore.shared.urlWithToken(url0)
         guard let (data, resp) = try? await session.data(from: url),
               let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
               let decoded = try? JSONDecoder().decode(DevicesResponseV32.self, from: data) else {
@@ -634,8 +660,8 @@ final class AGHClient: ObservableObject {
         if Date().timeIntervalSince(lastRouterNamesLoad) > 30 {
             await loadRouterDeviceNames()
         }
-        if let url = URL(string: "\(clean):8089/cgi-bin/online"),
-           let (data, resp) = try? await session.data(from: url),
+        if let url0 = URL(string: "\(clean):8089/cgi-bin/online"),
+           let (data, resp) = try? await session.data(from: AGHTokenStore.shared.urlWithToken(url0)),
            let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
            let decoded = try? JSONDecoder().decode(OnlineDevicesResponse.self, from: data) {
             self.onlineDevices = decoded.online.sorted {
@@ -643,6 +669,9 @@ final class AGHClient: ObservableObject {
             }
             if let street = decoded.street {
                 self.streetClients = street
+                if street.contains(where: { $0.paused != nil }) {
+                    self.streetPausedIDs = Set(street.filter { $0.paused == true }.map { $0.id })
+                }
             }
             return
         }
@@ -663,15 +692,22 @@ final class AGHClient: ObservableObject {
     func loadStreetClients() async {
         let baseRouter = (config?.routerURL.isEmpty == false ? config?.routerURL : nil) ?? "http://192.168.8.1"
         let clean = RouteManager.shared.rewrite(baseRouter).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard let url = URL(string: "\(clean):8089/cgi-bin/street_clients") else { return }
+        guard let url0 = URL(string: "\(clean):8089/cgi-bin/street_clients") else { return }
         isLoadingStreet = true
         defer { isLoadingStreet = false }
-        guard let (data, resp) = try? await session.data(from: url),
+        guard let (data, resp) = try? await session.data(from: AGHTokenStore.shared.urlWithToken(url0)),
               let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
               let decoded = try? JSONDecoder().decode(StreetClientsResponse.self, from: data) else {
             return
         }
-        if let c = decoded.clients { self.streetClients = c }
+        if let c = decoded.clients {
+            self.streetClients = c
+            if let ids = decoded.paused ?? decoded.streetPaused {
+                self.streetPausedIDs = Set(ids)
+            } else if c.contains(where: { $0.paused != nil }) {
+                self.streetPausedIDs = Set(c.filter { $0.paused == true }.map { $0.id })
+            }
+        }
         if let d = decoded.domains { self.streetDomains = d }
     }
 
@@ -701,7 +737,8 @@ final class AGHClient: ObservableObject {
         var items = [URLQueryItem(name: "domain", value: key)]
         if force { items.append(URLQueryItem(name: "refresh", value: "1")) }
         comp.queryItems = items
-        guard let url = comp.url else { return }
+        guard let url0 = comp.url else { return }
+        let url = AGHTokenStore.shared.urlWithToken(url0)
         guard let (data, resp) = try? await session.data(from: url),
               let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
               let decoded = try? JSONDecoder().decode(RouteMapResponse.self, from: data),
@@ -714,6 +751,98 @@ final class AGHClient: ObservableObject {
             self.routeMatches[key] = match
         }
         routeMapLoadedAt[key] = Date()
+    }
+
+    // MARK: - v6.8: пакетная метка маршрута для журнала
+
+    /// Быстрый пакетный запрос `cgi-bin/route_map?action=batch&domains=a,b,c`:
+    /// только правило и текущий узел, без замера выходного IP. Ответ кладётся
+    /// в тот же `routeMatches`, поэтому метка в строке журнала и карточка
+    /// запроса показывают одно и то же.
+    func loadRouteBatch(domains: [String], force: Bool = false) async {
+        let now = Date()
+        let keys = Array(Set(domains
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty && $0.count <= 253 }))
+            .sorted()
+        let need = keys.filter { key in
+            if force { return true }
+            if let at = routeMapLoadedAt[key],
+               now.timeIntervalSince(at) < Self.routeBatchTTL { return false }
+            return true
+        }
+        guard !need.isEmpty else { return }
+        var matched = Set<String>()
+        var index = 0
+        while index < need.count {
+            let end = min(index + 60, need.count)
+            let chunk = Array(need[index..<end])
+            index = end
+            let joined = chunk.joined(separator: ",")
+            let enc = joined.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? joined
+            let path = "/cgi-bin/route_map?action=batch&domains=\(enc)"
+            guard let data = await routerData(path, timeout: 12) else { continue }
+            matched.formUnion(applyRouteBatch(data))
+        }
+        let stamp = Date()
+        for key in matched { routeMapLoadedAt[key] = stamp }
+    }
+
+    /// Разбор ответа пакетного режима: `{domain: {kind,target,node}}` или
+    /// он же под ключом `results` / `domains` / `batch` / `matches`.
+    @discardableResult
+    private func applyRouteBatch(_ data: Data) -> Set<String> {
+        var cleanedData = data
+        if cleanedData.starts(with: [0xEF, 0xBB, 0xBF]) { cleanedData = cleanedData.dropFirst(3) }
+        guard let root = try? JSONSerialization.jsonObject(with: cleanedData) else { return [] }
+        var dict: [String: Any]?
+        if let obj = root as? [String: Any] {
+            if obj["ok"] as? Bool == false { return [] }
+            let wrappers = ["results", "domains", "batch", "matches", "map", "data", "items"]
+            if let inner = wrappers.compactMap({ obj[$0] as? [String: Any] }).first {
+                dict = inner
+            } else {
+                var copy = obj
+                for meta in ["ok", "now", "updated_at", "ttl", "error", "count", "ts", "elapsed_ms"] {
+                    copy.removeValue(forKey: meta)
+                }
+                dict = copy
+            }
+        }
+        guard let dict else { return [] }
+        var done = Set<String>()
+        for (rawKey, value) in dict {
+            let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard !key.isEmpty else { continue }
+            if let entry = value as? [String: Any] {
+                let e = (entry["match"] as? [String: Any]) ?? entry
+                let kind = (e["kind"] as? String)?.lowercased()
+                let target = e["target"] as? String
+                let node = e["node"] as? String
+                let rule = e["rule"] as? String
+                if kind == nil && target == nil && node == nil && rule == nil { continue }
+                let chain = (e["chain"] as? [Any])?.compactMap { $0 as? String }
+                let match = RouteMatch(domain: key, rule: rule, target: target, kind: kind,
+                                       node: node, nodeFull: e["node_full"] as? String,
+                                       chain: chain, exitIP: e["exit_ip"] as? String,
+                                       exitAt: e["exit_at"] as? Double)
+                routeMatches[key] = match
+                done.insert(key)
+            } else if let text = value as? String, !text.isEmpty {
+                let upper = text.uppercased()
+                let kind: String
+                if upper == "DIRECT" { kind = "direct" }
+                else if upper.contains("REJECT") { kind = "reject" }
+                else { kind = "proxy" }
+                let match = RouteMatch(domain: key, rule: nil,
+                                       target: kind == "proxy" ? text : nil, kind: kind,
+                                       node: kind == "proxy" ? text : nil, nodeFull: nil,
+                                       chain: nil, exitIP: nil, exitAt: nil)
+                routeMatches[key] = match
+                done.insert(key)
+            }
+        }
+        return done
     }
 
     func openLiveLog(forIP ip: String, name: String) {
@@ -753,8 +882,8 @@ final class AGHClient: ObservableObject {
         let baseRouter = (config?.routerURL.isEmpty == false ? config?.routerURL : nil) ?? "http://192.168.8.1"
         let cleanRouter = RouteManager.shared.rewrite(baseRouter).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         let sid = (glSid ?? "").addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-        if let url = URL(string: "\(cleanRouter):8089/cgi-bin/stats?day=\(dayStr)&sid=\(sid)"),
-           let (data, resp) = try? await session.data(from: url),
+        if let url0 = URL(string: "\(cleanRouter):8089/cgi-bin/stats?day=\(dayStr)&sid=\(sid)"),
+           let (data, resp) = try? await session.data(from: AGHTokenStore.shared.urlWithToken(url0)),
            let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
            let decoded = try? JSONDecoder().decode(AGHStats.self, from: data) {
             self.stats = decoded

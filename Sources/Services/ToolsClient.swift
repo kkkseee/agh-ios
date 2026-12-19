@@ -210,7 +210,9 @@ final class ToolsClient: ObservableObject {
 
     func send(_ path: String, method: String = "GET", body: [String: Any]? = nil,
                       timeout: TimeInterval = 20) async throws -> Data {
-        guard let u = url(path) else { throw ToolsError.badURL }
+        guard let u0 = url(path) else { throw ToolsError.badURL }
+        // v6.8: `?token=` — uhttpd на :8089 обрезает заголовок X-AGH-Token.
+        let u = AGHTokenStore.shared.urlWithToken(u0)
         var req = URLRequest(url: u)
         req.httpMethod = method
         req.timeoutInterval = timeout
@@ -333,6 +335,42 @@ final class ToolsClient: ObservableObject {
             message = minutes > 0 ? "Интернет приостановлен на \(minutes) мин" : "Интернет возвращён"
             return true
         } catch { fail("pause", error); Haptics.error(); return false }
+    }
+
+    @discardableResult
+    func setInternet(_ device: RouterDevice, on: Bool) async -> Bool {
+        await setInternet(mac: device.mac, ip: device.ip, on: on)
+    }
+
+    /// v6.8: тумблер «Пауза / Включить интернет» в строке журнала.
+    /// `on == false` — пауза до «вернуть» (minutes -1 на роутере), `true` — вернуть.
+    @discardableResult
+    func setInternet(mac: String, ip: String, on: Bool) async -> Bool {
+        workingDevice = mac.isEmpty ? ip : mac
+        defer { workingDevice = nil }
+        do {
+            _ = try await post(DeviceListResponse.self, "/cgi-bin/devices",
+                               ["action": "internet", "mac": mac, "ip": ip, "on": on])
+            await loadDevices()
+            Haptics.success()
+            message = on ? "Интернет включён" : "Интернет поставлен на паузу"
+            return true
+        } catch { fail("internet", error); Haptics.error(); return false }
+    }
+
+    /// v6.8: пауза клиента «с улицы» (`xray_sr`) через `/cgi-bin/devices`.
+    @discardableResult
+    func setStreetPaused(id: String, paused: Bool) async -> Bool {
+        workingDevice = id
+        defer { workingDevice = nil }
+        do {
+            _ = try await post(DeviceListResponse.self, "/cgi-bin/devices",
+                               ["action": "street_pause", "id": id, "pause": paused], timeout: 30)
+            await loadDevices()
+            Haptics.success()
+            message = paused ? "Клиент с улицы на паузе" : "Клиент с улицы снова в сети"
+            return true
+        } catch { fail("street_pause", error); Haptics.error(); return false }
     }
 
     @discardableResult
@@ -2113,8 +2151,11 @@ final class ToolsClient: ObservableObject {
     @Published var pkeyFeedsBrief: PKeyFeedsBrief?
     @Published var pkeyFeedPkeytool: [PKeyFeedEntry] = []
     @Published var pkeyFeedKichhoat: [PKeyFeedEntry] = []
+    @Published var pkeyFeedJike: [PKeyFeedEntry] = []
     @Published var pkeyFeedsTs: Int?
     @Published var pkeyFeedsError: String?
+    @Published var pkeyCidHistory: [PKeyCidHistoryItem] = []
+    @Published var isLoadingPKeyHistory = false
     @Published var pkeyCid: PKeyCidResponse?
     @Published var pkeyCheck: PKeyCheckResponse?
     @Published var isLoadingPKey = false
@@ -2155,14 +2196,17 @@ final class ToolsClient: ObservableObject {
     }
 
     /// CID по IID (ntriver.org API; расходует слот активации Microsoft).
+    /// v6.8: необязательный `key` — от какого ключа получен IID; уходит в историю на SSD.
     @discardableResult
-    func pkeyGetCid(iid: String) async -> PKeyCidResponse? {
+    func pkeyGetCid(iid: String, key: String = "") async -> PKeyCidResponse? {
         isLoadingPKeyCid = true
         pkeyMessage = nil
         defer { isLoadingPKeyCid = false }
         do {
-            let res = try await get(PKeyCidResponse.self,
-                                    "/cgi-bin/pkey?action=cid&iid=\(pkeyEncode(iid))", timeout: 45)
+            let cleanKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            var path = "/cgi-bin/pkey?action=cid&iid=\(pkeyEncode(iid))"
+            if !cleanKey.isEmpty { path += "&key=\(pkeyEncode(cleanKey))" }
+            let res = try await get(PKeyCidResponse.self, path, timeout: 45)
             pkeyCid = res
             if res.ok == true { pkeyError = nil; Haptics.success() }
             else { pkeyError = res.error ?? "CID не получен"; Haptics.error() }
@@ -2172,6 +2216,28 @@ final class ToolsClient: ObservableObject {
             pkeyError = NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
             Haptics.error()
             return nil
+        }
+    }
+
+    /// v6.8: история получения CID за 30 дней (SSD роутера).
+    @discardableResult
+    func loadPKeyCidHistory() async -> Bool {
+        isLoadingPKeyHistory = true
+        defer { isLoadingPKeyHistory = false }
+        do {
+            let res = try await get(PKeyCidHistoryResponse.self,
+                                    "/cgi-bin/pkey?action=cid_history", timeout: 20)
+            guard res.ok != false else {
+                pkeyError = res.error ?? "история CID не пришла"
+                return false
+            }
+            pkeyCidHistory = res.items ?? []
+            pkeyError = nil
+            return true
+        } catch {
+            fail("pkey_cid_history", error)
+            pkeyError = NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
+            return false
         }
     }
 
@@ -2196,13 +2262,17 @@ final class ToolsClient: ObservableObject {
         }
     }
 
-    /// Живые ленты ключей (pkeytool.com + kichhoat24h.com), кэш на SSD.
+    /// Живые ленты ключей (pkeytool.com + kichhoat24h.com + jike.info, v6.8), кэш на SSD.
+    /// `q` — поиск по продукту/типу/ключу на сервере.
     @discardableResult
-    func loadPKeyFeeds(refresh: Bool = false) async -> Bool {
+    func loadPKeyFeeds(q: String = "", refresh: Bool = false) async -> Bool {
         isLoadingPKeyFeeds = true
         defer { isLoadingPKeyFeeds = false }
         do {
-            let path = "/cgi-bin/pkey?action=feeds" + (refresh ? "&refresh=1" : "")
+            let cleanQ = q.trimmingCharacters(in: .whitespacesAndNewlines)
+            var path = "/cgi-bin/pkey?action=feeds"
+            if !cleanQ.isEmpty { path += "&q=\(pkeyEncode(cleanQ))" }
+            if refresh { path += "&refresh=1" }
             let res = try await get(PKeyFeedsResponse.self, path, timeout: 60)
             guard res.ok != false else {
                 pkeyError = res.error ?? "ленты не пришли"
@@ -2210,8 +2280,10 @@ final class ToolsClient: ObservableObject {
             }
             pkeyFeedPkeytool = res.pkeytool?.entries ?? []
             pkeyFeedKichhoat = res.kichhoat?.entries ?? []
+            pkeyFeedJike = res.jike?.entries ?? []
             pkeyFeedsTs = res.ts
-            let errs = [res.pkeytool?.error, res.kichhoat?.error].compactMap { $0 }.filter { !$0.isEmpty }
+            let errs = [res.pkeytool?.error, res.kichhoat?.error, res.jike?.error]
+                .compactMap { $0 }.filter { !$0.isEmpty }
             pkeyFeedsError = errs.isEmpty ? nil : errs.joined(separator: " · ")
             pkeyError = nil
             return true
@@ -2222,16 +2294,20 @@ final class ToolsClient: ObservableObject {
         }
     }
 
-    /// Сохранить CID на SSD (POST).
+    /// Сохранить CID на SSD (POST). v6.8: `key` — от какого ключа получен CID.
     @discardableResult
-    func pkeySaveCid(iid: String, cid: String, title: String, product: String) async -> PKeySaveResponse? {
+    func pkeySaveCid(iid: String, cid: String, title: String, product: String,
+                     key: String = "") async -> PKeySaveResponse? {
         pkeyWorking = true
         defer { pkeyWorking = false }
         do {
-            let res = try await post(PKeySaveResponse.self, "/cgi-bin/pkey", [
+            var body: [String: Any] = [
                 "action": "save", "kind": "cid", "title": title,
                 "iid": iid, "cid": cid, "product": product
-            ], timeout: 25)
+            ]
+            let cleanKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanKey.isEmpty { body["key"] = cleanKey }
+            let res = try await post(PKeySaveResponse.self, "/cgi-bin/pkey", body, timeout: 25)
             if res.ok == true {
                 pkeyMessage = res.duplicate == true ? (res.message ?? "Уже сохранено") : "CID сохранён на SSD"
                 pkeyError = nil
@@ -2508,6 +2584,282 @@ final class ToolsClient: ObservableObject {
             fail("tempmail_message", error)
             tempMailError = NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
             return nil
+        }
+    }
+
+    // MARK: - v6.8: пульт ТВ (`/cgi-bin/tv_remote`)
+
+    @Published var tvRemoteStatus: TVRemoteStatusResponse?
+    @Published var tvRemoteDevices: [TVRemoteDevice] = []
+    @Published var isLoadingTVRemote = false
+    @Published var tvRemoteWorking = false
+    @Published var tvWorkingKey: String?
+    @Published var tvRemoteError: String?
+    @Published var tvRemoteMessage: String?
+    @Published var tvPairResult: TVRemoteActionResponse?
+
+    private func tvQuery(_ items: [String: String]) -> String {
+        items.filter { !$0.value.isEmpty }
+            .map { "\(pkeyEncode($0.key))=\(pkeyEncode($0.value))" }
+            .sorted()
+            .joined(separator: "&")
+    }
+
+    @discardableResult
+    func loadTVRemoteStatus() async -> Bool {
+        isLoadingTVRemote = true
+        defer { isLoadingTVRemote = false }
+        do {
+            let res = try await get(TVRemoteStatusResponse.self,
+                                    "/cgi-bin/tv_remote?action=status", timeout: 45)
+            tvRemoteStatus = res
+            tvRemoteDevices = res.all
+            if res.ok == false {
+                tvRemoteError = res.error ?? res.message ?? "пульт ТВ не ответил"
+                return false
+            }
+            tvRemoteError = nil
+            return true
+        } catch {
+            fail("tv_remote_status", error)
+            tvRemoteError = NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
+            return false
+        }
+    }
+
+    /// Кнопка пульта: навигация, пауза/плей, громкость, HDMI, питание.
+    @discardableResult
+    func tvRemoteKey(device: String, key: String) async -> TVRemoteActionResponse? {
+        tvRemoteWorking = true
+        tvWorkingKey = key
+        tvRemoteMessage = nil
+        defer { tvRemoteWorking = false; tvWorkingKey = nil }
+        do {
+            let q = tvQuery(["action": "key", "device": device, "target": device, "key": key])
+            let res = try await get(TVRemoteActionResponse.self, "/cgi-bin/tv_remote?\(q)", timeout: 30)
+            if res.ok == false {
+                tvRemoteError = res.error ?? res.message ?? "кнопка не сработала"
+                Haptics.error()
+            } else {
+                tvRemoteError = nil
+                if let m = res.message, !m.isEmpty { tvRemoteMessage = m }
+                Haptics.tap()
+            }
+            return res
+        } catch {
+            fail("tv_remote_key", error)
+            tvRemoteError = NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
+            Haptics.error()
+            return nil
+        }
+    }
+
+    /// Запуск приложения на ТВ (bundle id / app id из списка устройства).
+    @discardableResult
+    func tvRemoteLaunch(device: String, app: String) async -> TVRemoteActionResponse? {
+        tvRemoteWorking = true
+        tvWorkingKey = "app:\(app)"
+        tvRemoteMessage = nil
+        defer { tvRemoteWorking = false; tvWorkingKey = nil }
+        do {
+            let q = tvQuery(["action": "key", "device": device, "target": device,
+                             "key": "launch", "app": app, "bundle": app])
+            let res = try await get(TVRemoteActionResponse.self, "/cgi-bin/tv_remote?\(q)", timeout: 45)
+            if res.ok == false {
+                // запасной вариант: отдельное действие launch
+                let q2 = tvQuery(["action": "launch", "device": device, "target": device,
+                                  "app": app, "bundle": app])
+                let res2 = try await get(TVRemoteActionResponse.self, "/cgi-bin/tv_remote?\(q2)", timeout: 45)
+                if res2.ok == false {
+                    tvRemoteError = res2.error ?? res.error ?? "приложение не запустилось"
+                    Haptics.error()
+                } else {
+                    tvRemoteError = nil
+                    Haptics.success()
+                    if let m = res2.message, !m.isEmpty { tvRemoteMessage = m }
+                }
+                return res2
+            }
+            tvRemoteError = nil
+            Haptics.success()
+            if let m = res.message, !m.isEmpty { tvRemoteMessage = m }
+            return res
+        } catch {
+            fail("tv_remote_launch", error)
+            tvRemoteError = NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
+            Haptics.error()
+            return nil
+        }
+    }
+
+    /// Шаг 1 привязки: на Apple TV появится код, на LG — запрос «Разрешить».
+    @discardableResult
+    func tvPairStart(device: String) async -> TVRemoteActionResponse? {
+        tvRemoteWorking = true
+        tvRemoteMessage = nil
+        defer { tvRemoteWorking = false }
+        do {
+            let q = tvQuery(["action": "pair_start", "device": device, "target": device])
+            let res = try await get(TVRemoteActionResponse.self, "/cgi-bin/tv_remote?\(q)", timeout: 50)
+            tvPairResult = res
+            if res.ok == false {
+                tvRemoteError = res.error ?? res.message ?? "привязка не началась"
+                Haptics.error()
+            } else {
+                tvRemoteError = nil
+                tvRemoteMessage = res.prompt ?? res.instructions ?? res.message
+                Haptics.success()
+            }
+            return res
+        } catch {
+            fail("tv_pair_start", error)
+            tvRemoteError = NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
+            Haptics.error()
+            return nil
+        }
+    }
+
+    /// Шаг 2 привязки: код с экрана ТВ (Apple TV) или подтверждение на LG.
+    @discardableResult
+    func tvPairFinish(device: String, pin: String = "", session: String = "") async -> TVRemoteActionResponse? {
+        tvRemoteWorking = true
+        tvRemoteMessage = nil
+        defer { tvRemoteWorking = false }
+        do {
+            var params = ["action": "pair_finish", "device": device, "target": device]
+            let cleanPin = pin.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanPin.isEmpty { params["pin"] = cleanPin; params["code"] = cleanPin }
+            if !session.isEmpty { params["session"] = session }
+            let q = tvQuery(params)
+            let res = try await get(TVRemoteActionResponse.self, "/cgi-bin/tv_remote?\(q)", timeout: 55)
+            tvPairResult = res
+            if res.ok == false {
+                tvRemoteError = res.error ?? res.message ?? "не привязалось"
+                Haptics.error()
+            } else {
+                tvRemoteError = nil
+                tvRemoteMessage = res.message ?? "Готово — устройство привязано"
+                Haptics.success()
+                _ = await loadTVRemoteStatus()
+            }
+            return res
+        } catch {
+            fail("tv_pair_finish", error)
+            tvRemoteError = NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
+            Haptics.error()
+            return nil
+        }
+    }
+
+    // MARK: - v6.8: скачивание видео по ссылке (`/cgi-bin/ytdl`)
+
+    @Published var videoInfo: VideoInfoResponse?
+    @Published var ytdlJobs: [YtdlJob] = []
+    @Published var isVideoInfoLoading = false
+    @Published var isYtdlStarting = false
+    @Published var isLoadingYtdlStatus = false
+    @Published var ytdlError: String?
+    @Published var ytdlMessage: String?
+
+    @discardableResult
+    func fetchVideoInfo(url: String) async -> VideoInfoResponse? {
+        let clean = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return nil }
+        isVideoInfoLoading = true
+        ytdlError = nil
+        defer { isVideoInfoLoading = false }
+        do {
+            let res = try await get(VideoInfoResponse.self,
+                                    "/cgi-bin/ytdl?action=info&url=\(pkeyEncode(clean))", timeout: 90)
+            if res.ok == false {
+                ytdlError = res.error ?? "ссылка не разобрана"
+                Haptics.error()
+                return res
+            }
+            videoInfo = res
+            Haptics.success()
+            return res
+        } catch {
+            fail("ytdl_info", error)
+            ytdlError = NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
+            Haptics.error()
+            return nil
+        }
+    }
+
+    /// Запустить скачивание на SSD: `dest` — "Movies" (видео) или "Music" (аудио).
+    @discardableResult
+    func startVideoDownload(url: String, dest: String, mode: String,
+                            quality: String = "", title: String = "") async -> Bool {
+        let clean = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return false }
+        isYtdlStarting = true
+        ytdlError = nil
+        defer { isYtdlStarting = false }
+        do {
+            let q = tvQuery(["action": "download", "url": clean, "dest": dest,
+                             "mode": mode, "quality": quality, "title": title])
+            let res = try await get(YtdlActionResponse.self, "/cgi-bin/ytdl?\(q)", timeout: 60)
+            if res.ok == false {
+                ytdlError = res.error ?? res.message ?? "скачивание не запустилось"
+                Haptics.error()
+                return false
+            }
+            ytdlError = nil
+            ytdlMessage = res.message ?? "Скачиваю на SSD…"
+            Haptics.success()
+            _ = await loadYtdlStatus()
+            return true
+        } catch {
+            fail("ytdl_download", error)
+            ytdlError = NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
+            Haptics.error()
+            return false
+        }
+    }
+
+    /// Статус загрузок: сам разбираю форму ответа (`jobs`/`items`/`queue` или
+    /// одиночный `job`), чтобы не зависеть от версии CGI.
+    @discardableResult
+    func loadYtdlStatus() async -> Bool {
+        isLoadingYtdlStatus = true
+        defer { isLoadingYtdlStatus = false }
+        do {
+            let data = try await send("/cgi-bin/ytdl?action=status", timeout: 25)
+            let dec = JSONDecoder()
+            dec.keyDecodingStrategy = .convertFromSnakeCase
+            var jobs: [YtdlJob] = []
+            if let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                if root["ok"] as? Bool == false {
+                    ytdlError = (root["error"] as? String) ?? "статус не пришёл"
+                    return false
+                }
+                for key in ["jobs", "items", "tasks", "queue", "list", "downloads"] {
+                    if let arr = root[key] as? [Any] {
+                        for item in arr {
+                            if let d = try? JSONSerialization.data(withJSONObject: item),
+                               let job = try? dec.decode(YtdlJob.self, from: d) { jobs.append(job) }
+                        }
+                        break
+                    }
+                }
+                if jobs.isEmpty {
+                    for key in ["job", "current", "active"] {
+                        if let obj = root[key] as? [String: Any],
+                           let d = try? JSONSerialization.data(withJSONObject: obj),
+                           let job = try? dec.decode(YtdlJob.self, from: d) {
+                            jobs = [job]
+                            break
+                        }
+                    }
+                }
+            }
+            ytdlJobs = jobs
+            return true
+        } catch {
+            fail("ytdl_status", error)
+            ytdlError = NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
+            return false
         }
     }
 

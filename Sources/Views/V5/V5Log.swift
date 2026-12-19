@@ -313,6 +313,8 @@ struct LogV5View: View {
     /// списка получает новый `id`, и `onAppear` срабатывает снова, если экран
     /// ещё не заполнен (при короткой странице NextDNS).
     @State private var pageTick = 0
+    /// v6.8: устройство, для которого сейчас переключается «Пауза / Включить».
+    @State private var pausingDeviceID: String?
 
     private var accent: Color { theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49) }
 
@@ -347,7 +349,12 @@ struct LogV5View: View {
         let nd = nextdns.logs.first?.liveKey ?? ""
         let street = client.streetDomains.first.map { "\($0.ts ?? 0)|\($0.domain)" } ?? ""
         let clients = client.streetClients
-            .map { "\($0.id):\($0.isOnline ? 1 : 0):\($0.last_seen_ts ?? 0)" }
+            .map { "\($0.id):\($0.isOnline ? 1 : 0):\($0.last_seen_ts ?? 0):\($0.paused == true || client.streetPausedIDs.contains($0.id) ? 1 : 0)" }
+            .joined(separator: ",")
+        // v6.8: пауза домашних устройств — тумблер в строке журнала должен
+        // сразу перерисоваться после ответа роутера.
+        let pausedHome = tools.devices
+            .map { "\($0.ip):\($0.paused ? 1 : 0)" }
             .joined(separator: ",")
         let filters = client.filtering?.filters?.count ?? 0
         let day = historyDay.map { "d\(Int($0.timeIntervalSince1970))" } ?? "live"
@@ -360,7 +367,25 @@ struct LogV5View: View {
         let names = client.cachedDeviceNames.count + client.routerDeviceNames.count
         let namesPrint = client.deviceNamesFingerprint
         let online = client.onlineDevices.count
-        return "\(client.queryLog.count)|\(flint)|\(nextdns.logs.count)|\(nd)|\(client.streetDomains.count)|\(street)|\(clients)|\(filters)|\(day)|\(dayLog)|n\(names)|\(namesPrint)|o\(online)"
+        return "\(client.queryLog.count)|\(flint)|\(nextdns.logs.count)|\(nd)|\(client.streetDomains.count)|\(street)|\(clients)|\(filters)|\(day)|\(dayLog)|n\(names)|\(namesPrint)|o\(online)|p\(pausedHome)|\(tools.devices.count)"
+    }
+
+    // MARK: - v6.8: пакетная метка маршрута (DIRECT / узел)
+
+    /// Домены видимых строк (без NextDNS) для `route_map?action=batch`.
+    private var routeBatchDomains: [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for row in rows.prefix(120) where row.source != "NextDNS" {
+            let d = row.domain.lowercased()
+            if seen.insert(d).inserted { out.append(d) }
+        }
+        return out
+    }
+
+    /// Стабильный ключ: переводит задачу на новый день только когда сменились домены.
+    private var routeBatchKey: String {
+        Array(routeBatchDomains.prefix(60)).sorted().joined(separator: ",")
     }
 
     private var selectedDevice: V5JournalDevice? {
@@ -740,6 +765,13 @@ struct LogV5View: View {
                 }
                 .onAppear {
                     Task { await client.refreshRouterDeviceNamesIfStale() }
+                }
+                .onChange(of: routeBatchKey, initial: true) { _, _ in
+                    // v6.8: пакетный route_map разом на видимые домены — метка
+                    // «DIRECT / SE #1 / Finland-AWG» в строке журнала.
+                    let domains = Array(routeBatchDomains.prefix(60))
+                    guard !domains.isEmpty else { return }
+                    Task { await client.loadRouteBatch(domains: domains) }
                 }
                 .task(id: liveKey) {
                     // 6.1: имена с роутера обновляем при каждом открытии
@@ -1124,10 +1156,13 @@ struct LogV5View: View {
             DomainIconView(domain: row.domain, size: 24)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(row.domain)
-                    .font(.system(size: 13, weight: row.blocked ? .semibold : .regular))
-                    .foregroundStyle(row.blocked ? Color.red : Color.primary)
-                    .lineLimit(1)
+                HStack(spacing: 5) {
+                    Text(row.domain)
+                        .font(.system(size: 13, weight: row.blocked ? .semibold : .regular))
+                        .foregroundStyle(row.blocked ? Color.red : Color.primary)
+                        .lineLimit(1)
+                    routeBadge(row)
+                }
                 HStack(spacing: 5) {
                     Text(row.source)
                         .font(.system(size: 8.5, weight: .bold))
@@ -1136,6 +1171,7 @@ struct LogV5View: View {
                         .foregroundStyle(sourceTint(row.source))
                         .background(sourceTint(row.source).opacity(0.14), in: Capsule())
                     deviceButton(row)
+                    pauseButton(row)
                 }
                 if let rule = row.rule, !rule.isEmpty {
                     // Подсветка виновника: какой список и какое правило закрыли домен.
@@ -1183,6 +1219,97 @@ struct LogV5View: View {
             }
         }
         .contentShape(Rectangle())
+    }
+
+    /// v6.8: метка маршрута у домена — «DIRECT» или конкретный узел
+    /// («SE #1», «Finland-AWG», «Albania-AWG»). Берётся из пакетного route_map.
+    @ViewBuilder
+    private func routeBadge(_ row: V5MergedRow) -> some View {
+        if row.source != "NextDNS", let match = client.routeMatch(for: row.domain),
+           let text = match.shortLabel {
+            let tint: Color = match.isDirect ? .green : (match.isRejected ? .red : .purple)
+            Text(text)
+                .font(.system(size: 8, weight: .bold))
+                .lineLimit(1)
+                .padding(.horizontal, 4)
+                .padding(.vertical, 1)
+                .foregroundStyle(tint)
+                .background(tint.opacity(0.14), in: Capsule())
+        }
+    }
+
+    /// Куда ведёт тумблер паузы устройства из строки журнала.
+    private struct PauseTarget {
+        var street: StreetClient?
+        var mac: String?
+        var ip: String?
+    }
+
+    private func pauseTarget(_ device: V5JournalDevice) -> PauseTarget? {
+        if device.kind == .street, let street = device.street {
+            return PauseTarget(street: street, mac: nil, ip: device.ip)
+        }
+        if device.kind == .home {
+            if let street = device.street {
+                return PauseTarget(street: street, mac: nil, ip: device.ip)
+            }
+            let mac = device.router?.mac ?? device.mac ?? ""
+            let ip = device.router?.ip ?? device.ip ?? ""
+            if !mac.isEmpty || !ip.isEmpty {
+                return PauseTarget(street: nil, mac: mac, ip: ip)
+            }
+        }
+        return nil
+    }
+
+    /// v6.8: тумблер «Пауза / Включить интернет» справа от имени устройства.
+    /// Домашние — `/cgi-bin/devices` `action=internet`, уличные — `action=street_pause`.
+    @ViewBuilder
+    private func pauseButton(_ row: V5MergedRow) -> some View {
+        let dev = device(for: row)
+        if dev.kind != .nextdns, dev.id != V5JournalFeed.localDeviceID,
+           let target = pauseTarget(dev) {
+            let working = pausingDeviceID == dev.id
+            Button {
+                Haptics.tap()
+                guard pausingDeviceID == nil else { return }
+                pausingDeviceID = dev.id
+                Task {
+                    if let street = target.street {
+                        _ = await tools.setStreetPaused(id: street.id, paused: !dev.paused)
+                        await client.loadStreetClients()
+                    } else {
+                        _ = await tools.setInternet(mac: target.mac ?? "",
+                                                    ip: target.ip ?? "",
+                                                    on: dev.paused)
+                        await client.refreshOnlineDevices()
+                    }
+                    pausingDeviceID = nil
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    if working {
+                        ProgressView().scaleEffect(0.55).frame(width: 10, height: 10)
+                    } else {
+                        Image(systemName: dev.paused ? "play.circle.fill" : "pause.circle")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    Text(dev.paused ? "Включить" : "Пауза")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .lineLimit(1)
+                }
+                .foregroundStyle(dev.paused ? Color.orange : Color.secondary)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 2)
+                .background((dev.paused ? Color.orange : Color.secondary).opacity(0.14), in: Capsule())
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(working)
+            .accessibilityLabel(dev.paused
+                                ? "Включить интернет для \(dev.name)"
+                                : "Поставить на паузу интернет \(dev.name)")
+        }
     }
 
     /// Имя устройства в строке — кнопка: тап открывает карточку устройства,

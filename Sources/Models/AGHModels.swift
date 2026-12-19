@@ -272,10 +272,12 @@ struct StreetClient: Codable, Identifiable {
     let last_seen_ts: Int?
     let last_seen_ago: Int?
     let source_ip: String?
+    /// v6.8: клиент поставлен на паузу (`xray_sr`, `street_pause`).
+    let paused: Bool?
 
     private enum CodingKeys: String, CodingKey {
         case id, name, inbound, port, online, active_socket, requests_count,
-             domains_count, last_seen, last_seen_ts, last_seen_ago, source_ip
+             domains_count, last_seen, last_seen_ts, last_seen_ago, source_ip, paused
         case proto = "protocol"
     }
 
@@ -317,6 +319,9 @@ struct StreetClientsResponse: Codable {
     let ok: Bool?
     let clients: [StreetClient]?
     let domains: [StreetDomain]?
+    /// v6.8: id клиентов, поставленных на паузу.
+    let paused: [String]?
+    let street_paused: [String]?
 }
 
 enum StatsPeriod: String, CaseIterable, Identifiable {

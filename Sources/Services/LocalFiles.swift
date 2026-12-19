@@ -79,6 +79,30 @@ final class LocalFilesStore: ObservableObject {
         pendingOpen = item
     }
 
+    /// v6.8: текст из буфера обмена → файл в LocalFiles и сразу во встроенном
+    /// просмотрщике (`aghmanager://clipboard` для команды Shortcuts в LiveContainer).
+    @discardableResult
+    func importClipboard() -> LocalFileItem? {
+        let pb = UIPasteboard.general
+        guard pb.hasStrings, let raw = pb.string, !raw.isEmpty else {
+            lastError = "В буфере обмена нет текста"
+            return nil
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        var ext = "txt"
+        if (trimmed.hasPrefix("{") && trimmed.hasSuffix("}"))
+            || (trimmed.hasPrefix("[") && trimmed.hasSuffix("]")) {
+            ext = "json"
+        }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        let name = "clipboard-\(f.string(from: Date())).\(ext)"
+        guard let item = save(data: Data(raw.utf8), name: name) else { return nil }
+        pendingOpen = item
+        return item
+    }
+
     /// Копия внешнего файла в `Documents/LocalFiles`. Одноимённый не затирается:
     /// рядом появится «config 2.conf».
     @discardableResult

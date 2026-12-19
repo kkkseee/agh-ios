@@ -333,7 +333,8 @@ final class MediaPlayer: ObservableObject {
             let t = token.addingPercentEncoding(withAllowedCharacters: MediaPlayer.querySet) ?? ""
             link += "?t=\(t)"
         }
-        return URL(string: link)
+        // v6.8: `?token=` рядом с `t=` — его ждёт медиасервер в паре с ключом приложения.
+        return URL(string: AGHTokenStore.shared.appendingToken(to: link))
     }
 
     static let querySet: CharacterSet = {
@@ -355,8 +356,11 @@ final class MediaPlayer: ObservableObject {
 
     /// Заголовки для AVURLAsset: токен уходит заголовком, а не в открытом URL.
     var streamHeaders: [String: String] {
+        var out: [String: String] = [:]
         let token = mediaToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        return token.isEmpty ? [:] : ["X-Media-Token": token]
+        if !token.isEmpty { out["X-Media-Token"] = token }
+        if let agh = AGHTokenStore.shared.queryToken { out["X-AGH-Token"] = agh }
+        return out
     }
 
     private func asset(for item: MediaItem) -> AVURLAsset? {
@@ -986,7 +990,7 @@ final class MediaPlayer: ObservableObject {
             let t = token.addingPercentEncoding(withAllowedCharacters: MediaPlayer.querySet) ?? ""
             link += "?t=\(t)"
         }
-        return URL(string: link)
+        return URL(string: AGHTokenStore.shared.appendingToken(to: link))
     }
 
     /// Обложка из папки: cover.jpg / folder.jpg / front.png и похожие.
@@ -1276,7 +1280,8 @@ final class MediaPlayer: ObservableObject {
     private func folderEntries(_ folder: String) async -> [FileEntry]? {
         let base = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         let enc = folder.addingPercentEncoding(withAllowedCharacters: MediaPlayer.querySet) ?? ""
-        guard let url = URL(string: "\(base):8089/cgi-bin/files?path=\(enc)") else { return nil }
+        guard let url0 = URL(string: "\(base):8089/cgi-bin/files?path=\(enc)") else { return nil }
+        let url = AGHTokenStore.shared.urlWithToken(url0)
         guard let (data, _) = try? await URLSession.shared.data(from: url) else { return nil }
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
@@ -1292,7 +1297,7 @@ final class MediaPlayer: ObservableObject {
             let t = token.addingPercentEncoding(withAllowedCharacters: MediaPlayer.querySet) ?? ""
             link += "&t=\(t)"
         }
-        return URL(string: link)
+        return URL(string: AGHTokenStore.shared.appendingToken(to: link))
     }
 
     // MARK: Позиция для видео

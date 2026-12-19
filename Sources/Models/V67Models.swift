@@ -48,6 +48,7 @@ struct PKeyCidResponse: Decodable {
     var cidFormatted: String?
     var pid: String?
     var product: String?
+    var key: String?
     var source: String?
     var error: String?
 }
@@ -99,9 +100,51 @@ struct PKeyFeedBlock: Decodable {
 struct PKeyFeedsResponse: Decodable {
     var ok: Bool?
     var ts: Int?
+    var q: String?
     var pkeytool: PKeyFeedBlock?
     var kichhoat: PKeyFeedBlock?
+    var jike: PKeyFeedBlock?
     var errors: [String: String]?
+    var error: String?
+}
+
+/// v6.8: одна запись истории получения CID (30 дней, SSD `/agh_keys/cid_history.json`).
+struct PKeyCidHistoryItem: Decodable, Identifiable, Hashable {
+    var ts: Int?
+    var date: String?
+    var time: String?
+    var created: String?
+    var at: String?
+    var product: String?
+    var pid: String?
+    var iid: String?
+    var iidFormatted: String?
+    var cid: String?
+    var cidFormatted: String?
+    var key: String?
+    var source: String?
+
+    var id: String {
+        [cidFormatted ?? cid ?? "", iidFormatted ?? iid ?? "", key ?? "", created ?? at ?? date ?? "", time ?? ""]
+            .joined(separator: "|")
+    }
+
+    /// Дата и время одной строкой, как их отдаёт сервер.
+    var stamp: String {
+        if let c = created, !c.isEmpty { return c }
+        if let a = at, !a.isEmpty { return a }
+        let d = (date ?? "").trimmingCharacters(in: .whitespaces)
+        let t = (time ?? "").trimmingCharacters(in: .whitespaces)
+        return [d, t].filter { !$0.isEmpty }.joined(separator: " ")
+    }
+}
+
+struct PKeyCidHistoryResponse: Decodable {
+    var ok: Bool?
+    var ts: Int?
+    var count: Int?
+    var days: Int?
+    var items: [PKeyCidHistoryItem]?
     var error: String?
 }
 

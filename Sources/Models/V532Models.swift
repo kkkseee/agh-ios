@@ -65,6 +65,18 @@ struct RouteMatch: Codable, Equatable {
         guard let chain, chain.count > 2 else { return nil }
         return chain.joined(separator: " → ")
     }
+
+    /// v6.8: короткая метка для строки журнала — «DIRECT», «SE #1», «Albania-AWG».
+    var shortLabel: String? {
+        if isDirect { return "DIRECT" }
+        if isRejected { return "REJECT" }
+        if kind == "none" { return nil }
+        let live = (node ?? "").trimmingCharacters(in: .whitespaces)
+        if !live.isEmpty { return live }
+        let group = (target ?? "").trimmingCharacters(in: .whitespaces)
+        if !group.isEmpty { return group }
+        return nil
+    }
 }
 
 /// Ответ `/cgi-bin/route_map`.

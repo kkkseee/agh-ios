@@ -17,6 +17,10 @@ enum AGHDeepLink {
     static let tabKey = "v5_tab"
     /// Экран (`V5Sheet.rawValue`), который надо открыть после перехода.
     static let sheetKey = "v5_pending_sheet"
+    /// v6.8: `aghmanager://cid?iid=…` — IID, который надо подставить в поле.
+    static let iidKey = "v5_pkey_pending_iid"
+    /// v6.8: вкладка экрана «Ключи и CID» (`cid` / `check` / `feeds` / `saved` / `history`).
+    static let pkeyTabKey = "v5_pkey_tab"
     /// Пакет приложения для ссылок LiveContainer.
     static let bundleID = "com.fibeo.aghmanager"
 
@@ -79,6 +83,22 @@ enum AGHDeepLink {
         case "events", "события":
             select(tab: .more)
             UserDefaults.standard.set(V5Sheet.events.rawValue, forKey: sheetKey)
+        case "cid", "pkey", "keys", "ключи":
+            // v6.8: сразу «Ключи и CID» на вкладке ввода IID.
+            select(tab: .more)
+            UserDefaults.standard.set(V5Sheet.pkey.rawValue, forKey: sheetKey)
+            UserDefaults.standard.set("cid", forKey: pkeyTabKey)
+            if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false),
+               let iid = comps.queryItems?.first(where: { $0.name.lowercased() == "iid" })?.value,
+               !iid.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                UserDefaults.standard.set(iid, forKey: iidKey)
+            }
+        case "clipboard", "paste", "буфер":
+            // v6.8: текст из буфера → файл в LocalFiles и сразу просмотр
+            // (команда iOS Shortcuts внутри LiveContainer).
+            MainActor.assumeIsolated {
+                LocalFilesStore.shared.importClipboard()
+            }
         default:
             return false
         }

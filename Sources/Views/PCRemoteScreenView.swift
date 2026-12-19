@@ -578,7 +578,8 @@ struct PCRemoteScreenView: View {
     private func fetchFromRouter() async -> (ip: String, port: UInt16, password: String)? {
         let base = RouteManager.shared.rewrite(MediaPlayer.shared.baseURL)
             .trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-        guard let url = URL(string: base + ":8089/cgi-bin/pc?action=vnc") else { return nil }
+        guard let url0 = URL(string: base + ":8089/cgi-bin/pc?action=vnc") else { return nil }
+        let url = AGHTokenStore.shared.urlWithToken(url0)
         guard let (data, response) = try? await URLSession.shared.data(from: url),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let answer = try? JSONDecoder().decode(RemoteVNC.self, from: data),

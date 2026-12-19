@@ -107,6 +107,12 @@ struct MediaV5View: View {
                                  tint: .purple) {
                             sheet = .torrentSearch
                         }
+                        divider
+                        V5HubRow(icon: "arrow.down.circle.fill", title: "Скачать видео по ссылке",
+                                 subtitle: "YouTube, VK, Rutube → SSD Movies / Music",
+                                 tint: .red) {
+                            sheet = .videoDownload
+                        }
                     }
 
                     group("Плеер") {

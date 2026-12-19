@@ -400,7 +400,7 @@ enum V5JournalDevices {
                                ip: ip,
                                mac: nil,
                                online: info.isOnline,
-                               paused: false,
+                               paused: info.paused == true,
                                street: info)
     }
 

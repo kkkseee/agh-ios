@@ -293,6 +293,12 @@ enum V5Sheet: String, Identifiable {
     case speedtest
     // v6.7: почта @kiski.loc.cc (+ запасной mail.tm) — ящики, письма, коды.
     case tempMail
+    // v6.8: встроенный браузер с изолированными cookies и Desktop/Mobile UA.
+    case browser
+    // v6.8: пульт ТВ — Apple TV 4K и LG C3 через `/cgi-bin/tv_remote`.
+    case tvRemote
+    // v6.8: скачивание видео по ссылке на SSD (`/cgi-bin/ytdl`).
+    case videoDownload
 
     var id: String { rawValue }
 }
@@ -380,6 +386,9 @@ struct V5SheetHost: ViewModifier {
                     case .pkey: V5PKeyView()
                     case .speedtest: V5SpeedtestView()
                     case .tempMail: V5TempMailView()
+                    case .browser: V5BrowserView()
+                    case .tvRemote: V5TVRemoteView()
+                    case .videoDownload: V5VideoDownloadView()
                     }
                 }
                 .environmentObject(client)
