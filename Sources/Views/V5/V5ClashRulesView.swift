@@ -681,7 +681,7 @@ struct V5ClashRulesView: View {
         if rule.editable {
             Button {
                 Haptics.tap()
-                sheet = .edit(rule, options: options(for: rule))
+                sheet = .edit(rule, options(for: rule))
             } label: {
                 Label("Редактировать…", systemImage: "pencil")
             }
