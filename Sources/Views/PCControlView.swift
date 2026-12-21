@@ -41,7 +41,7 @@ struct PCControlView: View {
                 .padding(.horizontal, 14)
                 .padding(.bottom, 26)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Пульт ПК")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -840,7 +840,7 @@ struct ConnectionsRadarView: View {
                 .padding(.horizontal, 14)
                 .padding(.bottom, 24)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Радар соединений")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $search, prompt: "Домен, IP или правило")

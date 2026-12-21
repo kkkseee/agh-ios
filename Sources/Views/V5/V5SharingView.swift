@@ -56,7 +56,7 @@ struct V5SharingView: View {
                 .padding(.top, 6)
                 .padding(.bottom, 26)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Друзьям")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

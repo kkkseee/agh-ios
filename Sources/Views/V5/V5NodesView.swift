@@ -66,7 +66,7 @@ struct V5NodesView: View {
                 .padding(.horizontal, 14)
                 .padding(.bottom, 26)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Узлы и маршруты")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -726,7 +726,7 @@ struct V5GroupNodeSheet: View {
                 .padding(.top, 4)
                 .padding(.bottom, 26)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle(group.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

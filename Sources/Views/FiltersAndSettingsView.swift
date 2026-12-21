@@ -372,7 +372,7 @@ struct FiltersAndSettingsView: View {
             .searchable(text: $ruleSearch, prompt: "Поиск по своим правилам")
             .miniPlayerInset()
             .glassListBackground()
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Управление")
             .navigationBarTitleDisplayMode(.inline)
             .refreshable { await client.refreshAll() }

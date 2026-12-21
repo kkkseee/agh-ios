@@ -33,31 +33,29 @@ struct SiteFixView: View {
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                AuroraBackground(accent: accent).ignoresSafeArea()
-                ScrollView {
-                    VStack(spacing: 10) {
-                        inputCard
-                        if checking {
-                            HStack(spacing: 7) {
-                                ProgressView().scaleEffect(0.7)
-                                Text("Смотрю AdGuard Home, NextDNS и OpenClash…")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.top, 6)
+            ScrollView {
+                VStack(spacing: 10) {
+                    inputCard
+                    if checking {
+                        HStack(spacing: 7) {
+                            ProgressView().scaleEffect(0.7)
+                            Text("Смотрю AdGuard Home, NextDNS и OpenClash…")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
                         }
-                        if let agh { aghCard(agh) }
-                        if let dns { dnsCard(dns) }
-                        if let route { routeCard(route) }
-                        if agh != nil || dns != nil || route != nil {
-                            tipsCard
-                        }
+                        .padding(.top, 6)
                     }
-                    .padding(14)
-                    .padding(.bottom, 20)
+                    if let agh { aghCard(agh) }
+                    if let dns { dnsCard(dns) }
+                    if let route { routeCard(route) }
+                    if agh != nil || dns != nil || route != nil {
+                        tipsCard
+                    }
                 }
+                .padding(14)
+                .padding(.bottom, 20)
             }
+            .auroraNavigationBackground(accent: accent, opacity: 1)
             .navigationTitle("Починить сайт")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

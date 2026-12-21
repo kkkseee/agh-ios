@@ -72,7 +72,7 @@ struct V5FiltersView: View {
                 .padding(.horizontal, 14)
                 .padding(.bottom, 26)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Фильтры и правила")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -819,7 +819,7 @@ struct V5RewritesSheet: View {
                 .padding(.top, 4)
                 .padding(.bottom, 24)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("DNS-перезаписи")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

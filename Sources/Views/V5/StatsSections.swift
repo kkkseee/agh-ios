@@ -275,7 +275,7 @@ struct StatsV5View: View {
                 .padding(.bottom, 24)
             }
             .miniPlayerInset()
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Статистика")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

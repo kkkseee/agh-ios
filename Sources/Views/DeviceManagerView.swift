@@ -88,7 +88,7 @@ struct DeviceManagerView: View {
                 .padding(.horizontal, 14)
                 .padding(.bottom, 24)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Устройства")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $search, prompt: "Имя, IP или MAC")
@@ -245,7 +245,7 @@ struct DeviceDetailView: View {
                 .padding(.horizontal, 14)
                 .padding(.bottom, 28)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle(fresh.shownName)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

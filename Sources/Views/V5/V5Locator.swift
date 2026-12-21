@@ -319,7 +319,7 @@ struct V5LocatorView: View {
                     offCard
                 }
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Локатор")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

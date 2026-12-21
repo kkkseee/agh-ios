@@ -89,7 +89,7 @@ struct V5ClientsView: View {
                 .padding(.horizontal, 14)
                 .padding(.bottom, 26)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Устройства")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -434,7 +434,7 @@ struct V5ClientDetailSheet: View {
                 .padding(.top, 4)
                 .padding(.bottom, 24)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Устройство")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -542,7 +542,7 @@ struct V5RouterDeviceSheet: View {
                 .padding(.top, 4)
                 .padding(.bottom, 24)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Устройство сети")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -729,7 +729,7 @@ struct V5StreetClientSheet: View {
                 .padding(.top, 4)
                 .padding(.bottom, 24)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("С улицы")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -72,7 +72,7 @@ struct V5LocatorMemberSheet: View {
                 .padding(.top, 4)
                 .padding(.bottom, 26)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle(member?.title ?? "Участник")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -692,7 +692,7 @@ struct V5LocatorAddMemberSheet: View {
                 .padding(.top, 4)
                 .padding(.bottom, 26)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Новый участник")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -906,7 +906,7 @@ struct V5LocatorAddPlaceSheet: View {
                 .padding(.top, 4)
                 .padding(.bottom, 26)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Новое место")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1197,7 +1197,7 @@ struct V5LocatorSubscriptionSheet: View {
                 .padding(.top, 4)
                 .padding(.bottom, 26)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Уведомление")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1538,7 +1538,7 @@ struct V5LocatorOwnTracksSheet: View {
                 .padding(.top, 4)
                 .padding(.bottom, 26)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle(member?.title ?? "OwnTracks")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1595,7 +1595,7 @@ struct V5LocatorEditMemberSheet: View {
                 .padding(.top, 4)
                 .padding(.bottom, 26)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Редактировать")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

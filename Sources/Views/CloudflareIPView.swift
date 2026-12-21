@@ -52,7 +52,7 @@ struct CloudflareIPView: View {
                 .padding(.horizontal, 14)
                 .padding(.bottom, 28)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Проверка Cloudflare IP")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

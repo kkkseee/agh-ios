@@ -92,7 +92,7 @@ struct V5DohBenchView: View {
                 .padding(.top, 6)
                 .padding(.bottom, 28)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Тест скорости DoH")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

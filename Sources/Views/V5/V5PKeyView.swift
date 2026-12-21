@@ -90,11 +90,7 @@ struct V5PKeyView: View {
                 .padding(.bottom, 28)
             }
             .scrollDismissesKeyboard(.immediately)
-            .background(
-                AuroraBackground(accent: accent).opacity(0.9)
-                    .contentShape(Rectangle())
-                    .onTapGesture { hideKeyboard() }
-            )
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Ключи и CID")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

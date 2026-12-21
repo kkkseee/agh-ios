@@ -51,11 +51,7 @@ struct V5VideoDownloadView: View {
                 .padding(.bottom, 28)
             }
             .scrollDismissesKeyboard(.interactively)
-            .background(
-                AuroraBackground(accent: accent).opacity(0.9)
-                    .contentShape(Rectangle())
-                    .onTapGesture { hideKeyboard() }
-            )
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Скачать видео")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

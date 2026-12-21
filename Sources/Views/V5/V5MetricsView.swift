@@ -28,7 +28,7 @@ struct V5Metrics24View: View {
                 .padding(.horizontal, 14)
                 .padding(.bottom, 24)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Метрики 24 ч")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -195,7 +195,7 @@ struct V5ConnectionView: View {
                 .padding(.horizontal, 14)
                 .padding(.bottom, 24)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Подключение")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

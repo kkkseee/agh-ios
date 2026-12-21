@@ -145,13 +145,10 @@ struct MusicLibraryView: View {
             // v4.1.3: сплошная непрозрачная подложка (системный цвет — 100% непрозрачный)
             // плюс аврора поверх. Без неё после закрытия вложенного плеера шторка
             // становилась полупрозрачной и сквозь неё просвечивал «Роутер» (IMG_1164).
-            .background {
-                ZStack {
-                    Color(.systemGroupedBackground)
-                    AuroraBackground(accent: accent).opacity(0.55)
-                }
-                .ignoresSafeArea()
-            }
+            // 6.12: тот же слой — в нативном контейнере NavigationStack (edge-to-edge
+            // под прозрачной шапкой и Liquid Glass шторкой).
+            .auroraNavigationBackground(accent: accent, opacity: 0.55,
+                                        base: Color(.systemGroupedBackground))
             .presentationBackground(Color(.systemGroupedBackground))
             .navigationTitle("Музыка")
             .navigationBarTitleDisplayMode(.inline)
@@ -1367,7 +1364,7 @@ struct AlbumDetailView: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 30)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.5))
+            .auroraNavigationBackground(accent: accent, opacity: 0.5)
             .navigationTitle(album.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1441,7 +1438,7 @@ struct ArtistDetailView: View {
                     albumGrid.padding(16)
                 }
             }
-            .background(AuroraBackground(accent: accent).opacity(0.5))
+            .auroraNavigationBackground(accent: accent, opacity: 0.5)
             .navigationTitle(artist.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1538,7 +1535,7 @@ struct PlaylistDetailView: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 28)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.5))
+            .auroraNavigationBackground(accent: accent, opacity: 0.5)
             .navigationTitle(playlist.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1597,7 +1594,7 @@ struct GenreSongsView: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 28)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.5))
+            .auroraNavigationBackground(accent: accent, opacity: 0.5)
             .navigationTitle(genre.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1684,7 +1681,7 @@ struct MusicStatsView: View {
                 }
                 .padding(16)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.5))
+            .auroraNavigationBackground(accent: accent, opacity: 0.5)
             .navigationTitle("Итоги")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1834,7 +1831,7 @@ struct NavidromeConnectSheet: View {
                 }
                 .padding(16)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.5))
+            .auroraNavigationBackground(accent: accent, opacity: 0.5)
             .navigationTitle("Подключение")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

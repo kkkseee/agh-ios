@@ -129,6 +129,47 @@ extension View {
         scrollContentBackground(.hidden)
     }
 
+    /// 6.12: edge-to-edge фон Aurora в нативном контейнере `NavigationStack`.
+    ///
+    /// iOS 18+ (включая iOS 26/27 с Liquid Glass): `containerBackground(for: .navigation)`
+    /// кладёт градиент в контейнер навигации — он тянется под прозрачную шапку
+    /// и до самого края экрана за плавающим Liquid Glass таббаром, остаётся
+    /// неподвижным при переходах и не мешает системным барам оставаться
+    /// стеклянными (никаких custom toolbar/tabBar background). Обычный
+    /// `.background(...)` на `ScrollView`/`List` обрезался по safe area —
+    /// отсюда были белые полосы сверху и снизу (IMG_1662).
+    @ViewBuilder
+    func auroraNavigationBackground(accent: Color, opacity: Double = 0.9, base: Color? = nil) -> some View {
+        if #available(iOS 18.0, *) {
+            containerBackground(for: .navigation) {
+                ZStack {
+                    if let base { base }
+                    AuroraBackground(accent: accent).opacity(opacity)
+                }
+            }
+        } else {
+            background {
+                ZStack {
+                    if let base { base }
+                    AuroraBackground(accent: accent).opacity(opacity)
+                }
+                .ignoresSafeArea()
+            }
+        }
+    }
+
+    /// 6.12: убрать системную белую подложку контейнера `NavigationStack`,
+    /// когда Aurora-фон уже лежит под всем экраном (например, у «Журнала»
+    /// над стеком своя шапка). На iOS 17 — прежний `.background`.
+    @ViewBuilder
+    func auroraNavigationClear(accent: Color, opacity: Double = 0.9) -> some View {
+        if #available(iOS 18.0, *) {
+            containerBackground(Color.clear, for: .navigation)
+        } else {
+            background(AuroraBackground(accent: accent).opacity(opacity))
+        }
+    }
+
     /// Лёгкая подложка строки списка: без материала и теней — сотни строк
     /// скроллятся плавно на 120 Гц.
     func listRowSurface(corner: CGFloat = 12, tint: Color? = nil, active: Bool = false) -> some View {

@@ -57,7 +57,7 @@ struct WiFiJournalV5View: View {
             }
             .miniPlayerInset()
             .glassListBackground()
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .refreshable { await refresh(full: true) }
             .task(id: scenePhase) { await pollLoop() }
             .navigationTitle("Журнал Wi-Fi")

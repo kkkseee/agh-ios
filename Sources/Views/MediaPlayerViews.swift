@@ -2189,20 +2189,18 @@ struct ExternalPlayerSheet: View {
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                AuroraBackground(accent: tint).ignoresSafeArea()
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        header
-                        if let link = player.streamURL(item)?.absoluteString {
-                            linkCard(link)
-                        }
-                        actions
-                        hint
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    header
+                    if let link = player.streamURL(item)?.absoluteString {
+                        linkCard(link)
                     }
-                    .padding(16)
+                    actions
+                    hint
                 }
+                .padding(16)
             }
+            .auroraNavigationBackground(accent: tint, opacity: 1)
             .navigationTitle("Внешний плеер")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -2414,26 +2412,24 @@ struct OfflineCacheView: View {
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                AuroraBackground(accent: tint).ignoresSafeArea()
-                ScrollView {
-                    VStack(spacing: 10) {
-                        summary
-                        if library.offlineItems().isEmpty {
-                            Text("Пока ничего не сохранено. В файлах SSD у трека или фильма выберите «Сохранить в офлайн».")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(.secondary)
-                                .multilineTextAlignment(.center)
-                                .padding(.top, 20)
-                                .padding(.horizontal, 12)
-                        }
-                        ForEach(library.offlineItems()) { item in
-                            row(item)
-                        }
+            ScrollView {
+                VStack(spacing: 10) {
+                    summary
+                    if library.offlineItems().isEmpty {
+                        Text("Пока ничего не сохранено. В файлах SSD у трека или фильма выберите «Сохранить в офлайн».")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                            .padding(.top, 20)
+                            .padding(.horizontal, 12)
                     }
-                    .padding(16)
+                    ForEach(library.offlineItems()) { item in
+                        row(item)
+                    }
                 }
+                .padding(16)
             }
+            .auroraNavigationBackground(accent: tint, opacity: 1)
             .navigationTitle("Офлайн-кэш")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -83,7 +83,7 @@ struct V5ClashRulesView: View {
                 .padding(.top, 6)
                 .padding(.bottom, 28)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Правила и списки")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -948,7 +948,7 @@ private struct ClashProviderPreviewSheet: View {
                 .padding(.top, 6)
                 .padding(.bottom, 26)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle(provider.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1138,7 +1138,7 @@ private struct ClashAddProviderSheet: View {
                 .padding(.top, 6)
                 .padding(.bottom, 26)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Добавить список")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1360,7 +1360,7 @@ private struct ClashRuleFormSheet: View {
                 .padding(.top, 6)
                 .padding(.bottom, 26)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1784,7 +1784,7 @@ private struct ClashGroupCreateSheet: View {
                 .padding(.top, 6)
                 .padding(.bottom, 26)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Создать группу")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

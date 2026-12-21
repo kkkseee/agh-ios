@@ -40,7 +40,7 @@ struct HomeV5View: View {
     private var homeNavigation: some View {
         NavigationStack {
             content
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Дом")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

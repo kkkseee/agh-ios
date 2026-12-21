@@ -30,7 +30,7 @@ struct TempHistoryView: View {
                 .padding(.horizontal, 14)
                 .padding(.bottom, 24)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Температура за сутки")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -120,7 +120,7 @@ struct BackupsView: View {
                 .padding(.horizontal, 14)
                 .padding(.bottom, 24)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Бэкапы конфигов")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -273,7 +273,7 @@ struct BlocklistsView: View {
                 .padding(.horizontal, 14)
                 .padding(.bottom, 24)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Блоклисты")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

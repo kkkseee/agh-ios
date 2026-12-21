@@ -31,7 +31,7 @@ struct TailscaleView: View {
                 .padding(.bottom, 28)
             }
             .refreshable { await tools.loadTailscale() }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Tailscale")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -534,7 +534,7 @@ private struct AuthKeySheet: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.85))
+            .auroraNavigationBackground(accent: accent, opacity: 0.85)
             .navigationTitle("Новое устройство")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

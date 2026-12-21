@@ -751,7 +751,7 @@ struct LogV5View: View {
                 }
                 .miniPlayerInset()
                 .glassListBackground()
-                .background(AuroraBackground(accent: accent).opacity(0.9))
+                .auroraNavigationClear(accent: accent)
                 .navigationTitle(selectedDevice?.name ?? "Все устройства")
                 .navigationBarTitleDisplayMode(.inline)
                 // v6.9: одна общая кнопка «Пауза интернета / Включить интернет»
@@ -909,7 +909,15 @@ struct LogV5View: View {
                 }
             }
         }
-        .background(AuroraBackground(accent: accent).opacity(0.9))
+        // 6.12: Aurora на весь экран вкладки (edge-to-edge, включая статус-бар
+        // и область Liquid Glass таббара). Шапка «Журнала» лежит над стеком,
+        // поэтому фон здесь, а внутри NavigationStack — прозрачный контейнер
+        // (`auroraNavigationClear`), чтобы стек не закрывал градиент белым.
+        .background {
+            AuroraBackground(accent: accent)
+                .opacity(0.9)
+                .ignoresSafeArea()
+        }
     }
 
     // MARK: - Шапка
@@ -1459,7 +1467,7 @@ struct V5LogDetailSheet: View {
                 .padding(.top, 4)
                 .padding(.bottom, 24)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Запрос")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

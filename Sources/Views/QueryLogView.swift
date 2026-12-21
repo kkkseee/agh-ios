@@ -286,7 +286,7 @@ struct QueryLogView: View {
             }
             .miniPlayerInset()
             .glassListBackground()
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .searchable(text: $searchText, prompt: "Домен или устройство")
             .navigationTitle("Журнал запросов")
             .navigationBarTitleDisplayMode(.inline)

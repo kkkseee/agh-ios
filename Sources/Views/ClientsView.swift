@@ -73,7 +73,7 @@ struct ClientsView: View {
             }
             .miniPlayerInset()
             .glassListBackground()
-            .background(AuroraBackground(accent: Color(red: 0.41, green: 0.76, blue: 0.49)).opacity(0.9))
+            .auroraNavigationBackground(accent: Color(red: 0.41, green: 0.76, blue: 0.49))
             .navigationTitle("Устройства")
             .navigationBarTitleDisplayMode(.inline)
             .refreshable {

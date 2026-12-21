@@ -72,7 +72,7 @@ struct V5TVRemoteView: View {
                 .padding(.top, 6)
                 .padding(.bottom, 28)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Пульт ТВ")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

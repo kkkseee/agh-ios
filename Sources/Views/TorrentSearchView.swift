@@ -12,12 +12,10 @@ struct TorrentSearchView: View {
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                AuroraBackground(accent: accent).ignoresSafeArea()
-                TorrentSearchPanel(initialQuery: initialQuery,
-                                   initialCategory: initialCategory,
-                                   embedded: false)
-            }
+            TorrentSearchPanel(initialQuery: initialQuery,
+                               initialCategory: initialCategory,
+                               embedded: false)
+            .auroraNavigationBackground(accent: accent, opacity: 1)
             .navigationTitle("Поиск раздач")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

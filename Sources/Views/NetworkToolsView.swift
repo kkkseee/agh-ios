@@ -28,7 +28,7 @@ struct NetworkSpeedView: View {
                 .padding(.horizontal, 14)
                 .padding(.bottom, 26)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Скорость сети")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -173,7 +173,7 @@ struct NetCheckView: View {
                 .padding(.horizontal, 14)
                 .padding(.bottom, 26)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Проверка сети")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -311,7 +311,7 @@ struct PortsAuditView: View {
                 .padding(.horizontal, 14)
                 .padding(.bottom, 24)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Открытые порты")
             .navigationBarTitleDisplayMode(.inline)
             .searchable(text: $search, prompt: "Устройство или IP")

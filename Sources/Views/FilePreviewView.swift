@@ -31,8 +31,7 @@ struct FilePreviewSheet: View {
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                AuroraBackground(accent: accent).opacity(0.9)
+            Group {
                 if loading {
                     VStack(spacing: 8) {
                         ProgressView()
@@ -77,6 +76,7 @@ struct FilePreviewSheet: View {
                         .ignoresSafeArea(edges: .bottom)
                 }
             }
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle(entry.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -135,7 +135,7 @@ struct WhyBlockedSheet: View {
                 .padding(.horizontal, 14)
                 .padding(.bottom, 24)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Почему так?")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

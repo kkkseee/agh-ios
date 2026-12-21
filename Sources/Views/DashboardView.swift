@@ -58,7 +58,7 @@ struct DashboardView: View {
                 .padding(.bottom, 24)
             }
             .miniPlayerInset()
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("AdGuard Home")
             .navigationBarTitleDisplayMode(.inline)
             .refreshable {

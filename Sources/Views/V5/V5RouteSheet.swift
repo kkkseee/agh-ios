@@ -61,7 +61,7 @@ struct V5DomainRouteSheet: View {
                 .padding(.top, 4)
                 .padding(.bottom, 26)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Маршрут домена")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

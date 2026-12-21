@@ -98,7 +98,7 @@ struct V5AppleseumView: View {
                 .padding(.top, 4)
                 .padding(.bottom, 26)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Appleseum")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

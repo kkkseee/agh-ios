@@ -25,7 +25,7 @@ struct V5TravelCardSheet: View {
                 }
                 .padding(14)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Режим отъезда")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -58,7 +58,7 @@ struct V5DoctorCardSheet: View {
                 }
                 .padding(14)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Авто-доктор")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

@@ -535,7 +535,7 @@ struct V5LogDeviceSheet: View {
                 .padding(.top, 4)
                 .padding(.bottom, 24)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Устройство")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

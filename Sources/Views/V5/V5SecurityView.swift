@@ -56,7 +56,7 @@ struct V5SecurityView: View {
                 .padding(.top, 4)
                 .padding(.bottom, 26)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Безопасность")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

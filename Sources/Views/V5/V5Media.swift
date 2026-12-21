@@ -138,7 +138,7 @@ struct MediaV5View: View {
                 .padding(.bottom, 22)
             }
             .miniPlayerInset()
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Медиа")
             .navigationBarTitleDisplayMode(.inline)
             .v5Sheets($sheet)

@@ -134,7 +134,7 @@ struct MoreV5View: View {
                 .padding(.bottom, 22)
             }
             .miniPlayerInset()
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Другое")
             .navigationBarTitleDisplayMode(.inline)
             .v5Sheets($sheet)

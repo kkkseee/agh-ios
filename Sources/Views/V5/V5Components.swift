@@ -517,7 +517,7 @@ struct V5TempAllowSheet: View {
                 }
                 .padding(14)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Временные разрешения")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

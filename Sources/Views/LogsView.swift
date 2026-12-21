@@ -32,7 +32,7 @@ struct LogsView: View {
             }
             .padding(.horizontal, 12)
             .padding(.bottom, 8)
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Живые логи")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

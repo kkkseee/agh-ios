@@ -121,13 +121,8 @@ struct EqualizerView: View {
                 }
                 .padding(16)
             }
-            .background {
-                ZStack {
-                    Color(.systemGroupedBackground)
-                    AuroraBackground(accent: accent).opacity(0.5)
-                }
-                .ignoresSafeArea()
-            }
+            .auroraNavigationBackground(accent: accent, opacity: 0.5,
+                                        base: Color(.systemGroupedBackground))
             .presentationBackground(Color(.systemGroupedBackground))
             .navigationTitle("Эквалайзер")
             .navigationBarTitleDisplayMode(.inline)

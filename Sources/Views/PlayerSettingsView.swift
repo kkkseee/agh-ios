@@ -12,21 +12,19 @@ struct PlayerSettingsSheet: View {
 
     var body: some View {
         NavigationStack {
-            ZStack {
-                AuroraBackground(accent: tint).ignoresSafeArea()
-                ScrollView {
-                    VStack(spacing: 12) {
-                        header
-                        transitionsCard
-                        playbackCard
-                        lyricsSyncCard
-                        footer
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.top, 6)
-                    .padding(.bottom, 28)
+            ScrollView {
+                VStack(spacing: 12) {
+                    header
+                    transitionsCard
+                    playbackCard
+                    lyricsSyncCard
+                    footer
                 }
+                .padding(.horizontal, 16)
+                .padding(.top, 6)
+                .padding(.bottom, 28)
             }
+            .auroraNavigationBackground(accent: tint, opacity: 1)
             .navigationTitle("Настройки воспроизведения")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

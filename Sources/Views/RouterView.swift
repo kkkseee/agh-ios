@@ -157,7 +157,7 @@ struct RouterView: View {
                         await router.refreshAll()
                     }
                 }
-                .background(AuroraBackground(accent: accent).opacity(0.9))
+                .auroraNavigationBackground(accent: accent)
                 .navigationTitle("Роутер")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -586,7 +586,7 @@ struct RouterView: View {
                     .padding(.bottom, 20)
                 }
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("⏱ Временный сервер")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

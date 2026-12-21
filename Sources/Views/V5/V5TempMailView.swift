@@ -43,7 +43,7 @@ struct V5TempMailView: View {
                 .padding(.top, 6)
                 .padding(.bottom, 28)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Почта @\(tools.tempMailDomain)")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -442,7 +442,7 @@ struct TempMailMessagesSheet: View {
                 .padding(.top, 6)
                 .padding(.bottom, 24)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Письма")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -632,7 +632,7 @@ struct TempMailMessageDetailView: View {
                 .padding(.top, 6)
                 .padding(.bottom, 26)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Письмо")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

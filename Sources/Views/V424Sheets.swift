@@ -256,7 +256,7 @@ struct TravelModeSheet: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
             }
-            .background(AuroraBackground(accent: .teal).opacity(0.9))
+            .auroraNavigationBackground(accent: .teal)
             .navigationTitle("Режим отъезда")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -339,7 +339,7 @@ struct DoctorSheet: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
             }
-            .background(AuroraBackground(accent: .green).opacity(0.9))
+            .auroraNavigationBackground(accent: .green)
             .navigationTitle("Авто-доктор")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

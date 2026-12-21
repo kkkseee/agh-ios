@@ -119,7 +119,7 @@ struct LocalFilesView: View {
                 .listStyle(.insetGrouped)
                 .glassListBackground()
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Локальные файлы")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -271,7 +271,7 @@ struct LocalFileScreen: View {
             }
             footer
         }
-        .background(AuroraBackground(accent: accent).opacity(0.9))
+        .auroraNavigationBackground(accent: accent)
         .navigationTitle(item.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

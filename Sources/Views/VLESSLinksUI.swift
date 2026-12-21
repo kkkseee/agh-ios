@@ -228,7 +228,7 @@ struct VLESSAddSheet: View {
                 .padding(.horizontal, 14)
                 .padding(.bottom, 24)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Новая ссылка")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

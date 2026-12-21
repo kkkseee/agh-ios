@@ -134,7 +134,7 @@ struct ParityMapV5View: View {
             }
             .miniPlayerInset()
             .glassListBackground()
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .searchable(text: $search, prompt: "Найти экран или действие")
             .navigationTitle("Карта переноса")
             .navigationBarTitleDisplayMode(.inline)

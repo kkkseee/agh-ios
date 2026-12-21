@@ -188,7 +188,7 @@ struct FileManagerView: View {
                     .padding(.bottom, 28)
             }
             .miniPlayerInset(extra: 28)
-            .background(backgroundLayer)
+            .auroraNavigationBackground(accent: accent)
             .presentationBackground(Color(.systemGroupedBackground))
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 MiniPlayerBar()
@@ -202,14 +202,6 @@ struct FileManagerView: View {
 
     private var navigationTitle: String {
         scope == .torrents ? "Поиск раздач" : (isSearching ? "Поиск по SSD" : titleForPath)
-    }
-
-    private var backgroundLayer: some View {
-        ZStack {
-            Color(.systemGroupedBackground)
-            AuroraBackground(accent: accent).opacity(0.9)
-        }
-        .ignoresSafeArea()
     }
 
     @ToolbarContentBuilder

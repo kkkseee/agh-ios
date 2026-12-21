@@ -49,7 +49,7 @@ struct DiagnosticsView: View {
                 .padding(.horizontal, 14)
                 .padding(.bottom, 26)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Диагностика")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

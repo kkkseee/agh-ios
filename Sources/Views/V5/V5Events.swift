@@ -242,7 +242,7 @@ struct EventsTimelineView: View {
                 .padding(.horizontal, 12)
                 .padding(.bottom, 26)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("События дома")
             .navigationBarTitleDisplayMode(.inline)
             .safeAreaInset(edge: .top, spacing: 0) { filtersHeader }
@@ -616,7 +616,7 @@ struct EventDetailSheet: View {
                 .padding(.horizontal, 14)
                 .padding(.bottom, 26)
             }
-            .background(AuroraBackground(accent: accent).opacity(0.9))
+            .auroraNavigationBackground(accent: accent)
             .navigationTitle("Событие")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
