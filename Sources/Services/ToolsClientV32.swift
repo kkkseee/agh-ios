@@ -408,6 +408,193 @@ extension ToolsClient {
             return true
         } catch { fail("vpn_toggle", error); Haptics.error(); return false }
     }
+
+    // MARK: - v6.11: правила OpenClash, списки GitHub и группы прокси
+    //
+    // CGI `/cgi-bin/openclash` (CONTRACT_AGH_611.md). Все POST-действия идут
+    // через `_v424.write_gate("openclash")`: токен `X-AGH-Token` и `?token=`
+    // подставляет общий `send()` → `AGHTokenStore`.
+    //   • provider_update — мгновенное обновление списка GitHub без рестарта;
+    //   • provider_add, rule_update/delete/add2/move, group_create — тест
+    //     `clash_meta -t`, бэкап на SSD, перезапуск OpenClash (5–15 с),
+    //     при ошибке — откат.
+
+    /// Единый снимок: правила в боевом порядке + списки GitHub + цели.
+    func loadAllClashRules() async {
+        isLoadingAllClashRules = true
+        defer { isLoadingAllClashRules = false }
+        do {
+            let res = try await get(ClashAllRulesResponse.self,
+                                    "/cgi-bin/openclash?action=rules_all", timeout: 30)
+            if res.ok == false {
+                lastError = res.error ?? "правила не пришли"
+                return
+            }
+            clashAllRules = res
+            lastError = nil
+        } catch { fail("rules_all", error) }
+    }
+
+    /// Предпросмотр содержимого списка из `/etc/openclash/rule_provider/`.
+    func loadRuleProviderContent(name: String) async -> RuleProviderContent? {
+        let enc = name.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? name
+        do {
+            let res = try await get(RuleProviderContent.self,
+                                    "/cgi-bin/openclash?action=provider_rules&name=\(enc)",
+                                    timeout: 25)
+            if res.ok == false {
+                lastError = res.error ?? "список не пришёл"
+                return res
+            }
+            lastError = nil
+            return res
+        } catch { fail("provider_rules", error); return nil }
+    }
+
+    /// Мгновенное обновление списка GitHub (`PUT /providers/rules/<name>`) —
+    /// без перезапуска OpenClash. Сервер сам опрашивает mihomo до 25 с.
+    @discardableResult
+    func updateRuleProvider(name: String) async -> ClashRuleActionResult? {
+        do {
+            let res = try await post(ClashRuleActionResult.self, "/cgi-bin/openclash",
+                                     ["action": "provider_update", "name": name],
+                                     timeout: 45)
+            if res.ok == false {
+                lastError = res.failureText ?? "список не обновился"
+                return res
+            }
+            lastError = nil
+            await loadAllClashRules()
+            return res
+        } catch { fail("provider_update", error); return nil }
+    }
+
+    /// Добавить список GitHub: скачивание, запись модуля AGHProviders.txt,
+    /// `clash_meta -t`, бэкап на SSD и полный перезапуск OpenClash.
+    @discardableResult
+    func addRuleProvider(name: String, url: String,
+                         interval: Int?) async -> ClashRuleActionResult? {
+        var body: [String: Any] = ["action": "provider_add", "name": name, "url": url]
+        if let interval { body["interval"] = interval }
+        do {
+            let res = try await post(ClashRuleActionResult.self, "/cgi-bin/openclash",
+                                     body, timeout: 150)
+            if res.ok == false {
+                lastError = res.failureText ?? "список не добавился"
+                return res
+            }
+            lastError = nil
+            await loadAllClashRules()
+            return res
+        } catch { fail("provider_add", error); return nil }
+    }
+
+    @discardableResult
+    func updateClashRule(source: String, file: String, line: Int, newRule: String,
+                         apply: Bool) async -> ClashRuleActionResult? {
+        let body: [String: Any] = [
+            "action": "rule_update", "source": source, "file": file,
+            "line": line, "new_rule": newRule, "apply": apply,
+        ]
+        do {
+            let res = try await post(ClashRuleActionResult.self, "/cgi-bin/openclash",
+                                     body, timeout: 150)
+            if res.ok == false {
+                lastError = res.failureText ?? "правило не изменилось"
+                return res
+            }
+            lastError = nil
+            await loadAllClashRules()
+            return res
+        } catch { fail("rule_update", error); return nil }
+    }
+
+    @discardableResult
+    func deleteClashRule(source: String, file: String, line: Int,
+                         apply: Bool) async -> ClashRuleActionResult? {
+        let body: [String: Any] = [
+            "action": "rule_delete", "source": source, "file": file,
+            "line": line, "apply": apply,
+        ]
+        do {
+            let res = try await post(ClashRuleActionResult.self, "/cgi-bin/openclash",
+                                     body, timeout: 150)
+            if res.ok == false {
+                lastError = res.failureText ?? "правило не удалилось"
+                return res
+            }
+            lastError = nil
+            await loadAllClashRules()
+            return res
+        } catch { fail("rule_delete", error); return nil }
+    }
+
+    /// Добавить правило в свои (`openclash_custom_rules.list`); `beforeLine`
+    /// nil — наверх своих правил, иначе — перед правилом с этой строкой.
+    @discardableResult
+    func addClashRuleV2(rule: String, beforeLine: Int?,
+                        apply: Bool) async -> ClashRuleActionResult? {
+        var body: [String: Any] = ["action": "rule_add2", "rule": rule, "apply": apply]
+        if let beforeLine { body["before_line"] = beforeLine }
+        do {
+            let res = try await post(ClashRuleActionResult.self, "/cgi-bin/openclash",
+                                     body, timeout: 150)
+            if res.ok == false {
+                lastError = res.failureText ?? "правило не добавилось"
+                return res
+            }
+            lastError = nil
+            await loadAllClashRules()
+            return res
+        } catch { fail("rule_add2", error); return nil }
+    }
+
+    /// Переставить правило `line` перед правилом `toLine` (активные строки
+    /// одного файла; слоты строк сохраняются).
+    @discardableResult
+    func moveClashRule(source: String, file: String, line: Int, toLine: Int,
+                       apply: Bool) async -> ClashRuleActionResult? {
+        let body: [String: Any] = [
+            "action": "rule_move", "source": source, "file": file,
+            "line": line, "to_line": toLine, "apply": apply,
+        ]
+        do {
+            let res = try await post(ClashRuleActionResult.self, "/cgi-bin/openclash",
+                                     body, timeout: 150)
+            if res.ok == false {
+                lastError = res.failureText ?? "правило не переместилось"
+                return res
+            }
+            lastError = nil
+            await loadAllClashRules()
+            return res
+        } catch { fail("rule_move", error); return nil }
+    }
+
+    /// Создать группу прокси (select | fallback | url-test) в AGHGroups.txt:
+    /// `clash_meta -t`, бэкап на SSD, перезапуск OpenClash, проверка в `/proxies`.
+    @discardableResult
+    func createProxyGroup(name: String, type: String, members: [String],
+                          url: String?, interval: Int?) async -> ClashRuleActionResult? {
+        var body: [String: Any] = ["action": "group_create", "name": name,
+                                   "type": type, "members": members]
+        if let url, !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            body["url"] = url
+        }
+        if let interval { body["interval"] = interval }
+        do {
+            let res = try await post(ClashRuleActionResult.self, "/cgi-bin/openclash",
+                                     body, timeout: 150)
+            if res.ok == false {
+                lastError = res.failureText ?? "группа не создалась"
+                return res
+            }
+            lastError = nil
+            await loadAllClashRules()
+            await loadProxyGroups()
+            return res
+        } catch { fail("group_create", error); return nil }
+    }
 }
 
 struct CablesOnlyResponse: Decodable {

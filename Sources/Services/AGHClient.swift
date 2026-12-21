@@ -14,6 +14,30 @@ enum AGHError: LocalizedError {
     }
 }
 
+// MARK: - v6.11: нормализация домена для route_map
+
+/// Ключ домена для `route_map` — то же преобразование, что у сервера
+/// (`_normalize_domain` в `route_map`, `CONTRACT_AGH_611.md`):
+/// trim + lowercased → убрать `scheme://` → отрезать всё с первого `/`, `?`
+/// или `#` → убрать `user@` → отрезать `:port` → обрезать крайние точки.
+/// `https://app-measurement.com/sdk-exp` → `app-measurement.com`.
+func routeDomainKey(_ raw: String) -> String {
+    var s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    if let r = s.range(of: "://") {
+        s = String(s[r.upperBound...])
+    }
+    if let cut = s.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) {
+        s = String(s[..<cut])
+    }
+    if let at = s.lastIndex(of: "@") {
+        s = String(s[s.index(after: at)...])
+    }
+    if let colon = s.firstIndex(of: ":") {
+        s = String(s[..<colon])
+    }
+    return s.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+}
+
 @MainActor
 final class AGHClient: ObservableObject {
     @Published var config: ServerConfig?
@@ -715,14 +739,16 @@ final class AGHClient: ObservableObject {
 
     /// Маршрут домена из кэша: что показать в карточке без ожидания сети.
     func routeMatch(for domain: String) -> RouteMatch? {
-        routeMatches[domain.lowercased()]
+        routeMatches[routeDomainKey(domain)]
     }
 
     /// Спросить роутер, куда уйдёт этот домен, и какой у узла реальный выходной IP.
     /// Кэш минуту: узел может смениться, а внешний IP МТС — тем более. `force`
     /// нужен кнопке «Обновить».
     func loadRouteMap(for domain: String, force: Bool = false) async {
-        let key = domain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        // v6.11: URL (`https://app-measurement.com/sdk-exp`) превращается в хост
+        // `app-measurement.com` — тот же ключ, что у сервера в ответе.
+        let key = routeDomainKey(domain)
         guard !key.isEmpty else { return }
         if !force, let at = routeMapLoadedAt[key],
            Date().timeIntervalSince(at) < Self.routeMapTTL { return }
@@ -762,7 +788,7 @@ final class AGHClient: ObservableObject {
     func loadRouteBatch(domains: [String], force: Bool = false) async {
         let now = Date()
         let keys = Array(Set(domains
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .map { routeDomainKey($0) }
             .filter { !$0.isEmpty && $0.count <= 253 }))
             .sorted()
         let need = keys.filter { key in
@@ -803,7 +829,7 @@ final class AGHClient: ObservableObject {
     /// (`onAppear`). Свежий кэш (TTL 5 минут) не трогаем, а накопленные
     /// домены уходят в `route_map?action=batch` пачками по 60.
     func requestRouteBatch(domain: String) {
-        let key = domain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let key = routeDomainKey(domain)
         guard !key.isEmpty, key.count <= 253 else { return }
         let now = Date()
         if let at = routeMapLoadedAt[key], now.timeIntervalSince(at) < Self.routeBatchTTL { return }
@@ -819,7 +845,7 @@ final class AGHClient: ObservableObject {
         let now = Date()
         var added = false
         for raw in domains {
-            let key = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let key = routeDomainKey(raw)
             guard !key.isEmpty, key.count <= 253 else { continue }
             if let at = routeMapLoadedAt[key], now.timeIntervalSince(at) < Self.routeBatchTTL { continue }
             if let tried = routeBatchAttemptedAt[key], now.timeIntervalSince(tried) < 20 { continue }
@@ -900,7 +926,9 @@ final class AGHClient: ObservableObject {
         guard let dict else { return [] }
         var done = Set<String>()
         for (rawKey, value) in dict {
-            let key = rawKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            // Сервер отдаёт ещё и алиас под исходной строкой
+            // (`https://app-measurement.com/sdk-exp`) — нормализуем к одному хоту.
+            let key = routeDomainKey(rawKey)
             guard !key.isEmpty else { continue }
             if let entry = value as? [String: Any] {
                 let e = (entry["match"] as? [String: Any]) ?? entry

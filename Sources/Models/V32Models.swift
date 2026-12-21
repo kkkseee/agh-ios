@@ -111,6 +111,10 @@ struct ClashRule: Decodable, Identifiable, Hashable {
     var value: String = ""
     var target: String = ""
     var ghm: Bool = false
+    /// v6.11: номер строки в `openclash_custom_rules.list` и доп. параметры
+    /// правила (`no-resolve` у IP-CIDR) — из исправленного `action=rules`.
+    var line: Int? = nil
+    var options: [String]? = nil
 
     var id: Int { index }
 

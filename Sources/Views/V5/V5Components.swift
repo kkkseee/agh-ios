@@ -299,6 +299,8 @@ enum V5Sheet: String, Identifiable {
     case tvRemote
     // v6.8: скачивание видео по ссылке на SSD (`/cgi-bin/ytdl`).
     case videoDownload
+    // v6.11: правила OpenClash в боевом порядке, списки GitHub и группы прокси.
+    case clashRules
 
     var id: String { rawValue }
 }
@@ -389,6 +391,7 @@ struct V5SheetHost: ViewModifier {
                     case .browser: V5BrowserView()
                     case .tvRemote: V5TVRemoteView()
                     case .videoDownload: V5VideoDownloadView()
+                    case .clashRules: V5ClashRulesView()
                     }
                 }
                 .environmentObject(client)

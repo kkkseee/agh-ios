@@ -114,6 +114,10 @@ final class ToolsClient: ObservableObject {
     @Published var manualGroups: [String: ManualGroupState] = [:]
     @Published var clashRules: [ClashRule] = []
     @Published var isLoadingRules = false
+    // v6.11: единый снимок правил в боевом порядке, списков GitHub (RULE-SET)
+    // и целей (`openclash?action=rules_all`) для экрана «Правила и списки».
+    @Published var clashAllRules: ClashAllRulesResponse?
+    @Published var isLoadingAllClashRules = false
     @Published var tailscale: TailscaleInfo?
     @Published var isLoadingTailscale = false
     /// v4.2.3: адреса Cloudflare для входа «с улицы» (`/cgi-bin/cf_ips`).

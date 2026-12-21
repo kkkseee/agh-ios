@@ -47,6 +47,13 @@ struct MoreV5View: View {
         return "0 МБ"
     }
 
+    /// v6.11: значение строки «Правила и списки» — число правил, если снимок
+    /// `rules_all` уже загружен на экране правил (иначе пусто).
+    private var clashRulesValue: String? {
+        guard let count = tools.clashAllRules?.rules?.count, count > 0 else { return nil }
+        return "\(count) правил"
+    }
+
     var body: some View {
         NavigationStack {
             ScrollView {
@@ -482,6 +489,12 @@ struct MoreV5View: View {
                       tint: .purple,
                       keywords: "узлы маршруты openclash xray правила маршрутизация proxy группы почему так",
                       kind: .action({ sheet = .services })),
+            // v6.11: «Правила и списки» — отдельный экран рядом с «Узлами».
+            MoreEntry(id: "outside.clashRules", icon: "list.bullet.rectangle", title: "Правила и списки",
+                      subtitle: "Списки GitHub, все правила OpenClash и группы прокси",
+                      value: clashRulesValue, tint: .purple,
+                      keywords: "правила списки github rule-set ruleset openclash группы прокси маршруты в боевом порядке",
+                      kind: .action({ sheet = .clashRules })),
             MoreEntry(id: "outside.tailscale", icon: "network", title: "Tailscale",
                       subtitle: "Узлы сети и одобрение устройств",
                       value: tailscaleValue, tint: .blue,

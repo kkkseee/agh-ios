@@ -103,7 +103,7 @@ struct V5NodesView: View {
                         .environmentObject(tools)
                         .environmentObject(theme)
                 case .rules:
-                    RulesEditorView()
+                    V5ClashRulesView()
                         .environmentObject(tools)
                         .environmentObject(theme)
                 }
@@ -516,23 +516,24 @@ struct V5NodesView: View {
                 }
             }
 
-            if tools.clashRules.count > 8 || showNewRule {
-                Button {
-                    Haptics.tap()
-                    sheet = .rules
-                } label: {
-                    HStack(spacing: 5) {
-                        Text("Все правила и редактор")
-                            .font(.system(size: 11, weight: .semibold))
-                        Image(systemName: "arrow.up.right")
-                            .font(.system(size: 9, weight: .bold))
-                    }
-                    .foregroundStyle(accent)
-                    .padding(.vertical, 2)
-                    .contentShape(Rectangle())
+            // v6.11: отдельный экран «Правила и списки» — все правила в боевом
+            // порядке, списки GitHub (RULE-SET) и группы прокси. Кнопка видна
+            // всегда, даже если своих правил пока мало.
+            Button {
+                Haptics.tap()
+                sheet = .rules
+            } label: {
+                HStack(spacing: 5) {
+                    Text("Все правила и списки")
+                        .font(.system(size: 11, weight: .semibold))
+                    Image(systemName: "arrow.up.right")
+                        .font(.system(size: 9, weight: .bold))
                 }
-                .buttonStyle(.plain)
+                .foregroundStyle(accent)
+                .padding(.vertical, 2)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
         }
         .padding(12)
         .glassCard(corner: 18, tint: .purple, padding: 0)

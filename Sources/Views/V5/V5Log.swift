@@ -375,11 +375,16 @@ struct LogV5View: View {
     /// Домены всех строк журнала (без NextDNS) для `route_map?action=batch`.
     /// v6.10: без ограничения на первые 120 строк — при большом журнале
     /// (900+ событий) домены ниже не получали метку маршрута.
+    /// v6.11: ключ запроса — нормализованный хост (`routeDomainKey`), поэтому
+    /// URL вида `https://app-measurement.com/sdk-exp` ищется как
+    /// `app-measurement.com` и находит ответ роутера. Отображение
+    /// `row.domain` в строке не меняется.
     private var routeBatchDomains: [String] {
         var seen = Set<String>()
         var out: [String] = []
         for row in rows where row.source != "NextDNS" {
-            let d = row.domain.lowercased()
+            let d = routeDomainKey(row.domain)
+            guard !d.isEmpty else { continue }
             if seen.insert(d).inserted { out.append(d) }
         }
         return out
@@ -749,10 +754,13 @@ struct LogV5View: View {
                 .background(AuroraBackground(accent: accent).opacity(0.9))
                 .navigationTitle(selectedDevice?.name ?? "Все устройства")
                 .navigationBarTitleDisplayMode(.inline)
-                // v6.9: одна общая кнопка «Пауза / Включить» всего трафика
-                // выбранного устройства — справа от заголовка с его именем
-                // (не рядом с кнопкой (i) в шапке). Для «Все устройства» и
-                // NextDNS кнопки нет.
+                // v6.9: одна общая кнопка «Пауза интернета / Включить интернет»
+                // всего трафика выбранного устройства — справа от заголовка с
+                // его именем (не рядом с кнопкой (i) в шапке). Для «Все
+                // устройства» и NextDNS кнопки нет.
+                // v6.11: капсула не сжимается на длинных именах устройств —
+                // `fixedSize` + приоритет отдают её ширину целиком, а имя
+                // подстраивается через `minimumScaleFactor`.
                 .toolbar {
                     ToolbarItem(placement: .principal) {
                         HStack(spacing: 8) {
@@ -762,6 +770,7 @@ struct LogV5View: View {
                                 .minimumScaleFactor(0.75)
                             if let device = selectedDevice {
                                 devicePauseButton(device)
+                                    .layoutPriority(1)
                             }
                         }
                     }
@@ -1297,9 +1306,12 @@ struct LogV5View: View {
         return nil
     }
 
-    /// v6.9: одна общая кнопка «Пауза / Включить» всего трафика выбранного
-    /// устройства — справа от его имени в заголовке. Домашние LAN —
-    /// `/cgi-bin/devices` `action=internet`, уличные `xray_sr` — `action=street_pause`.
+    /// v6.9: одна общая кнопка «Пауза интернета / Включить интернет» всего
+    /// трафика выбранного устройства — справа от его имени в заголовке.
+    /// Домашние LAN — `/cgi-bin/devices` `action=internet`, уличные `xray_sr` —
+    /// `action=street_pause`.
+    /// v6.11: подписи «Пауза интернета» / «Включить интернет» — понятно, что
+    /// именно ставится на паузу (интернет устройства, а не запись журнала).
     /// Для «Все устройства» (device == nil), NextDNS и локальных не показывается.
     @ViewBuilder
     private func devicePauseButton(_ dev: V5JournalDevice) -> some View {
@@ -1330,10 +1342,11 @@ struct LogV5View: View {
                         Image(systemName: dev.paused ? "play.circle.fill" : "pause.circle.fill")
                             .font(.system(size: 12.5, weight: .semibold))
                     }
-                    Text(dev.paused ? "Включить" : "Пауза")
-                        .font(.system(size: 11, weight: .bold))
+                    Text(dev.paused ? "Включить интернет" : "Пауза интернета")
+                        .font(.system(size: 10.5, weight: .bold))
                         .lineLimit(1)
                 }
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(dev.paused ? Color.orange : Color.secondary)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
