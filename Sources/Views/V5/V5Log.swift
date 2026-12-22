@@ -17,7 +17,7 @@ import Combine
 // не показываются как «localhost».
 
 /// Один ответ DNS в карточке запроса: тип, значение и TTL.
-struct V5LogAnswer: Identifiable {
+struct V5LogAnswer: Identifiable, Equatable {
     let type: String
     let value: String
     let ttl: Int?
@@ -25,7 +25,7 @@ struct V5LogAnswer: Identifiable {
 }
 
 /// Одна строка единой ленты: источник, домен, устройство, время.
-struct V5MergedRow: Identifiable {
+struct V5MergedRow: Identifiable, Equatable {
     let id: String
     let date: Date?
     let domain: String
@@ -127,14 +127,18 @@ extension V5MergedRow {
     /// выглядели одинаково везде.
     @MainActor
     static func flint(_ item: QueryLogItem, client: AGHClient) -> V5MergedRow {
-        V5MergedRow(id: "agh|\(item.id)",
-                    date: item.queryDate,
+        // v6.14: дата разбирается один раз на строку, а не трижды
+        // (сама дата, время и штамп) — на тысячах строк это главная доля
+        // времени сборки ленты.
+        let date = item.queryDate
+        return V5MergedRow(id: "agh|\(item.id)",
+                    date: date,
                     domain: item.question.name,
                     device: client.displayName(for: item),
                     ip: item.client,
                     blocked: item.isBlocked,
                     source: "Flint 4",
-                    time: item.formattedTime,
+                    time: item.formattedTime(for: date),
                     rule: client.v5RuleLabel(for: item),
                     qtype: item.question.type,
                     proto: item.protocolLabel,
@@ -145,7 +149,7 @@ extension V5MergedRow {
                         guard let value = a.value, !value.isEmpty else { return nil }
                         return V5LogAnswer(type: a.type ?? "A", value: value, ttl: a.ttl)
                     },
-                    stamp: item.formattedStamp)
+                    stamp: item.formattedStamp(for: date))
     }
 
     /// Строка общей ленты из журнала NextDNS.
@@ -225,17 +229,37 @@ enum V5LogDayFilter: Equatable, Hashable {
     }
 
     static func shortTitle(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "ru_RU")
-        formatter.dateFormat = "dd.MM"
-        return formatter.string(from: date)
+        shortFormatter.string(from: date)
     }
 
     static func longTitle(_ date: Date) -> String {
+        longFormatter.string(from: date)
+    }
+
+    /// v6.14: форматтеры создаются один раз, а не на каждый вызов
+    /// (DateFormatter() на каждую строку/тик — дорого).
+    private static let shortFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "ru_RU")
+        formatter.dateFormat = "dd.MM"
+        return formatter
+    }()
+
+    private static let longFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "ru_RU")
         formatter.dateFormat = "d MMMM"
-        return formatter.string(from: date)
+        return formatter
+    }()
+
+    /// Ключ фильтра даты для кэша производных данных Журнала.
+    var cacheKey: String {
+        switch self {
+        case .all: return "all"
+        case .today: return "today"
+        case .yesterday: return "yesterday"
+        case .day(let date): return "day\(Int(date.timeIntervalSince1970))"
+        }
     }
 
     /// Какой день нужно взять из догруженного журнала AdGuard Home.
@@ -293,18 +317,16 @@ enum V5LogDayTitle {
 
 /// 6.13: строка списка Журнала — разделитель дня или запись. Разделитель
 /// встаёт на границе суток (как только день у очередной записи меняется).
-private enum V5LogListItem: Identifiable {
+/// v6.14: `id` готовится один раз при сборке списка — раньше `Calendar.current
+/// .startOfDay` для разделителя вызывался на каждом обращении SwiftUI к `id`.
+private enum V5LogListItemContent {
     case day(Date)
     case row(V5MergedRow)
+}
 
-    var id: String {
-        switch self {
-        case .day(let date):
-            return "day|\(Int(Calendar.current.startOfDay(for: date).timeIntervalSince1970))"
-        case .row(let row):
-            return row.id
-        }
-    }
+private struct V5LogListItem: Identifiable {
+    let id: String
+    let content: V5LogListItemContent
 }
 
 /// v5.2.8: что показывать в ленте — всё, только блокировки или только разрешённые.
@@ -327,10 +349,27 @@ enum V5LogTrafficFilter: Hashable {
     }
 }
 
-/// Кэш собранной ленты — только для того, чтобы не строить её пять раз за кадр.
-private final class V5MergedCache {
-    var key = ""
-    var result: V5JournalFeed.Result?
+/// v6.14: кэш производных данных Журнала. Пересобирается только когда
+/// реально меняются данные или фильтры (подпись сигнатуры) — а не на каждый
+/// пересчёт `body`: живой тик, приход меток маршрута, прокрутка.
+/// Раньше `rows`, `listItems`, `routeBatchDomains` и `routeBatchKey`
+/// пересчитывались на каждом обновлении SwiftUI, и на 16 тыс. записей экран
+/// переставал отвечать на касания.
+private final class V5LogDerivedCache {
+    var signature = ""
+    var feed = V5JournalFeed.Result()
+    var allRows: [V5MergedRow] = []
+    var rows: [V5MergedRow] = []
+    /// Сколько строк подходит под устройство/поиск/фильтр — до лимита показа.
+    var matchingCount = 0
+    var listItems: [V5LogListItem] = []
+    var routeDomains: [String] = []
+    var routeKey = ""
+    var sourceSummary = ""
+    /// v6.14: собранные строки AGH по `id` записи — живой тик не пересобирает
+    /// их заново (ISO-дата, форматирование времени) для тысяч старых записей.
+    var flintRows: [String: V5MergedRow] = [:]
+    var flintContext = ""
 }
 
 /// Единый журнал: шапка с кнопкой-пикером «Все устройства» и одна лента.
@@ -359,7 +398,7 @@ struct LogV5View: View {
     @State private var visibleLimit = 400
     @State private var activeSheet: V5LogSheet?
     @State private var lastTick: Date?
-    @State private var cache = V5MergedCache()
+    @State private var cache = V5LogDerivedCache()
     /// Автодогрузка истории: сколько страниц подряд пришло без единой новой
     /// строки для текущего вида. Три такие страницы — пауза до ручного тапа.
     @State private var emptyAutoPages = 0
@@ -381,15 +420,30 @@ struct LogV5View: View {
 
     // MARK: - Данные
 
-    /// Вся лента и все устройства: собираются одним проходом и кладутся в кэш.
-    private var feed: V5JournalFeed.Result {
-        let key = cacheKey
-        if cache.key == key, let result = cache.result { return result }
-        let built = V5JournalFeed.build(client: client, tools: tools, nextdns: nextdns, flint: flintItems)
-        cache.key = key
-        cache.result = built
-        return built
+    /// v6.14: производные данные Журнала живут в кэше и пересчитываются только
+    /// при смене данных или фильтров (сигнатура `derivedKey`). Каждый пересчёт
+    /// `body` (живой тик 2 с, приход меток маршрута, прокрутка) больше не гоняет
+    /// фильтрацию тысяч строк, `startOfDay` и хеширование доменов заново.
+    private var derived: V5LogDerivedCache {
+        let key = derivedKey
+        if cache.signature != key { rebuildDerived(key: key) }
+        return cache
     }
+
+    private var derivedKey: String {
+        "\(cacheKey)|\(deviceRaw)|\(logFilterKey)|\(search)|\(visibleLimit)|\(dateFilter.cacheKey)"
+    }
+
+    private var logFilterKey: String {
+        switch logFilter {
+        case .all: return "all"
+        case .blocked: return "blocked"
+        case .allowed: return "allowed"
+        }
+    }
+
+    /// Вся лента и все устройства.
+    private var feed: V5JournalFeed.Result { derived.feed }
 
     /// День, который надо взять из догруженного журнала AdGuard Home.
     private var historyDay: Date? { dateFilter.historyDay }
@@ -431,36 +485,127 @@ struct LogV5View: View {
         return "\(client.queryLog.count)|\(flint)|\(nextdns.logs.count)|\(nd)|\(client.streetDomains.count)|\(street)|\(clients)|\(filters)|\(day)|\(dayLog)|n\(names)|\(namesPrint)|o\(online)|p\(pausedHome)|\(tools.devices.count)"
     }
 
-    // MARK: - v6.8: пакетная метка маршрута (DIRECT / узел)
+    /// v6.14: пересчёт производных данных — только при смене сигнатуры.
+    private func rebuildDerived(key: String) {
+        let store = cache
+        // Строки AGH пересобираются только если сменились имена устройств
+        // или фильтры, а не на каждом живом тике.
+        let filtersCtx = (client.filtering?.filters ?? [])
+            .map { "\($0.id):\($0.name)" }
+            .joined(separator: ",")
+        let flintCtx = "\(client.deviceNamesFingerprint)|\(filtersCtx)|\(client.clients?.clients?.count ?? 0)|\(client.clients?.auto_clients?.count ?? 0)"
+        if store.flintContext != flintCtx {
+            store.flintRows.removeAll(keepingCapacity: true)
+            store.flintContext = flintCtx
+        }
+        let built = V5JournalFeed.build(client: client, tools: tools, nextdns: nextdns,
+                                        flint: flintItems, flintRowCache: &store.flintRows)
+        store.feed = built
 
-    /// Домены всех строк журнала (без NextDNS) для `route_map?action=batch`.
-    /// v6.10: без ограничения на первые 120 строк — при большом журнале
-    /// (900+ событий) домены ниже не получали метку маршрута.
-    /// v6.11: ключ запроса — нормализованный хост (`routeDomainKey`), поэтому
-    /// URL вида `https://app-measurement.com/sdk-exp` ищется как
-    /// `app-measurement.com` и находит ответ роутера. Отображение
-    /// `row.domain` в строке не меняется.
-    private var routeBatchDomains: [String] {
+        // 1. Лента с учётом выбранной даты.
+        let all: [V5MergedRow]
+        if dateFilter == .all {
+            all = built.rows
+        } else {
+            all = built.rows.filter { dateFilter.matches($0.date) }
+        }
+        store.allRows = all
+
+        // 2. Устройство, фильтр трафика и поиск — до лимита показа, чтобы
+        //    знать честное «сколько всего подходит» для подписи.
+        let wantedID = deviceRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let picked: V5JournalDevice? = wantedID.isEmpty ? nil : built.devices.first { $0.id == wantedID }
+        let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var filtered: [V5MergedRow] = []
+        filtered.reserveCapacity(all.count)
+        for row in all {
+            if let picked, row.deviceID != picked.id { continue }
+            if !logFilter.matches(row) { continue }
+            if !q.isEmpty {
+                guard row.domain.lowercased().contains(q)
+                    || row.device.lowercased().contains(q)
+                    || (row.ip ?? "").contains(q) else { continue }
+            }
+            filtered.append(row)
+        }
+        store.matchingCount = filtered.count
+
+        // Для выбранного дня лимит не нужен: он уже ограничен догруженным
+        // журналом дня, а строки в List строятся лениво. У NextDNS-устройства
+        // лимит тоже не нужен: страницы приходят по курсору, и всё догруженное
+        // должно быть видно.
+        let unlimited = dateFilter.historyDay != nil || picked?.kind == .nextdns
+        let limit = unlimited ? Int.max : visibleLimit
+        let limited: [V5MergedRow] = filtered.count > limit ? Array(filtered.prefix(limit)) : filtered
+        store.rows = limited
+
+        // 3. Записи с разделителями дней на границах суток (6.13).
+        let cal = Calendar.current
+        var items: [V5LogListItem] = []
+        items.reserveCapacity(limited.count + 32)
+        var lastDay: Date?
+        for row in limited {
+            if let date = row.date {
+                let day = cal.startOfDay(for: date)
+                if lastDay != day {
+                    items.append(V5LogListItem(id: "day|\(Int(day.timeIntervalSince1970))",
+                                               content: .day(day)))
+                    lastDay = day
+                }
+            }
+            items.append(V5LogListItem(id: row.id, content: .row(row)))
+        }
+        store.listItems = items
+
+        // 4. Домены для пакетной метки маршрута (v6.8–v6.11) — один раз на смену
+        //    набора строк, а не на каждый пересчёт body.
         var seen = Set<String>()
-        var out: [String] = []
-        for row in rows where row.source != "NextDNS" {
+        var domains: [String] = []
+        for row in limited where row.source != "NextDNS" {
             let d = routeDomainKey(row.domain)
             guard !d.isEmpty else { continue }
-            if seen.insert(d).inserted { out.append(d) }
+            if seen.insert(d).inserted { domains.append(d) }
         }
-        return out
+        store.routeDomains = domains
+        if domains.isEmpty {
+            store.routeKey = ""
+        } else {
+            var hasher = Hasher()
+            for d in domains { hasher.combine(d) }
+            store.routeKey = "\(domains.count)|\(hasher.finalize())"
+        }
+
+        // 5. Из каких источников собрана лента — для строки счётчика.
+        var hasFlint = false, hasNextDNS = false, hasStreet = false
+        for row in all {
+            switch row.source {
+            case "Flint 4": hasFlint = true
+            case "NextDNS": hasNextDNS = true
+            case "С улицы": hasStreet = true
+            default: break
+            }
+            if hasFlint && hasNextDNS && hasStreet { break }
+        }
+        var parts: [String] = []
+        if hasFlint { parts.append("Flint 4") }
+        if hasNextDNS { parts.append("NextDNS") }
+        if hasStreet { parts.append("С улицы") }
+        store.sourceSummary = parts.joined(separator: " · ")
+
+        store.signature = key
     }
 
+    // MARK: - v6.8: пакетная метка маршрута (DIRECT / узел)
+
+    /// Домены строк журнала (без NextDNS) для `route_map?action=batch`.
+    /// v6.11: ключ запроса — нормализованный хост (`routeDomainKey`), поэтому
+    /// URL вида `https://app-measurement.com/sdk-exp` ищется как
+    /// `app-measurement.com` и находит ответ роутера.
+    private var routeBatchDomains: [String] { derived.routeDomains }
+
     /// Стабильный ключ: переводит задачу, когда меняется набор доменов
-    /// в строках (новые события, догрузка, поиск, фильтр). Длина строки не
-    /// растёт с числом доменов — только счётчик и хеш.
-    private var routeBatchKey: String {
-        let domains = routeBatchDomains
-        guard !domains.isEmpty else { return "" }
-        var hasher = Hasher()
-        for d in domains { hasher.combine(d) }
-        return "\(domains.count)|\(hasher.finalize())"
-    }
+    /// в строках (новые события, догрузка, поиск, фильтр).
+    private var routeBatchKey: String { derived.routeKey }
 
     private var selectedDevice: V5JournalDevice? {
         let id = deviceRaw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -469,49 +614,15 @@ struct LogV5View: View {
     }
 
     /// Лента с учётом выбранной даты — база для списка и счётчиков.
-    private var allRows: [V5MergedRow] {
-        dateFilter == .all ? feed.rows : feed.rows.filter { dateFilter.matches($0.date) }
-    }
+    private var allRows: [V5MergedRow] { derived.allRows }
 
-    private var rows: [V5MergedRow] {
-        let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let deviceID = selectedDevice?.id
-        let filtered = allRows.filter { row in
-            if let deviceID, row.deviceID != deviceID { return false }
-            if !logFilter.matches(row) { return false }
-            guard !q.isEmpty else { return true }
-            return row.domain.lowercased().contains(q)
-                || row.device.lowercased().contains(q)
-                || (row.ip ?? "").contains(q)
-        }
-        // Для выбранного дня лимит не нужен: он уже ограничен догруженным
-        // журналом дня, а строки в List строятся лениво. У NextDNS-устройства
-        // лимит тоже не нужен: страницы приходят по курсору, и всё догруженное
-        // должно быть видно.
-        let unlimited = historyDay != nil || selectedDevice?.kind == .nextdns
-        let limit = unlimited ? Int.max : visibleLimit
-        return Array(filtered.prefix(limit))
-    }
+    private var rows: [V5MergedRow] { derived.rows }
 
     /// 6.13: записи `rows` с разделителями дней на границах суток.
-    /// Лента отсортирована по убыванию времени, поэтому каждый день —
-    /// одним блоком; строки без даты идут без разделителя.
-    private var listItems: [V5LogListItem] {
-        var items: [V5LogListItem] = []
-        let cal = Calendar.current
-        var lastDay: Date?
-        for row in rows {
-            if let date = row.date {
-                let day = cal.startOfDay(for: date)
-                if lastDay != day {
-                    items.append(.day(day))
-                    lastDay = day
-                }
-            }
-            items.append(.row(row))
-        }
-        return items
-    }
+    private var listItems: [V5LogListItem] { derived.listItems }
+
+    /// Из каких источников собрана лента — «Flint 4 · NextDNS · С улицы».
+    private var sourceSummary: String { derived.sourceSummary }
 
     /// Есть ли что догружать в живой ленте: показан весь лимит и журнал
     /// AdGuard Home ещё знает более старые записи.
@@ -592,10 +703,29 @@ struct LogV5View: View {
 
     private var loadMoreCaption: String? {
         let state = loadMoreState
-        if state.flint { return "\(rows.count) из \(allRows.count)" }
+        if state.flint {
+            // v6.14: честное число по текущему виду (устройство/фильтр/поиск),
+            // а не «9 из 16726» — раньше здесь был общий счёт по всем
+            // устройствам.
+            let total = derived.matchingCount
+            if total > rows.count { return "\(rows.count) из \(total)" }
+            return "\(total) загружено"
+        }
         if state.flintDay { return "\(client.dayLogLoaded) за день" }
         if state.nextdns { return "NextDNS" }
         return nil
+    }
+
+    /// v6.14: автодогрузка работает только когда список реально заполнен
+    /// (или это NextDNS): короткий список выбранного устройства (9 событий
+    /// Yeelight Lamp) больше не тянет всю историю роутера сам — старую
+    /// страницу добавит только ручной тап «Показать ещё 500».
+    private var autoLoadEligible: Bool {
+        let state = loadMoreState
+        if state.flint { return rows.count >= visibleLimit }
+        if state.flintDay { return rows.count >= 40 }
+        if state.nextdns { return true }
+        return false
     }
 
     /// Одна кнопка на все источники: при «Все устройства» догружает и живой
@@ -604,10 +734,13 @@ struct LogV5View: View {
     ///
     /// `auto` — вызов автодогрузкой при прокрутке до низа списка: без
     /// виброотклика и с паузой, когда страницы перестали приносить строки.
+    /// v6.14: строго одна страница на один ручной тап и одна — на один
+    /// реальный доход до конца заполненного списка.
     private func performLoadMore(auto: Bool = false) {
         let state = loadMoreState
         guard !state.isEmpty, !isLoadingMore, !isLoadingPage else { return }
         if auto {
+            guard autoLoadEligible else { return }
             guard emptyAutoPages < 3, autoPagesRun < 8 else { return }
             autoPagesRun += 1
         } else {
@@ -726,11 +859,11 @@ struct LogV5View: View {
                         }
 
                         ForEach(listItems) { item in
-                            switch item {
+                            switch item.content {
                             case .day(let day):
                                 daySeparator(day)
                             case .row(let row):
-                                mergedRow(row)
+                                rowCell(row)
                                     .contentShape(Rectangle())
                                     .onAppear {
                                         // v6.10: строка появилась — метка маршрута
@@ -801,8 +934,10 @@ struct LogV5View: View {
 
                         if !loadMoreState.isEmpty {
                             // Маячок автодогрузки: пока он на экране (прокрутка
-                            // дошла до низа или список короче экрана), история
-                            // подтягивается сама. Кнопка ниже остаётся ручной.
+                            // дошла до низа заполненного списка), история
+                            // подтягивается сама — строго по одной странице.
+                            // v6.14: с кнопки `.onAppear` убран — раньше она
+                            // триггерила автодогрузку вместе с маячком.
                             Color.clear
                                 .frame(height: 1)
                                 .listRowBackground(Color.clear)
@@ -830,7 +965,6 @@ struct LogV5View: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .onAppear { performLoadMore(auto: true) }
                             .disabled(isLoadingMore)
                         }
                     }
@@ -1260,32 +1394,30 @@ struct LogV5View: View {
             if client.isLoadingDayLog {
                 return "Догружаю \(V5LogDayFilter.longTitle(day))… \(client.dayLogScanned) записей"
             }
-            let total = allRows.count
+            let total = derived.matchingCount
             return total == 1 ? "1 событие за \(V5LogDayFilter.longTitle(day))" : "\(total) событий за \(V5LogDayFilter.longTitle(day))"
         }
-        let total = allRows.count
+        // v6.14: «9 из 16726» больше не показывается — считаем по текущему
+        // виду (выбранное устройство / фильтр / поиск).
+        let total = derived.matchingCount
         let shown = rows.count
         if shown < total { return "\(shown) из \(total) событий" }
         return "\(total) событий"
     }
 
-    /// «Flint 4 · NextDNS · С улицы» — из чего собрана лента.
-    private var sourceSummary: String {
-        var parts: [String] = []
-        if allRows.contains(where: { $0.source == "Flint 4" }) { parts.append("Flint 4") }
-        if allRows.contains(where: { $0.source == "NextDNS" }) { parts.append("NextDNS") }
-        if allRows.contains(where: { $0.source == "С улицы" }) { parts.append("С улицы") }
-        return parts.joined(separator: " · ")
-    }
-
     // MARK: - Строка
 
-    private func sourceTint(_ source: String) -> Color {
-        switch source {
-        case "NextDNS": return .blue
-        case "С улицы": return .teal
-        default: return accent
+    /// v6.14: строка ленты. Вёрстка вынесена в `V5LogRowContent` (Equatable),
+    /// чтобы живой тик и приход меток маршрута не перерисовывали те строки,
+    /// у которых ничего не изменилось.
+    private func rowCell(_ row: V5MergedRow) -> some View {
+        let badge = routeBadgeInfo(for: row)
+        return V5LogRowContent(row: row, accent: accent,
+                               badgeText: badge.text, badgeTint: badge.tint) {
+            Haptics.tap()
+            activeSheet = .device(device(for: row))
         }
+        .equatable()
     }
 
     /// 6.13: аккуратный разделитель дня в ленте Журнала — тонкие линии
@@ -1312,93 +1444,15 @@ struct LogV5View: View {
         .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 2, trailing: 16))
     }
 
-    private func mergedRow(_ row: V5MergedRow) -> some View {
-        HStack(spacing: 9) {
-            DomainIconView(domain: row.domain, size: 24)
-
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 5) {
-                    Text(row.domain)
-                        .font(.system(size: 13, weight: row.blocked ? .semibold : .regular))
-                        .foregroundStyle(row.blocked ? Color.red : Color.primary)
-                        .lineLimit(1)
-                }
-                HStack(spacing: 5) {
-                    Text(row.source)
-                        .font(.system(size: 8.5, weight: .bold))
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .foregroundStyle(sourceTint(row.source))
-                        .background(sourceTint(row.source).opacity(0.14), in: Capsule())
-                    deviceButton(row)
-                    // v6.9: метка маршрута (узел прокси / DIRECT / REJECT)
-                    // в нижней строке после источника и имени устройства —
-                    // кнопка «Пауза» из строк доменов убрана.
-                    routeBadge(row)
-                }
-                if let rule = row.rule, !rule.isEmpty {
-                    // Подсветка виновника: какой список и какое правило закрыли домен.
-                    HStack(spacing: 3) {
-                        Image(systemName: "hand.raised.fill")
-                            .font(.system(size: 7.5, weight: .bold))
-                        Text(rule)
-                            .font(.system(size: 9))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(.red.opacity(0.85))
-                }
-            }
-
-            Spacer(minLength: 4)
-
-            VStack(alignment: .trailing, spacing: 2) {
-                Text(row.timeWithDate)
-                    .font(.system(size: 10).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                // v5.3.1: сначала тип записи, пинг — у самого правого края.
-                // Раньше было «0.8 мс · A» и «1 мс · HTTPS»: разная ширина
-                // `A` и `HTTPS` сдвигала миллисекунды влево-вправо. Теперь
-                // правый край держит пинг, а цифры моноширинные — колонка ровная.
-                HStack(spacing: 3) {
-                    if let detail = row.detailText {
-                        Text(detail)
-                            .font(.system(size: 8.5, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
-                    }
-                    if let latency = row.elapsedLabel {
-                        if row.detailText != nil {
-                            Text("·")
-                                .font(.system(size: 8.5, weight: .semibold))
-                                .foregroundStyle(.quaternary)
-                        }
-                        Text(latency)
-                            .font(.system(size: 8.5, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(row.elapsedTint)
-                            .lineLimit(1)
-                    }
-                }
-            }
-        }
-        .contentShape(Rectangle())
-    }
-
     /// v6.8: метка маршрута у домена — «DIRECT» или конкретный узел
     /// («SE #1», «Finland-AWG», «Albania-AWG»). Берётся из пакетного route_map.
-    @ViewBuilder
-    private func routeBadge(_ row: V5MergedRow) -> some View {
+    private func routeBadgeInfo(for row: V5MergedRow) -> (text: String?, tint: Color) {
         if row.source != "NextDNS", let match = client.routeMatch(for: row.domain),
            let text = match.shortLabel {
             let tint: Color = match.isDirect ? .green : (match.isRejected ? .red : .purple)
-            Text(text)
-                .font(.system(size: 8, weight: .bold))
-                .lineLimit(1)
-                .padding(.horizontal, 4)
-                .padding(.vertical, 1)
-                .foregroundStyle(tint)
-                .background(tint.opacity(0.14), in: Capsule())
+            return (text, tint)
         }
+        return (nil, .clear)
     }
 
     /// Куда ведёт тумблер паузы устройства из строки журнала.
@@ -1480,29 +1534,6 @@ struct LogV5View: View {
         }
     }
 
-    /// Имя устройства в строке — кнопка: тап открывает карточку устройства,
-    /// а не карточку запроса.
-    @ViewBuilder
-    private func deviceButton(_ row: V5MergedRow) -> some View {
-        Button {
-            Haptics.tap()
-            activeSheet = .device(device(for: row))
-        } label: {
-            HStack(spacing: 2) {
-                Text(row.device)
-                    .font(.system(size: 10))
-                    .lineLimit(1)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 7, weight: .bold))
-                    .opacity(0.7)
-            }
-            .foregroundStyle(.secondary)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Устройство \(row.device), открыть карточку")
-    }
-
     /// Устройство строки: из общего списка, иначе собираем по месту.
     private func device(for row: V5MergedRow) -> V5JournalDevice {
         if let found = feed.devices.first(where: { $0.id == row.deviceID }) {
@@ -1531,6 +1562,125 @@ struct LogV5View: View {
         await client.refreshOnlineDevices()
         if tools.devices.isEmpty { await tools.loadDevices() }
         lastTick = Date()
+    }
+}
+
+/// v6.14: одна строка ленты Журнала — отдельная лёгкая вьюха с `Equatable`.
+/// При живом тике и приходе меток маршрута SwiftUI перерисовывает только
+/// те строки, у которых реально изменились данные или метка.
+private struct V5LogRowContent: View, Equatable {
+    let row: V5MergedRow
+    let accent: Color
+    let badgeText: String?
+    let badgeTint: Color
+    let onDevice: () -> Void
+
+    static func == (lhs: V5LogRowContent, rhs: V5LogRowContent) -> Bool {
+        lhs.row == rhs.row && lhs.accent == rhs.accent
+            && lhs.badgeText == rhs.badgeText && lhs.badgeTint == rhs.badgeTint
+    }
+
+    private func sourceTint(_ source: String) -> Color {
+        switch source {
+        case "NextDNS": return .blue
+        case "С улицы": return .teal
+        default: return accent
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 9) {
+            DomainIconView(domain: row.domain, size: 24)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
+                    Text(row.domain)
+                        .font(.system(size: 13, weight: row.blocked ? .semibold : .regular))
+                        .foregroundStyle(row.blocked ? Color.red : Color.primary)
+                        .lineLimit(1)
+                }
+                HStack(spacing: 5) {
+                    Text(row.source)
+                        .font(.system(size: 8.5, weight: .bold))
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .foregroundStyle(sourceTint(row.source))
+                        .background(sourceTint(row.source).opacity(0.14), in: Capsule())
+                    deviceButton
+                    // v6.9: метка маршрута (узел прокси / DIRECT / REJECT)
+                    // в нижней строке после источника и имени устройства.
+                    if let text = badgeText {
+                        Text(text)
+                            .font(.system(size: 8, weight: .bold))
+                            .lineLimit(1)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .foregroundStyle(badgeTint)
+                            .background(badgeTint.opacity(0.14), in: Capsule())
+                    }
+                }
+                if let rule = row.rule, !rule.isEmpty {
+                    // Подсветка виновника: какой список и какое правило закрыли домен.
+                    HStack(spacing: 3) {
+                        Image(systemName: "hand.raised.fill")
+                            .font(.system(size: 7.5, weight: .bold))
+                        Text(rule)
+                            .font(.system(size: 9))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(.red.opacity(0.85))
+                }
+            }
+
+            Spacer(minLength: 4)
+
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(row.timeWithDate)
+                    .font(.system(size: 10).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                // v5.3.1: сначала тип записи, пинг — у самого правого края.
+                HStack(spacing: 3) {
+                    if let detail = row.detailText {
+                        Text(detail)
+                            .font(.system(size: 8.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                    }
+                    if let latency = row.elapsedLabel {
+                        if row.detailText != nil {
+                            Text("·")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(.quaternary)
+                        }
+                        Text(latency)
+                            .font(.system(size: 8.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(row.elapsedTint)
+                            .lineLimit(1)
+                    }
+                }
+            }
+        }
+        .contentShape(Rectangle())
+    }
+
+    /// Имя устройства в строке — кнопка: тап открывает карточку устройства,
+    /// а не карточку запроса.
+    private var deviceButton: some View {
+        Button(action: onDevice) {
+            HStack(spacing: 2) {
+                Text(row.device)
+                    .font(.system(size: 10))
+                    .lineLimit(1)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 7, weight: .bold))
+                    .opacity(0.7)
+            }
+            .foregroundStyle(.secondary)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Устройство \(row.device), открыть карточку")
     }
 }
 

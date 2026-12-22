@@ -80,6 +80,20 @@ enum V5JournalFeed {
                       tools: ToolsClient,
                       nextdns: NextDNSClient,
                       flint: [QueryLogItem]? = nil) -> Result {
+        var scratch: [String: V5MergedRow] = [:]
+        return build(client: client, tools: tools, nextdns: nextdns,
+                     flint: flint, flintRowCache: &scratch)
+    }
+
+    /// v6.14: тот же сбор ленты, но с кэшем уже собранных строк AGH по `id`
+    /// записи. На живом тике (каждые 2 с) новые записи добавляются в начало —
+    /// без кэша приходилось бы заново разбирать ISO-дату и форматировать время
+    /// у всех тысяч старых строк, и каждый тик подвешивал прокрутку.
+    static func build(client: AGHClient,
+                      tools: ToolsClient,
+                      nextdns: NextDNSClient,
+                      flint: [QueryLogItem]? = nil,
+                      flintRowCache: inout [String: V5MergedRow]) -> Result {
         var result = Result()
         let owner = activeStreetClient(client.streetClients)
         result.streetOwner = owner
@@ -107,8 +121,16 @@ enum V5JournalFeed {
         // Домены строк, привязанных к улице: по ним склеиваем соединения xray_sr.
         var streetDNSIndex: [String: [Int]] = [:]
 
+        if flintRowCache.count >= 20000 { flintRowCache.removeAll(keepingCapacity: true) }
         for item in flintItems {
-            var row = V5MergedRow.flint(item, client: client)
+            let itemKey = item.id
+            var row: V5MergedRow
+            if let cached = flintRowCache[itemKey] {
+                row = cached
+            } else {
+                row = V5MergedRow.flint(item, client: client)
+                flintRowCache[itemKey] = row
+            }
             if isLoopback(item.client) {
                 // Кому принадлежит запрос: устройству, которое открывало этот
                 // домен в те же 5 секунд, иначе — активному клиенту с улицы.

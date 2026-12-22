@@ -312,13 +312,25 @@ final class AGHClient: ObservableObject {
               let decoded = try? JSONDecoder().decode(QueryLogResponse.self, from: data) else {
             return
         }
+        // v6.14: не публикуем тот же самый журнал повторно — иначе экран
+        // пересобирался каждые 2 секунды даже без новых событий.
         if self.queryLog.count <= 500 {
-            self.queryLog = decoded.data
-            self.queryLogOldest = decoded.oldest
+            let newIDs = decoded.data.map { $0.id }
+            let oldIDs = self.queryLog.map { $0.id }
+            if newIDs != oldIDs {
+                self.queryLog = decoded.data
+            }
+            if self.queryLogOldest != decoded.oldest {
+                self.queryLogOldest = decoded.oldest
+            }
         } else {
             let freshIDs = Set(decoded.data.map { $0.id })
             let tail = self.queryLog.filter { !freshIDs.contains($0.id) }
-            self.queryLog = decoded.data + tail
+            let merged = decoded.data + tail
+            if merged.count != self.queryLog.count
+                || merged.first?.id != self.queryLog.first?.id {
+                self.queryLog = merged
+            }
         }
     }
 
@@ -342,11 +354,13 @@ final class AGHClient: ObservableObject {
         let existingIDs = Set(self.queryLog.map { $0.id })
         let older = page.data.filter { !existingIDs.contains($0.id) }
         if older.isEmpty && (page.done ?? true) {
-            queryLogOldest = ""
+            if queryLogOldest != "" { queryLogOldest = "" }
             return
         }
-        self.queryLog.append(contentsOf: older)
-        if let next = page.oldest, !next.isEmpty {
+        if !older.isEmpty {
+            self.queryLog.append(contentsOf: older)
+        }
+        if let next = page.oldest, !next.isEmpty, next != queryLogOldest {
             self.queryLogOldest = next
         }
     }
@@ -798,20 +812,45 @@ final class AGHClient: ObservableObject {
             return true
         }
         guard !need.isEmpty else { return }
+        let fetched = await fetchRouteBatch(need, paced: false)
+        publishRouteMatches(fetched.updates)
+        let stamp = Date()
+        for key in fetched.matched { routeMapLoadedAt[key] = stamp }
+    }
+
+    /// v6.14: запросы пачками по 60 идут строго по одному (с опциональной
+    /// паузой между пачками), а результат возвращается локально — `@Published
+    /// routeMatches` обновляется один раз на всю пачку, а не на каждый домен.
+    private func fetchRouteBatch(_ need: [String], paced: Bool)
+        async -> (updates: [String: RouteMatch], matched: Set<String>) {
+        var updates: [String: RouteMatch] = [:]
         var matched = Set<String>()
         var index = 0
         while index < need.count {
+            if Task.isCancelled { break }
             let end = min(index + 60, need.count)
             let chunk = Array(need[index..<end])
             index = end
             let joined = chunk.joined(separator: ",")
             let enc = joined.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? joined
             let path = "/cgi-bin/route_map?action=batch&domains=\(enc)"
-            guard let data = await routerData(path, timeout: 12) else { continue }
-            matched.formUnion(applyRouteBatch(data))
+            if let data = await routerData(path, timeout: 12) {
+                matched.formUnion(applyRouteBatch(data, into: &updates))
+            }
+            if paced && index < need.count {
+                try? await Task.sleep(nanoseconds: 60_000_000)
+            }
         }
-        let stamp = Date()
-        for key in matched { routeMapLoadedAt[key] = stamp }
+        return (updates, matched)
+    }
+
+    /// v6.14: одна публикация на пачку доменов — вместо десятков
+    /// `objectWillChange` на каждую строку ответа.
+    private func publishRouteMatches(_ updates: [String: RouteMatch]) {
+        guard !updates.isEmpty else { return }
+        var merged = routeMatches
+        merged.merge(updates) { _, new in new }
+        routeMatches = merged
     }
 
     // MARK: - v6.10: очередь пакетной метки маршрута для всего журнала
@@ -884,18 +923,13 @@ final class AGHClient: ObservableObject {
                 need.append(key)
             }
             guard !need.isEmpty else { continue }
-            var index = 0
-            while index < need.count {
-                let end = min(index + 60, need.count)
-                let chunk = Array(need[index..<end])
-                index = end
-                let stamp = Date()
-                for key in chunk { routeBatchAttemptedAt[key] = stamp }
-                await loadRouteBatch(domains: chunk)
-                if index < need.count {
-                    try? await Task.sleep(nanoseconds: 60_000_000)
-                }
-            }
+            let attemptStamp = Date()
+            for key in need { routeBatchAttemptedAt[key] = attemptStamp }
+            // v6.14: вся пачка — одна публикация routeMatches.
+            let fetched = await fetchRouteBatch(need, paced: true)
+            publishRouteMatches(fetched.updates)
+            let loadedAt = Date()
+            for key in fetched.matched { routeMapLoadedAt[key] = loadedAt }
             if !routePendingDomains.isEmpty {
                 try? await Task.sleep(nanoseconds: 80_000_000)
             }
@@ -904,8 +938,10 @@ final class AGHClient: ObservableObject {
 
     /// Разбор ответа пакетного режима: `{domain: {kind,target,node}}` или
     /// он же под ключом `results` / `domains` / `batch` / `matches`.
+    /// v6.14: найденные классы копятся в `updates` — в `@Published routeMatches`
+    /// они попадают одной публикацией.
     @discardableResult
-    private func applyRouteBatch(_ data: Data) -> Set<String> {
+    private func applyRouteBatch(_ data: Data, into updates: inout [String: RouteMatch]) -> Set<String> {
         var cleanedData = data
         if cleanedData.starts(with: [0xEF, 0xBB, 0xBF]) { cleanedData = cleanedData.dropFirst(3) }
         guard let root = try? JSONSerialization.jsonObject(with: cleanedData) else { return [] }
@@ -942,7 +978,7 @@ final class AGHClient: ObservableObject {
                                        node: node, nodeFull: e["node_full"] as? String,
                                        chain: chain, exitIP: e["exit_ip"] as? String,
                                        exitAt: e["exit_at"] as? Double)
-                routeMatches[key] = match
+                updates[key] = match
                 done.insert(key)
             } else if let text = value as? String, !text.isEmpty {
                 let upper = text.uppercased()
@@ -954,7 +990,7 @@ final class AGHClient: ObservableObject {
                                        target: kind == "proxy" ? text : nil, kind: kind,
                                        node: kind == "proxy" ? text : nil, nodeFull: nil,
                                        chain: nil, exitIP: nil, exitAt: nil)
-                routeMatches[key] = match
+                updates[key] = match
                 done.insert(key)
             }
         }

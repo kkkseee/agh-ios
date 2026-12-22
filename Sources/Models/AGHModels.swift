@@ -87,8 +87,12 @@ struct QueryLogItem: Codable, Identifiable {
         Self.isoFractional.date(from: time) ?? Self.isoPlain.date(from: time)
     }
 
-    var formattedTime: String {
-        if let date = queryDate {
+    var formattedTime: String { formattedTime(for: queryDate) }
+
+    /// v6.14: то же время, но по уже разобранной дате — чтобы строка журнала
+    /// не разбирала ISO-8601 трижды (время, штамп и дата строки).
+    func formattedTime(for date: Date?) -> String {
+        if let date = date {
             return Self.hhmmss.string(from: date)
         }
         if let tIdx = time.firstIndex(of: "T") {
@@ -113,8 +117,11 @@ struct QueryLogItem: Codable, Identifiable {
     }
 
     /// Дата и время для строки журнала: «28.11 17:33:59», с годом — если он не текущий.
-    var formattedStamp: String {
-        if let date = queryDate {
+    var formattedStamp: String { formattedStamp(for: queryDate) }
+
+    /// v6.14: штамп по уже разобранной дате (один ISO-разбор на строку).
+    func formattedStamp(for date: Date?) -> String {
+        if let date = date {
             let cal = Calendar.current
             let sameYear = cal.component(.year, from: date) == cal.component(.year, from: Date())
             return sameYear ? Self.ddmmhhmmss.string(from: date) : Self.ddmmhhmmssyy.string(from: date)
