@@ -94,6 +94,31 @@ extension V5MergedRow {
         if let qtype, !qtype.isEmpty { return qtype }
         return nil
     }
+
+    /// 6.13: полная дата рядом со временем во всех строках Журнала —
+    /// «21.12 · 20:48:43» (если год не текущий — «21.12.25 · 20:48:43»).
+    /// Источник — `date` строки, поэтому формат один для Flint 4, NextDNS
+    /// и «С улицы»; если дата не разобралась, остаётся прежнее `time`.
+    var timeWithDate: String {
+        guard let date else { return time }
+        let cal = Calendar.current
+        let sameYear = cal.component(.year, from: date) == cal.component(.year, from: Date())
+        return sameYear ? Self.ddmmDotTime.string(from: date) : Self.ddmmYYDotTime.string(from: date)
+    }
+
+    private static let ddmmDotTime: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "dd.MM · HH:mm:ss"
+        return f
+    }()
+
+    private static let ddmmYYDotTime: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "dd.MM.yy · HH:mm:ss"
+        return f
+    }()
 }
 
 extension V5MergedRow {
@@ -242,6 +267,42 @@ enum V5LogDayFilter: Equatable, Hashable {
             return date.map { cal.isDateInYesterday($0) } ?? false
         case .day(let day):
             return date.map { cal.isDate($0, inSameDayAs: day) } ?? false
+        }
+    }
+}
+
+/// 6.13: заголовок разделителя дней в ленте Журнала.
+/// «Сегодня · 22 декабря 2026», «Вчера · 21 декабря 2026»,
+/// для остальных дней — «20 декабря 2026».
+enum V5LogDayTitle {
+    private static let fullFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ru_RU")
+        f.dateFormat = "d MMMM yyyy"
+        return f
+    }()
+
+    static func title(for date: Date) -> String {
+        let full = fullFormatter.string(from: date)
+        let cal = Calendar.current
+        if cal.isDateInToday(date) { return "Сегодня · \(full)" }
+        if cal.isDateInYesterday(date) { return "Вчера · \(full)" }
+        return full
+    }
+}
+
+/// 6.13: строка списка Журнала — разделитель дня или запись. Разделитель
+/// встаёт на границе суток (как только день у очередной записи меняется).
+private enum V5LogListItem: Identifiable {
+    case day(Date)
+    case row(V5MergedRow)
+
+    var id: String {
+        switch self {
+        case .day(let date):
+            return "day|\(Int(Calendar.current.startOfDay(for: date).timeIntervalSince1970))"
+        case .row(let row):
+            return row.id
         }
     }
 }
@@ -430,6 +491,26 @@ struct LogV5View: View {
         let unlimited = historyDay != nil || selectedDevice?.kind == .nextdns
         let limit = unlimited ? Int.max : visibleLimit
         return Array(filtered.prefix(limit))
+    }
+
+    /// 6.13: записи `rows` с разделителями дней на границах суток.
+    /// Лента отсортирована по убыванию времени, поэтому каждый день —
+    /// одним блоком; строки без даты идут без разделителя.
+    private var listItems: [V5LogListItem] {
+        var items: [V5LogListItem] = []
+        let cal = Calendar.current
+        var lastDay: Date?
+        for row in rows {
+            if let date = row.date {
+                let day = cal.startOfDay(for: date)
+                if lastDay != day {
+                    items.append(.day(day))
+                    lastDay = day
+                }
+            }
+            items.append(.row(row))
+        }
+        return items
     }
 
     /// Есть ли что догружать в живой ленте: показан весь лимит и журнал
@@ -644,73 +725,78 @@ struct LogV5View: View {
                             .listRowBackground(Color.clear)
                         }
 
-                        ForEach(rows) { row in
-                            mergedRow(row)
-                                .contentShape(Rectangle())
-                                .onAppear {
-                                    // v6.10: строка появилась — метка маршрута
-                                    // подгрузится (только не для NextDNS).
-                                    if row.source != "NextDNS" {
-                                        client.requestRouteBatch(domain: row.domain)
-                                    }
-                                }
-                                .onTapGesture {
-                                    Haptics.tap()
-                                    activeSheet = .details(row)
-                                }
-                                .swipeActions(edge: .trailing) {
-                                    if row.blocked {
-                                        Button("Разрешить") {
-                                            Haptics.select()
-                                            Task { await client.toggleBlockDomain(row.domain, block: false) }
+                        ForEach(listItems) { item in
+                            switch item {
+                            case .day(let day):
+                                daySeparator(day)
+                            case .row(let row):
+                                mergedRow(row)
+                                    .contentShape(Rectangle())
+                                    .onAppear {
+                                        // v6.10: строка появилась — метка маршрута
+                                        // подгрузится (только не для NextDNS).
+                                        if row.source != "NextDNS" {
+                                            client.requestRouteBatch(domain: row.domain)
                                         }
-                                        .tint(.green)
-                                    } else {
-                                        Button("Блок") {
+                                    }
+                                    .onTapGesture {
+                                        Haptics.tap()
+                                        activeSheet = .details(row)
+                                    }
+                                    .swipeActions(edge: .trailing) {
+                                        if row.blocked {
+                                            Button("Разрешить") {
+                                                Haptics.select()
+                                                Task { await client.toggleBlockDomain(row.domain, block: false) }
+                                            }
+                                            .tint(.green)
+                                        } else {
+                                            Button("Блок") {
+                                                Haptics.warning()
+                                                Task { await client.toggleBlockDomain(row.domain, block: true) }
+                                            }
+                                            .tint(.red)
+                                        }
+                                    }
+                                    .contextMenu {
+                                        Button {
+                                            UIPasteboard.general.string = row.domain
+                                            Haptics.success()
+                                        } label: {
+                                            Label("Скопировать домен", systemImage: "doc.on.doc")
+                                        }
+                                        Button {
                                             Haptics.warning()
                                             Task { await client.toggleBlockDomain(row.domain, block: true) }
+                                        } label: {
+                                            Label("В чёрный список", systemImage: "hand.raised.fill")
                                         }
-                                        .tint(.red)
+                                        Button {
+                                            Haptics.select()
+                                            Task { await client.toggleBlockDomain(row.domain, block: false) }
+                                        } label: {
+                                            Label("В белый список", systemImage: "checkmark.shield.fill")
+                                        }
+                                        Button {
+                                            Haptics.select()
+                                            Task { _ = await client.allowTemporarily(row.domain, minutes: 15) }
+                                        } label: {
+                                            Label("Разрешить на 15 минут", systemImage: "clock.badge.checkmark")
+                                        }
+                                        Button {
+                                            Haptics.tap()
+                                            activeSheet = .why(row.domain)
+                                        } label: {
+                                            Label("Почему так?", systemImage: "questionmark.circle")
+                                        }
+                                        Button {
+                                            Haptics.tap()
+                                            activeSheet = .route(row.domain)
+                                        } label: {
+                                            Label("Маршрут в 1 тап", systemImage: "arrow.triangle.branch")
+                                        }
                                     }
-                                }
-                                .contextMenu {
-                                    Button {
-                                        UIPasteboard.general.string = row.domain
-                                        Haptics.success()
-                                    } label: {
-                                        Label("Скопировать домен", systemImage: "doc.on.doc")
-                                    }
-                                    Button {
-                                        Haptics.warning()
-                                        Task { await client.toggleBlockDomain(row.domain, block: true) }
-                                    } label: {
-                                        Label("В чёрный список", systemImage: "hand.raised.fill")
-                                    }
-                                    Button {
-                                        Haptics.select()
-                                        Task { await client.toggleBlockDomain(row.domain, block: false) }
-                                    } label: {
-                                        Label("В белый список", systemImage: "checkmark.shield.fill")
-                                    }
-                                    Button {
-                                        Haptics.select()
-                                        Task { _ = await client.allowTemporarily(row.domain, minutes: 15) }
-                                    } label: {
-                                        Label("Разрешить на 15 минут", systemImage: "clock.badge.checkmark")
-                                    }
-                                    Button {
-                                        Haptics.tap()
-                                        activeSheet = .why(row.domain)
-                                    } label: {
-                                        Label("Почему так?", systemImage: "questionmark.circle")
-                                    }
-                                    Button {
-                                        Haptics.tap()
-                                        activeSheet = .route(row.domain)
-                                    } label: {
-                                        Label("Маршрут в 1 тап", systemImage: "arrow.triangle.branch")
-                                    }
-                                }
+                            }
                         }
 
                         if !loadMoreState.isEmpty {
@@ -751,6 +837,7 @@ struct LogV5View: View {
                 }
                 .miniPlayerInset()
                 .glassListBackground()
+                .softTopScrollEdgeEffect()
                 .auroraNavigationClear(accent: accent)
                 .navigationTitle(selectedDevice?.name ?? "Все устройства")
                 .navigationBarTitleDisplayMode(.inline)
@@ -1201,6 +1288,30 @@ struct LogV5View: View {
         }
     }
 
+    /// 6.13: аккуратный разделитель дня в ленте Журнала — тонкие линии
+    /// и дата по центру, чтобы было сразу видно, где кончается один день.
+    private func daySeparator(_ day: Date) -> some View {
+        HStack(spacing: 8) {
+            Rectangle()
+                .fill(Color.primary.opacity(0.10))
+                .frame(height: 0.7)
+                .frame(maxWidth: .infinity)
+            Text(V5LogDayTitle.title(for: day))
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+            Rectangle()
+                .fill(Color.primary.opacity(0.10))
+                .frame(height: 0.7)
+                .frame(maxWidth: .infinity)
+        }
+        .padding(.vertical, 4)
+        .listRowBackground(Color.clear)
+        .listRowSeparator(.hidden)
+        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 2, trailing: 16))
+    }
+
     private func mergedRow(_ row: V5MergedRow) -> some View {
         HStack(spacing: 9) {
             DomainIconView(domain: row.domain, size: 24)
@@ -1241,7 +1352,7 @@ struct LogV5View: View {
             Spacer(minLength: 4)
 
             VStack(alignment: .trailing, spacing: 2) {
-                Text(row.time)
+                Text(row.timeWithDate)
                     .font(.system(size: 10).monospacedDigit())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

@@ -134,6 +134,7 @@ struct MoreV5View: View {
                 .padding(.bottom, 22)
             }
             .miniPlayerInset()
+            .softTopScrollEdgeEffect()
             .auroraNavigationBackground(accent: accent)
             .navigationTitle("Другое")
             .navigationBarTitleDisplayMode(.inline)

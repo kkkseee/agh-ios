@@ -170,6 +170,21 @@ extension View {
         }
     }
 
+    /// 6.13: мягкий верхний edge-эффект прокрутки в стиле Liquid Glass (iOS 26+).
+    /// На iOS 27 система по умолчанию рисует под навигационным заголовком
+    /// жёсткую почти белую полосу с резкой границей (IMG_1672, вкладка «Другое»).
+    /// Явно выбираем `.soft` — плавное затухание без линии; системный Liquid
+    /// Glass баров и таббара не трогаем (никаких toolbarBackground).
+    /// На iOS 17–25 такого эффекта нет — возвращаем вид как есть.
+    @ViewBuilder
+    func softTopScrollEdgeEffect() -> some View {
+        if #available(iOS 26.0, *) {
+            scrollEdgeEffectStyle(.soft, for: .top)
+        } else {
+            self
+        }
+    }
+
     /// Лёгкая подложка строки списка: без материала и теней — сотни строк
     /// скроллятся плавно на 120 Гц.
     func listRowSurface(corner: CGFloat = 12, tint: Color? = nil, active: Bool = false) -> some View {

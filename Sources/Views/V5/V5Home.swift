@@ -127,6 +127,7 @@ struct HomeV5View: View {
             .padding(.bottom, 22)
         }
         .miniPlayerInset()
+        .softTopScrollEdgeEffect()
         .refreshable { await refresh() }
         .task {
             if client.status == nil { await client.refreshAll() }

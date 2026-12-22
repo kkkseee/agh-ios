@@ -138,6 +138,7 @@ struct MediaV5View: View {
                 .padding(.bottom, 22)
             }
             .miniPlayerInset()
+            .softTopScrollEdgeEffect()
             .auroraNavigationBackground(accent: accent)
             .navigationTitle("Медиа")
             .navigationBarTitleDisplayMode(.inline)
