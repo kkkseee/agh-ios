@@ -345,10 +345,16 @@ struct V5ClientsView: View {
     // MARK: - Действия
 
     private func reload() async {
-        await client.refreshOnlineDevices()
-        await client.loadStreetClients()
-        if tools.devices.isEmpty { await tools.loadDevices() }
-        await client.loadRouterDeviceNames()
+        // v6.17: четыре независимые загрузки — параллельно.
+        let client = self.client
+        let tools = self.tools
+        let needDevices = tools.devices.isEmpty
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await client.refreshOnlineDevices() }
+            group.addTask { await client.loadStreetClients() }
+            if needDevices { group.addTask { await tools.loadDevices(silent: true) } }
+            group.addTask { await client.loadRouterDeviceNames() }
+        }
     }
 
     /// Тап «в журнал»: закрываем обе шторки и открываем «Журнал → Flint 4»

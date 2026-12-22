@@ -130,21 +130,34 @@ struct HomeV5View: View {
         .softTopScrollEdgeEffect()
         .refreshable { await refresh() }
         .task {
-            if client.status == nil { await client.refreshAll() }
-            if tools.doctor == nil { await tools.loadDoctor() }
-            if tools.travel == nil { await tools.loadTravel() }
-            if router.status == nil { await router.loadStatus() }
-            // Подпись плитки «Экран ПК» и строка туннеля не должны ждать,
-            // пока пользователь сам откроет «Другое».
-            if tools.pc == nil { await tools.loadPC() }
+            // v6.17: независимые стартовые загрузки — параллельно.
+            let client = self.client
+            let tools = self.tools
+            let router = self.router
+            let needAll = client.status == nil
+            let needDoctor = tools.doctor == nil
+            let needTravel = tools.travel == nil
+            let needRouter = router.status == nil
+            let needPC = tools.pc == nil
+            guard needAll || needDoctor || needTravel || needRouter || needPC else { return }
+            await withTaskGroup(of: Void.self) { group in
+                if needAll { group.addTask { await client.refreshAll() } }
+                if needDoctor { group.addTask { await tools.loadDoctor() } }
+                if needTravel { group.addTask { await tools.loadTravel() } }
+                if needRouter { group.addTask { await router.loadStatus(silent: true) } }
+                // Подпись плитки «Экран ПК» и строка туннеля не должны ждать,
+                // пока пользователь сам откроет «Другое».
+                if needPC { group.addTask { await tools.loadPC(silent: true) } }
+            }
         }
         // Память роутера меняется медленно: раз в 20 секунд достаточно,
         // и это не тот же круг, что 4-секундный опрос «Дома».
         .task {
+            let router = self.router
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 20_000_000_000)
                 if Task.isCancelled { break }
-                await router.loadStatus()
+                await router.loadStatus(silent: true)
             }
         }
     }
@@ -777,14 +790,20 @@ struct HomeV5View: View {
     // MARK: - Данные
 
     private func refresh() async {
-        await client.refreshAll()
-        await router.loadStatus()
-        await tools.loadRouterHealth()
-        await tools.loadTravel()
-        await tools.loadDoctor()
-        await tools.loadMetricsHistory()
-        await tools.loadSysInfo()
-        await tools.loadSSD()
-        await tools.loadGuest()
+        // v6.17: девять независимых обновлений — параллельно.
+        let client = self.client
+        let tools = self.tools
+        let router = self.router
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { await client.refreshAll() }
+            group.addTask { await router.loadStatus(silent: true) }
+            group.addTask { await tools.loadRouterHealth() }
+            group.addTask { await tools.loadTravel() }
+            group.addTask { await tools.loadDoctor() }
+            group.addTask { await tools.loadMetricsHistory() }
+            group.addTask { await tools.loadSysInfo() }
+            group.addTask { await tools.loadSSD() }
+            group.addTask { await tools.loadGuest() }
+        }
     }
 }

@@ -102,14 +102,27 @@ final class UploadQueue: ObservableObject {
     // MARK: - Чтение и запись
 
     /// Поднимает очередь с диска. Записи без файла выбрасываются.
-    func load() {
-        guard let data = try? Data(contentsOf: indexURL),
-              let saved = try? JSONDecoder().decode([PendingUpload].self, from: data)
-        else {
+    /// v6.17: чтение и декод index.json и проверка файлов — в фоне, не на
+    /// главном потоке на холодном старте.
+    func load() async {
+        let loaded = await Self.readPendingUploads(indexURL: indexURL, rootURL: rootURL)
+        guard let loaded else {
             if !items.isEmpty { save() }
             return
         }
-        items = saved.filter { FileManager.default.fileExists(atPath: fileURL($0).path) }
+        if items != loaded { items = loaded }
+    }
+
+    /// v6.17: фоновое чтение очереди (без главного актора).
+    nonisolated static func readPendingUploads(indexURL: URL, rootURL: URL) async -> [PendingUpload]? {
+        guard let data = try? Data(contentsOf: indexURL),
+              let saved = try? JSONDecoder().decode([PendingUpload].self, from: data)
+        else { return nil }
+        return saved.filter { item in
+            let url = rootURL.appendingPathComponent(item.id, isDirectory: true)
+                .appendingPathComponent(item.fileName)
+            return FileManager.default.fileExists(atPath: url.path)
+        }
     }
 
     private func save() {

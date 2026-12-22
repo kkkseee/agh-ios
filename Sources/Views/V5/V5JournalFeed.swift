@@ -29,6 +29,15 @@ enum V5JournalFeed {
         var counts: [String: (events: Int, blocked: Int)] = [:]
     }
 
+    /// v6.17: кэш готовых строк ленты по ключу записи — AGH (`id`), NextDNS
+    /// (`liveKey`) и «С улицы» (`id` + имя/блокировка). Живой тик по 2 с
+    /// больше не пересобирает и не форматирует сотни старых строк.
+    struct RowCache {
+        var flint: [String: V5MergedRow] = [:]
+        var nextdns: [String: V5MergedRow] = [:]
+        var street: [String: V5MergedRow] = [:]
+    }
+
     /// Устройство для запросов с `127.0.0.1`, когда уличного клиента ещё нет.
     static let localDeviceID = "local|flint4"
 
@@ -79,21 +88,24 @@ enum V5JournalFeed {
     static func build(client: AGHClient,
                       tools: ToolsClient,
                       nextdns: NextDNSClient,
-                      flint: [QueryLogItem]? = nil) -> Result {
-        var scratch: [String: V5MergedRow] = [:]
+                      flint: [QueryLogItem]? = nil,
+                      nextdnsLogs: [NextDNSLogItem]? = nil) -> Result {
+        var scratch = RowCache()
         return build(client: client, tools: tools, nextdns: nextdns,
-                     flint: flint, flintRowCache: &scratch)
+                     flint: flint, nextdnsLogs: nextdnsLogs, rowCache: &scratch)
     }
 
-    /// v6.14: тот же сбор ленты, но с кэшем уже собранных строк AGH по `id`
+    /// v6.14: тот же сбор ленты, но с кэшем уже собранных строк по ключу
     /// записи. На живом тике (каждые 2 с) новые записи добавляются в начало —
     /// без кэша приходилось бы заново разбирать ISO-дату и форматировать время
     /// у всех тысяч старых строк, и каждый тик подвешивал прокрутку.
+    /// v6.17: кэш общий для AGH, NextDNS и «С улицы».
     static func build(client: AGHClient,
                       tools: ToolsClient,
                       nextdns: NextDNSClient,
                       flint: [QueryLogItem]? = nil,
-                      flintRowCache: inout [String: V5MergedRow]) -> Result {
+                      nextdnsLogs: [NextDNSLogItem]? = nil,
+                      rowCache: inout RowCache) -> Result {
         var result = Result()
         let owner = activeStreetClient(client.streetClients)
         result.streetOwner = owner
@@ -101,6 +113,9 @@ enum V5JournalFeed {
         // v5.2.3: для выбранного дня лента берёт догруженный журнал этого дня,
         // а не последние 500 записей живой ленты.
         let flintItems = flint ?? client.queryLog
+        // v6.17: при заморозке Live-вставки (пользователь пролистан вниз)
+        // NextDNS тоже берётся из снимка, а не из живого nextdns.logs.
+        let ndItems = nextdnsLogs ?? nextdns.logs
 
         var streetByID: [String: StreetClient] = [:]
         for item in client.streetClients { streetByID[item.id] = item }
@@ -121,15 +136,15 @@ enum V5JournalFeed {
         // Домены строк, привязанных к улице: по ним склеиваем соединения xray_sr.
         var streetDNSIndex: [String: [Int]] = [:]
 
-        if flintRowCache.count >= 20000 { flintRowCache.removeAll(keepingCapacity: true) }
+        if rowCache.flint.count >= 20000 { rowCache.flint.removeAll(keepingCapacity: true) }
         for item in flintItems {
             let itemKey = item.id
             var row: V5MergedRow
-            if let cached = flintRowCache[itemKey] {
+            if let cached = rowCache.flint[itemKey] {
                 row = cached
             } else {
                 row = V5MergedRow.flint(item, client: client)
-                flintRowCache[itemKey] = row
+                rowCache.flint[itemKey] = row
             }
             if isLoopback(item.client) {
                 // Кому принадлежит запрос: устройству, которое открывало этот
@@ -155,9 +170,18 @@ enum V5JournalFeed {
         }
 
         // --- 2. NextDNS -----------------------------------------------------
-        for item in nextdns.logs {
-            var row = V5MergedRow.nextdns(item)
-            row.deviceID = "nextdns|\(nextdnsDeviceName(item))"
+        // v6.17: строки NextDNS кэшируются по `liveKey`, как и строки AGH.
+        if rowCache.nextdns.count >= 20000 { rowCache.nextdns.removeAll(keepingCapacity: true) }
+        for item in ndItems {
+            let itemKey = item.liveKey
+            var row: V5MergedRow
+            if let cached = rowCache.nextdns[itemKey] {
+                row = cached
+            } else {
+                row = V5MergedRow.nextdns(item)
+                row.deviceID = "nextdns|\(nextdnsDeviceName(item))"
+                rowCache.nextdns[itemKey] = row
+            }
             result.rows.append(row)
         }
 
@@ -194,7 +218,16 @@ enum V5JournalFeed {
 
             let blocked = StreetBlockCheck.isBlocked(item.domain, set: blockedSet)
             let proto = (item.proto ?? "tcp").uppercased()
-            var row = V5MergedRow(id: "street|\(item.ts ?? 0)|\(item.domain)|\(item.port ?? "")|\(clientID)",
+            // v6.17: строка «С улицы» кэшируется по ключу записи и её состояния
+            // (имя, блокировка, выходной IP) — как строки AGH и NextDNS.
+            let rowID = "street|\(item.ts ?? 0)|\(item.domain)|\(item.port ?? "")|\(clientID)"
+            let cacheKey = "\(rowID)|\(name)|\(blocked ? 1 : 0)|\(info?.source_ip ?? "")|\(item.proto ?? "")|\(item.proto_label ?? "")|\(item.name ?? "")"
+            if rowCache.street.count >= 20000 { rowCache.street.removeAll(keepingCapacity: true) }
+            var row: V5MergedRow
+            if let cached = rowCache.street[cacheKey] {
+                row = cached
+            } else {
+                row = V5MergedRow(id: rowID,
                                   date: item.localDate,
                                   domain: item.domain,
                                   device: name,
@@ -205,8 +238,11 @@ enum V5JournalFeed {
                                   rule: blocked ? "Правило AdGuard Home" : nil,
                                   proto: item.proto_label ?? proto,
                                   stamp: item.localStamp)
-            row.deviceID = "street|\(clientID)"
-            row.connection = "\(proto) :\(item.port ?? "—")"
+                row.deviceID = "street|\(clientID)"
+                row.connection = "\(proto) :\(item.port ?? "—")"
+                row.prepareDerived()
+                rowCache.street[cacheKey] = row
+            }
             result.rows.append(row)
         }
 
@@ -266,7 +302,7 @@ enum V5JournalFeed {
         var nextdnsOrder: [String] = []
         var nextdnsSeen = Set<String>()
         var nextdnsIP: [String: String] = [:]
-        for item in nextdns.logs {
+        for item in ndItems {
             let name = nextdnsDeviceName(item)
             if nextdnsSeen.insert(name).inserted {
                 nextdnsOrder.append(name)

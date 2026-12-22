@@ -12,6 +12,9 @@ enum RouterError: LocalizedError {
     }
 }
 
+/// v6.17: один общий декодер JSON на файл — вместо `JSONDecoder()` в каждом вызове.
+private let routerDecoder = JSONDecoder()
+
 /// Всё, что делает вкладку «Роутер»: статус Flint 4, узлы xfizz.cc и рейтинг DoH.
 @MainActor
 final class RouterClient: ObservableObject {
@@ -112,24 +115,29 @@ final class RouterClient: ObservableObject {
     private func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
         var clean = data
         if clean.starts(with: [0xEF, 0xBB, 0xBF]) { clean = clean.dropFirst(3) }
-        return try JSONDecoder().decode(T.self, from: clean)
+        return try routerDecoder.decode(T.self, from: clean)
     }
 
     // MARK: Статус
 
-    func loadStatus() async {
-        isLoadingStatus = true
-        defer { isLoadingStatus = false }
+    /// `silent` — фоновый цикл (каждые 20 с): без isLoadingStatus и без
+    /// публикации того же статуса (v6.17).
+    func loadStatus(silent: Bool = false) async {
+        if !silent { isLoadingStatus = true }
+        defer { if !silent { isLoadingStatus = false } }
         do {
             let data = try await send("/cgi-bin/router_status", timeout: 20)
             let decoded = try decode(RouterStatus.self, from: data)
-            status = decoded
+            let changed = status != decoded
+            if changed { status = decoded }
             // температура ПК/роутера ≥ 80 °C (с гистерезисом и паузой 30 минут)
-            AppNotifications.shared.checkTemperatures(
-                router: decoded.router_temp_c,
-                pc: decoded.pc_temp_c,
-                pcOnline: decoded.pc_online ?? false)
-            lastError = nil
+            if changed {
+                AppNotifications.shared.checkTemperatures(
+                    router: decoded.router_temp_c,
+                    pc: decoded.pc_temp_c,
+                    pcOnline: decoded.pc_online ?? false)
+            }
+            if lastError != nil { lastError = nil }
         } catch {
             lastError = NetworkErrorFilter.message(for: error)
         }

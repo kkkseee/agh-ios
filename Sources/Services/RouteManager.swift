@@ -82,6 +82,16 @@ extension Notification.Name {
     static let routeChanged = Notification.Name("agh.routeChanged")
 }
 
+/// v6.17: одна сессия на все пробы маршрута (keep-alive вместо нового TCP на каждую).
+private let routeProbeSession: URLSession = {
+    let cfg = URLSessionConfiguration.ephemeral
+    cfg.timeoutIntervalForRequest = 2.5
+    cfg.timeoutIntervalForResource = 3.0
+    cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
+    cfg.waitsForConnectivity = false
+    return URLSession(configuration: cfg)
+}()
+
 /// Один источник правды об адресе Flint 4: приложение само понимает,
 /// что оно дома (192.168.8.1) или на улице (Tailscale 100.85.221.84),
 /// и переключает ВСЕ запросы — AdGuard Home, CGI :8089, Navidrome, qBittorrent,
@@ -189,21 +199,27 @@ final class RouteManager: ObservableObject {
         isResolving = true
         defer { isResolving = false }
 
-        let homeOK = await Self.probe(Self.homeHost, timeout: 1.2)
         let chosen: ActiveRoute
         let ok: Bool
         switch mode {
         case .home:
             chosen = .home
-            ok = homeOK
+            ok = await Self.probe(Self.homeHost, timeout: 1.2)
         case .tailscale:
             chosen = .tailscale
             ok = await Self.probe(Self.tailscaleHost, timeout: 2.5)
         case .auto:
+            // v6.17: обе пробы идут параллельно — дома (home ответил) сразу
+            // отменяем лишнюю tailscale-пробу, приоритет home сохранён,
+            // а на улице маршрут определяется не за 3.7 с, а за ~2.5 с.
+            let homeTask = Task { await Self.probe(Self.homeHost, timeout: 1.2) }
+            let tailscaleTask = Task { await Self.probe(Self.tailscaleHost, timeout: 2.5) }
+            let homeOK = await homeTask.value
             if homeOK {
+                tailscaleTask.cancel()
                 chosen = .home
                 ok = true
-            } else if await Self.probe(Self.tailscaleHost, timeout: 2.5) {
+            } else if await tailscaleTask.value {
                 chosen = .tailscale
                 ok = true
             } else {
@@ -304,18 +320,11 @@ final class RouteManager: ObservableObject {
     /// Короткая проверка «хост жив»: тот же CGI-порт, что и у приложения.
     nonisolated private static func probe(_ host: String, timeout: TimeInterval) async -> Bool {
         guard let url = URL(string: "http://\(host):8089/cgi-bin/router_status") else { return false }
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = timeout
-        cfg.timeoutIntervalForResource = timeout
-        cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
-        cfg.waitsForConnectivity = false
-        let session = URLSession(configuration: cfg)
-        defer { session.invalidateAndCancel() }
         var req = URLRequest(url: url)
         req.timeoutInterval = timeout
         req.httpMethod = "GET"
         do {
-            let (data, response) = try await session.data(for: req)
+            let (data, response) = try await routeProbeSession.data(for: req)
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else { return false }
             return !data.isEmpty
         } catch {

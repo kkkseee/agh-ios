@@ -57,7 +57,8 @@ struct MoreV5View: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 10) {
+                // v6.17: секции строятся лениво (M1).
+                LazyVStack(spacing: 10) {
                     HStack(spacing: 8) {
                         Text("Другое")
                             .font(.system(size: 20, weight: .bold))
@@ -145,23 +146,42 @@ struct MoreV5View: View {
             .onChange(of: pendingSheet) { _, _ in openPendingSheet() }
             // Значения в строках — настоящие, без открытия экранов: тот же набор
             // тихих запросов, что был у «Сети», плюс число слепков у «Защиты».
+            // v6.17: все 13 запросов идут параллельно (самое долгое — группы
+            // OpenClash, до 25 с — больше не тормозит остальные цифры).
             .task {
-                if client.onlineDevices.isEmpty { await client.refreshOnlineDevices() }
-                if tools.devices.isEmpty { await tools.loadDevices() }
-                if tools.tailscale == nil { await tools.loadTailscale() }
-                if tools.pc == nil { await tools.loadPC() }
-                if tools.ssd == nil { await tools.loadSSD() }
-                if tools.traffic == nil { await tools.sampleTraffic(keepHistory: false) }
-                if tools.connections.isEmpty { await tools.loadConnections() }
-                if tools.metrics == nil { await tools.loadMetricsHistory() }
-                if tools.doctor == nil { await tools.loadDoctor() }
-                if tools.safetyList == nil { await tools.loadSafety(silent: true) }
-                if tools.appleseum == nil { await tools.loadAppleseum() }
-                // v6.16: свободная RAM и число включённых расширений в строке «Расширения и память».
-                if tools.extensionsMemory == nil { await tools.loadExtensions() }
-                // Самое долгое — в конце: группы OpenClash читаются до 25 секунд,
-                // и остальные цифры не должны ждать их.
-                if tools.proxyGroups.isEmpty { await tools.loadProxyGroups() }
+                let client = self.client
+                let tools = self.tools
+                let needOnline = client.onlineDevices.isEmpty
+                let needDevices = tools.devices.isEmpty
+                let needTailscale = tools.tailscale == nil
+                let needPC = tools.pc == nil
+                let needSSD = tools.ssd == nil
+                let needTraffic = tools.traffic == nil
+                let needConnections = tools.connections.isEmpty
+                let needMetrics = tools.metrics == nil
+                let needDoctor = tools.doctor == nil
+                let needSafety = tools.safetyList == nil
+                let needAppleseum = tools.appleseum == nil
+                let needExtensions = tools.extensionsMemory == nil
+                let needGroups = tools.proxyGroups.isEmpty
+                guard needOnline || needDevices || needTailscale || needPC || needSSD
+                        || needTraffic || needConnections || needMetrics || needDoctor
+                        || needSafety || needAppleseum || needExtensions || needGroups else { return }
+                await withTaskGroup(of: Void.self) { group in
+                    if needOnline { group.addTask { await client.refreshOnlineDevices() } }
+                    if needDevices { group.addTask { await tools.loadDevices(silent: true) } }
+                    if needTailscale { group.addTask { await tools.loadTailscale() } }
+                    if needPC { group.addTask { await tools.loadPC(silent: true) } }
+                    if needSSD { group.addTask { await tools.loadSSD() } }
+                    if needTraffic { group.addTask { await tools.sampleTraffic(keepHistory: false) } }
+                    if needConnections { group.addTask { await tools.loadConnections() } }
+                    if needMetrics { group.addTask { await tools.loadMetricsHistory() } }
+                    if needDoctor { group.addTask { await tools.loadDoctor() } }
+                    if needSafety { group.addTask { _ = await tools.loadSafety(silent: true) } }
+                    if needAppleseum { group.addTask { await tools.loadAppleseum() } }
+                    if needExtensions { group.addTask { await tools.loadExtensions() } }
+                    if needGroups { group.addTask { await tools.loadProxyGroups() } }
+                }
             }
             // Пульт ПК живёт отдельным отчётом: 30 секунд — тот же ритм,
             // что у экрана ПК, чтобы «офлайн» не застывало на полчаса.
@@ -169,7 +189,8 @@ struct MoreV5View: View {
                 while !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: 30_000_000_000)
                     if Task.isCancelled { break }
-                    await tools.loadPC()
+                    // v6.17: фоновый опрос без isLoadingPC и лишних перерисовок.
+                    await tools.loadPC(silent: true)
                 }
             }
             .alert("Сбросить DNS-кэш?", isPresented: $confirmCacheReset) {
@@ -276,7 +297,7 @@ struct MoreV5View: View {
         if !visible.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 V5GroupHeader(title: title, tint: accent)
-                VStack(spacing: 0) {
+                LazyVStack(spacing: 0) {
                     ForEach(Array(visible.enumerated()), id: \.offset) { index, entry in
                         if index > 0 { divider }
                         entryRow(entry)

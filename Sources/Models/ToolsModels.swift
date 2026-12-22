@@ -233,7 +233,7 @@ struct PCProcess: Decodable, Identifiable, Hashable {
     var id: String { name }
 }
 
-struct PCStats: Decodable {
+struct PCStats: Decodable, Equatable {
     var cpuPct: Double?
     var ramPct: Double?
     var ramUsedGb: Double?
@@ -246,7 +246,7 @@ struct PCStats: Decodable {
 
 }
 
-struct PCAck: Decodable {
+struct PCAck: Decodable, Equatable {
     var id: String?
     var cmd: String?
     var ok: Bool?
@@ -254,14 +254,14 @@ struct PCAck: Decodable {
     var message: String?
 }
 
-struct PCPending: Decodable {
+struct PCPending: Decodable, Equatable {
     var id: String?
     var cmd: String?
     var at: Int?
     var expires: Int?
 }
 
-struct PCState: Decodable {
+struct PCState: Decodable, Equatable {
     var ok: Bool?
     var online: Bool?
     var sshd: String?

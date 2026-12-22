@@ -9,6 +9,11 @@ struct AdGuardHomeManagerApp: App {
     @StateObject private var tools = ToolsClient()
     @StateObject private var route = RouteManager.shared
 
+    init() {
+        // v6.17: trackers.json (686 КБ) декодируется в фоне с самого старта.
+        TrackerLookup.warmUp()
+    }
+
     var body: some Scene {
         WindowGroup {
             ContentView()

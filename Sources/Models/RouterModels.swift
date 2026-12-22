@@ -2,8 +2,8 @@ import Foundation
 
 // MARK: - Статус роутера (/cgi-bin/router_status)
 
-struct RouterStatus: Codable {
-    struct Mem: Codable {
+struct RouterStatus: Codable, Equatable {
+    struct Mem: Codable, Equatable {
         var total_mb: Double?
         var available_mb: Double?
         var free_mb: Double?
@@ -13,11 +13,11 @@ struct RouterStatus: Codable {
         var used_pct: Double?
     }
 
-    struct CPU: Codable {
+    struct CPU: Codable, Equatable {
         var percent: Double?
     }
 
-    struct Service: Codable, Identifiable {
+    struct Service: Codable, Identifiable, Equatable {
         var id: String
         var name: String
         var running: Bool?

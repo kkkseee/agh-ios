@@ -143,14 +143,20 @@ struct MediaV5View: View {
             .navigationTitle("Медиа")
             .navigationBarTitleDisplayMode(.inline)
             .v5Sheets($sheet)
+            // v6.17: три независимые загрузки — параллельно.
             .task {
-                if navidrome.isConfigured && navidrome.newest.isEmpty {
-                    await navidrome.loadHome()
-                }
+                let tools = self.tools
+                let navidrome = self.navidrome
+                let needHome = navidrome.isConfigured && navidrome.newest.isEmpty
                 // v5.1: строка «Загрузки» показывает живую скорость сразу,
                 // а не после захода в qBittorrent. История графика не нужна.
-                if tools.traffic == nil { await tools.sampleTraffic(keepHistory: false) }
-                if tools.ssd == nil { await tools.loadSSD() }
+                let needTraffic = tools.traffic == nil
+                let needSSD = tools.ssd == nil
+                await withTaskGroup(of: Void.self) { group in
+                    if needHome { group.addTask { await navidrome.loadHome() } }
+                    if needTraffic { group.addTask { await tools.sampleTraffic(keepHistory: false) } }
+                    if needSSD { group.addTask { await tools.loadSSD() } }
+                }
             }
         }
     }

@@ -30,6 +30,14 @@ enum TrackerLookup {
         return try? JSONDecoder().decode(TrackersDB.self, from: data)
     }()
 
+    /// v6.17: прогрев `trackers.json` (686 КБ) в фоне на старте приложения —
+    /// первая прокрутка Журнала не декодирует его на главном потоке.
+    static func warmUp() {
+        _ = Task.detached(priority: .utility) {
+            _ = db
+        }
+    }
+
     private static let categoryLabels: [String: String] = [
         "audio_video_player": "Audio / Video Player",
         "comments": "Comments",

@@ -21,7 +21,7 @@ struct ServerConfig: Codable, Equatable {
     var authMode: AuthMode
 }
 
-struct AGHStatus: Codable {
+struct AGHStatus: Codable, Equatable {
     let protection_enabled: Bool
     let protection_disabled_duration: Int64?
     let running: Bool
@@ -29,7 +29,7 @@ struct AGHStatus: Codable {
     let dns_port: Int?
 }
 
-struct AGHStats: Codable {
+struct AGHStats: Codable, Equatable {
     let num_dns_queries: Int
     let num_blocked_filtering: Int
     let num_replaced_safebrowsing: Int
@@ -247,7 +247,7 @@ struct DNSInfo: Codable {
     let ratelimit: Int?
 }
 
-struct OnlineDevice: Codable, Identifiable {
+struct OnlineDevice: Codable, Identifiable, Equatable {
     var id: String { ip }
     let ip: String
     let mac: String
@@ -265,7 +265,7 @@ struct OnlineDevicesResponse: Codable {
 }
 
 /// Клиент «с улицы»: вход xray_sr через Cloudflare-туннель (XHTTP или WS).
-struct StreetClient: Codable, Identifiable {
+struct StreetClient: Codable, Identifiable, Equatable {
     let id: String
     let name: String
     let proto: String?
@@ -304,7 +304,7 @@ struct StreetClient: Codable, Identifiable {
 }
 
 /// Одно обращение клиента «с улицы»: время, домен, порт.
-struct StreetDomain: Codable, Identifiable {
+struct StreetDomain: Codable, Identifiable, Equatable {
     var id: String { "\(ts)-\(domain)-\(port)-\(email)" }
     let ts: Int?
     let time: String?

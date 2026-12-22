@@ -18,9 +18,17 @@ enum NextDNSError: LocalizedError {
     }
 }
 
+/// v6.17: один общий декодер JSON на файл — вместо `JSONDecoder()` в каждом запросе.
+private let nextDNSDecoder = JSONDecoder()
+
 @MainActor
 final class NextDNSClient: ObservableObject {
     static let defaultAPIKey = ""
+
+    /// v6.17: декод ответов NextDNS — вне главного актора.
+    nonisolated static func decode<T: Decodable>(_ type: T.Type, from data: Data) async throws -> T {
+        try nextDNSDecoder.decode(T.self, from: data)
+    }
 
     // MARK: - Состояние подключения
     @Published var apiKey: String {
@@ -97,7 +105,8 @@ final class NextDNSClient: ObservableObject {
             self.apiKey = saved
         } else {
             self.apiKey = NextDNSClient.defaultAPIKey
-            KeychainStore.shared.saveNextDNSKey(NextDNSClient.defaultAPIKey)
+            // v6.17: пустая запись в Keychain на холодном старте убрана —
+            // ключ и так пустой, а запись в Keychain занимала время до первого кадра.
         }
         self.selectedProfileID = UserDefaults.standard.string(forKey: "nextdns_profile_id")
     }
@@ -153,16 +162,19 @@ final class NextDNSClient: ObservableObject {
     /// Выбор дня в календаре: перекрывает чипы периода, nil возвращает их.
     func setCustomDay(_ day: Date?) async {
         customDay = day.map { Calendar.current.startOfDay(for: $0) }
-        await loadStatusAndSeries()
-        await loadBreakdowns()
+        // v6.17: статус/график и разбивки — параллельно.
+        async let statusTask: Void = loadStatusAndSeries()
+        async let breakdownTask: Void = loadBreakdowns()
+        _ = await (statusTask, breakdownTask)
         lastUpdated = Date()
     }
 
     func setRange(_ newRange: NextDNSTimeRange) async {
         range = newRange
         customDay = nil
-        await loadStatusAndSeries()
-        await loadBreakdowns()
+        async let statusTask: Void = loadStatusAndSeries()
+        async let breakdownTask: Void = loadBreakdowns()
+        _ = await (statusTask, breakdownTask)
         lastUpdated = Date()
     }
 
@@ -172,12 +184,19 @@ final class NextDNSClient: ObservableObject {
 
     func refreshLive() async {
         guard selectedProfileID != nil else { return }
-        await loadStatusAndSeries()
-        // Месячный лимит обновляется не чаще раза в минуту (проверка внутри).
-        await loadMonthlyUsage()
+        // v6.17: статус/график и месячный лимит — параллельно; разбивки —
+        // каждый четвёртый тик и тоже в том же круге.
         liveTick += 1
-        if liveTick % 4 == 0 {
-            await loadBreakdowns()
+        let withBreakdowns = liveTick % 4 == 0
+        if withBreakdowns {
+            async let statusTask: Void = loadStatusAndSeries()
+            async let monthlyTask: Void = loadMonthlyUsage()
+            async let breakdownTask: Void = loadBreakdowns()
+            _ = await (statusTask, monthlyTask, breakdownTask)
+        } else {
+            async let statusTask: Void = loadStatusAndSeries()
+            async let monthlyTask: Void = loadMonthlyUsage()
+            _ = await (statusTask, monthlyTask)
         }
         lastUpdated = Date()
     }
@@ -302,7 +321,7 @@ final class NextDNSClient: ObservableObject {
                                      query: [String: String] = [:],
                                      as type: T.Type) async throws -> NextDNSEnvelope<T> {
         let data = try await rawRequest(path, query: query)
-        let env = try JSONDecoder().decode(NextDNSEnvelope<T>.self, from: data)
+        let env = try await Self.decode(NextDNSEnvelope<T>.self, from: data)
         if let errs = env.errors, !errs.isEmpty {
             throw NextDNSError.api(errs.map { $0.detail ?? $0.code ?? "error" })
         }
@@ -344,71 +363,86 @@ final class NextDNSClient: ObservableObject {
         guard selectedProfileID != nil else { return }
         isLoading = true
         defer { isLoading = false }
-        await loadStatusAndSeries()
-        await loadBreakdowns()
-        await loadLists()
-        await loadMonthlyUsage()
+        // v6.17: четыре независимые загрузки — параллельно.
+        async let statusTask: Void = loadStatusAndSeries()
+        async let breakdownTask: Void = loadBreakdowns()
+        async let listsTask: Void = loadLists()
+        async let monthlyTask: Void = loadMonthlyUsage()
+        _ = await (statusTask, breakdownTask, listsTask, monthlyTask)
         lastUpdated = Date()
     }
 
     func loadStatusAndSeries() async {
         guard !profilePath.isEmpty else { return }
-        do {
-            let statusEnv = try await fetch("\(profilePath)/analytics/status",
-                                            query: periodQuery,
-                                            as: [NextDNSStatusRow].self)
-            statusRows = statusEnv.data ?? []
-        } catch {
-            lastError = NetworkErrorFilter.message(for: error)
-        }
-
-        do {
-            let seriesEnv = try await fetch("\(profilePath)/analytics/status;series",
-                                            query: merge(periodQuery, ["interval": periodInterval]),
-                                            as: [NextDNSSeriesRow].self)
-            let rows = seriesEnv.data ?? []
+        let path = profilePath
+        let query = periodQuery
+        let seriesQuery = merge(query, ["interval": periodInterval])
+        // v6.17: статус и серия — параллельно, каждое со своей обработкой ошибки.
+        async let statusTask: [NextDNSStatusRow]? = loadStatusPart(path: path, query: query)
+        async let seriesTask: ([NextDNSSeriesRow], [Date])? = loadSeriesPart(path: path, query: seriesQuery)
+        let statusResult = await statusTask
+        let seriesResult = await seriesTask
+        if let rows = statusResult { statusRows = rows }
+        if let (rows, labels) = seriesResult {
             blockedSeries = rows.first { $0.status == "blocked" }?.queries ?? []
             allowedSeries = rows.first { $0.status == "allowed" }?.queries ?? []
             defaultSeries = rows.first { $0.status == "default" }?.queries ?? []
-            seriesLabels = (seriesEnv.meta?.series?.times ?? []).compactMap { NextDNSDate.parse($0) }
+            seriesLabels = labels
+        }
+    }
+
+    private func loadStatusPart(path: String, query: [String: String]) async -> [NextDNSStatusRow]? {
+        do {
+            let env = try await fetch("\(path)/analytics/status",
+                                      query: query,
+                                      as: [NextDNSStatusRow].self)
+            return env.data ?? []
+        } catch {
+            lastError = NetworkErrorFilter.message(for: error)
+            return nil
+        }
+    }
+
+    private func loadSeriesPart(path: String, query: [String: String]) async -> ([NextDNSSeriesRow], [Date])? {
+        do {
+            let env = try await fetch("\(path)/analytics/status;series",
+                                      query: query,
+                                      as: [NextDNSSeriesRow].self)
+            return (env.data ?? [], (env.meta?.series?.times ?? []).compactMap { NextDNSDate.parse($0) })
         } catch {
             // серия не критична — оставляем прежние значения
             if let text = NetworkErrorFilter.message(for: error), lastError == nil {
                 lastError = text
             }
+            return nil
         }
+    }
+
+    /// Одна разбивка аналитики; ошибки не критичны — прежние значения остаются.
+    private func loadPart<T: Decodable>(_ path: String, query: [String: String],
+                                        as type: T.Type) async -> T? {
+        if let env = try? await fetch(path, query: query, as: type) { return env.data }
+        return nil
     }
 
     func loadBreakdowns() async {
         guard !profilePath.isEmpty else { return }
+        let path = profilePath
         let from = periodQuery
         let limit = ["limit": "14"]
-
-        if let env = try? await fetch("\(profilePath)/analytics/domains",
-                                      query: merge(from, ["status": "blocked"], limit),
-                                      as: [NextDNSDomainRow].self) {
-            topBlocked = env.data ?? []
-        }
-        if let env = try? await fetch("\(profilePath)/analytics/domains",
-                                      query: merge(from, limit),
-                                      as: [NextDNSDomainRow].self) {
-            topQueried = env.data ?? []
-        }
-        if let env = try? await fetch("\(profilePath)/analytics/reasons",
-                                      query: merge(from, limit),
-                                      as: [NextDNSReasonRow].self) {
-            reasons = env.data ?? []
-        }
-        if let env = try? await fetch("\(profilePath)/analytics/devices",
-                                      query: merge(from, limit),
-                                      as: [NextDNSDeviceRow].self) {
-            devices = env.data ?? []
-        }
-        if let env = try? await fetch("\(profilePath)/analytics/protocols",
-                                      query: merge(from, limit),
-                                      as: [NextDNSProtocolRow].self) {
-            protocols = env.data ?? []
-        }
+        let blockedQuery = merge(from, ["status": "blocked"], limit)
+        let plainQuery = merge(from, limit)
+        // v6.17: пять разбивок — параллельно, а не строго друг за другом.
+        async let blockedTask: [NextDNSDomainRow]? = loadPart("\(path)/analytics/domains", query: blockedQuery, as: [NextDNSDomainRow].self)
+        async let queriedTask: [NextDNSDomainRow]? = loadPart("\(path)/analytics/domains", query: plainQuery, as: [NextDNSDomainRow].self)
+        async let reasonsTask: [NextDNSReasonRow]? = loadPart("\(path)/analytics/reasons", query: plainQuery, as: [NextDNSReasonRow].self)
+        async let devicesTask: [NextDNSDeviceRow]? = loadPart("\(path)/analytics/devices", query: plainQuery, as: [NextDNSDeviceRow].self)
+        async let protocolsTask: [NextDNSProtocolRow]? = loadPart("\(path)/analytics/protocols", query: plainQuery, as: [NextDNSProtocolRow].self)
+        if let value = await blockedTask { topBlocked = value }
+        if let value = await queriedTask { topQueried = value }
+        if let value = await reasonsTask { reasons = value }
+        if let value = await devicesTask { devices = value }
+        if let value = await protocolsTask { protocols = value }
     }
 
     private func merge(_ dicts: [String: String]...) -> [String: String] {
@@ -686,7 +720,7 @@ final class NextDNSClient: ObservableObject {
             enabledNatives = Set((value?.natives ?? []).map { $0.id })
             if blocklistCatalog.isEmpty,
                let data = try? await rawRequest("/privacy/blocklists"),
-               let env = try? JSONDecoder().decode(NextDNSEnvelope<[NextDNSBuiltin]>.self, from: data),
+               let env = try? await Self.decode(NextDNSEnvelope<[NextDNSBuiltin]>.self, from: data),
                let rows = env.data, !rows.isEmpty {
                 blocklistCatalog = rows
             }

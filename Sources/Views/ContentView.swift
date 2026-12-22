@@ -35,8 +35,9 @@ struct ContentView: View {
     @AppStorage("v5_tab") private var v5TabRaw = V5Tab.home.rawValue
     @Environment(\.scenePhase) private var scenePhase
     @State private var unlocked = false
-    /// v6.0: файл, который пришёл из Telegram/«Файлов», открывается сразу.
-    @ObservedObject private var localFiles = LocalFilesStore.shared
+    /// v6.17: не наблюдаем весь LocalFilesStore в корне (любое изменение папки
+    /// перерисовывало всё приложение) — только файл, пришедший извне.
+    @State private var pendingLocalFile: LocalFileItem?
 
     private var source: AGHDataSource {
         AGHDataSource(rawValue: sourceRaw) ?? .agh
@@ -69,15 +70,20 @@ struct ContentView: View {
             wireTools()
             route.start()
             // v5.2.4: очередь съёмки живёт между запусками — докачиваем при старте.
-            UploadQueue.shared.load()
-            UploadQueue.shared.resume(tools: tools)
+            // v6.17: load() читает диск в фоне (async), а не синхронно до первого кадра.
+            Task {
+                await UploadQueue.shared.load()
+                UploadQueue.shared.resume(tools: tools)
+            }
         }
         .onChange(of: scenePhase) { _, phase in
             // При выходе из фона сразу проверяем, где мы: домашний Wi-Fi или Tailscale.
             guard phase == .active else { return }
-            Task { await route.resolve(force: true) }
-            UploadQueue.shared.load()
-            UploadQueue.shared.resume(tools: tools)
+            Task {
+                await route.resolve(force: true)
+                await UploadQueue.shared.load()
+                UploadQueue.shared.resume(tools: tools)
+            }
         }
         .onReceive(NotificationCenter.default.publisher(for: .routeChanged)) { _ in
             wireTools()
@@ -86,10 +92,13 @@ struct ContentView: View {
         }
         // v6.0 (build 57): «Открыть в AdGuard Home» из Telegram, Safari или
         // «Файлов» — файл уже скопирован в Documents/LocalFiles, показываем его.
-        .sheet(item: $localFiles.pendingOpen) { file in
+        .sheet(item: $pendingLocalFile, onDismiss: {
+            LocalFilesStore.shared.pendingOpen = nil
+        }) { file in
             LocalFilesView(initialFile: file)
                 .environmentObject(theme)
         }
+        .onReceive(LocalFilesStore.shared.$pendingOpen) { pendingLocalFile = $0 }
         .task(id: "\(uiV5)-\(sourceRaw)-\(client.selectedTab)-\(v5TabRaw)") {
             wireTools()
             await liveLoop()
@@ -118,7 +127,8 @@ struct ContentView: View {
         guard tab == .home else { return }
         await client.refreshDashboardLive()
         if Date().timeIntervalSince(tools.devicesLoadedAt) > 8 {
-            await tools.loadDevices()
+            // v6.17: фоновый цикл — без isLoadingDevices и перерисовок тех же данных.
+            await tools.loadDevices(silent: true)
         }
     }
 
@@ -142,7 +152,7 @@ struct ContentView: View {
             case 1:
                 await client.refreshQueryLogOnly()
             case 2:
-                await tools.loadDevices()
+                await tools.loadDevices(silent: true)
             case 3:
                 // «Управление»: динамических данных каждые 4 секунды нет.
                 // Обновление @Published filtering заставляло List перестраивать
@@ -157,14 +167,14 @@ struct ContentView: View {
             // тихая предзагрузка: к моменту перехода на «Устройства» список уже свежий
             if client.selectedTab == 0 || client.selectedTab == 1,
                Date().timeIntervalSince(tools.devicesLoadedAt) > 8 {
-                await tools.loadDevices()
+                await tools.loadDevices(silent: true)
             }
         case .nextdns:
             if nextdns.selectedTab == 1 {
                 await nextdns.refreshLogsLive()
             }
         case .router:
-            await tools.loadDevices()
+            await tools.loadDevices(silent: true)
         }
     }
 

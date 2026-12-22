@@ -35,6 +35,8 @@ struct V5ClashRulesView: View {
     @State private var sheet: ClashRulesSheet?
     @State private var pendingDelete: ClashFullRule?
     @State private var groupsExpanded = false
+    /// v6.17 (M2): индекс поиска и счётчиков по снимку `rules_all`.
+    @State private var index = ClashRulesIndex()
 
     private var accent: Color { theme.accent ?? Color(red: 0.62, green: 0.44, blue: 0.98) }
 
@@ -54,16 +56,42 @@ struct V5ClashRulesView: View {
     private var providerNames: [String] { providers.map { $0.name } }
 
     private var visibleRules: [ClashFullRule] {
+        // v6.17 (M2): поиск по уже готовому индексу (lowercased один раз на снимок)
+        // и кэш видимого списка по ключу (снимок + фильтр + запрос).
+        let idx = ensureIndex()
         let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return rules.filter { rule in
-            guard matchesFilter(rule, filter) else { return false }
-            guard !q.isEmpty else { return true }
-            return rule.rawLine.lowercased().contains(q)
-                || rule.payload.lowercased().contains(q)
-                || rule.target.lowercased().contains(q)
-                || rule.file.lowercased().contains(q)
-                || rule.canonicalType.lowercased().contains(q)
+        let key = "\(idx.signature)|\(filter.rawValue)|\(q)"
+        if idx.visibleKey != key {
+            idx.visible = rules.filter { rule in
+                guard matchesFilter(rule, filter) else { return false }
+                guard !q.isEmpty else { return true }
+                return (idx.keys[rule.index] ?? "").contains(q)
+            }
+            idx.visibleKey = key
         }
+        return idx.visible
+    }
+
+    /// Пересобирает индекс поиска и счётчики только при смене снимка правил.
+    private func ensureIndex() -> ClashRulesIndex {
+        let sig = "\(all?.ts ?? "")|\(rules.count)|\(rules.first?.index ?? -1)|\(rules.last?.index ?? -1)|\(rules.first?.rawLine ?? "")|\(rules.last?.rawLine ?? "")"
+        if index.signature != sig {
+            var keys: [Int: String] = [:]
+            keys.reserveCapacity(rules.count)
+            var counts: [String: Int] = [:]
+            for f in ClashRuleFilter.allCases { counts[f.rawValue] = 0 }
+            for rule in rules {
+                keys[rule.index] = (rule.rawLine + " " + rule.file).lowercased()
+                for f in ClashRuleFilter.allCases where matchesFilter(rule, f) {
+                    counts[f.rawValue, default: 0] += 1
+                }
+            }
+            index.keys = keys
+            index.counts = counts
+            index.signature = sig
+            index.visibleKey = ""
+        }
+        return index
     }
 
     var body: some View {
@@ -93,7 +121,7 @@ struct V5ClashRulesView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         Haptics.tap()
-                        Task { await reload() }
+                        Task { await reload(force: true) }
                     } label: {
                         if tools.isLoadingAllClashRules {
                             ProgressView().scaleEffect(0.7)
@@ -105,7 +133,7 @@ struct V5ClashRulesView: View {
                     .accessibilityLabel("Обновить правила и списки")
                 }
             }
-            .refreshable { await reload() }
+            .refreshable { await reload(force: true) }
             .task { await reload() }
             .overlay(alignment: .bottom) {
                 if let toast {
@@ -182,10 +210,18 @@ struct V5ClashRulesView: View {
 
     // MARK: - Загрузка и тосты
 
-    private func reload() async {
-        await tools.loadAllClashRules()
-        await tools.loadRules()
-        if tools.proxyGroups.isEmpty { await tools.loadProxyGroups() }
+    private func reload(force: Bool = false) async {
+        let tools = self.tools
+        // v6.17 (M2): при открытии шторки не тянем rules_all заново, если он
+        // уже загружен — обновление по кнопке, pull-to-refresh или после правок.
+        let needAll = force || tools.clashAllRules == nil
+        let needRules = force || tools.clashRules.isEmpty
+        let needGroups = tools.proxyGroups.isEmpty
+        await withTaskGroup(of: Void.self) { group in
+            if needAll { group.addTask { await tools.loadAllClashRules() } }
+            if needRules { group.addTask { await tools.loadRules() } }
+            if needGroups { group.addTask { await tools.loadProxyGroups() } }
+        }
     }
 
     private func showToast(_ text: String) {
@@ -750,7 +786,8 @@ struct V5ClashRulesView: View {
     }
 
     private func count(for f: ClashRuleFilter) -> Int {
-        rules.filter { matchesFilter($0, f) }.count
+        // v6.17 (M2): готовые счётчики из индекса вместо filter по всем правилам.
+        ensureIndex().counts[f.rawValue] ?? 0
     }
 
     // MARK: - Перестановка правил
@@ -869,6 +906,17 @@ struct V5ClashRulesView: View {
 }
 
 // MARK: - Вкладки фильтра
+
+/// v6.17 (M2): индекс поиска и счётчики по правилам «Правил и списков».
+/// Пересчитывается один раз на снимок `rules_all`, а не на каждый символ
+/// поиска и каждую перерисовку body.
+private final class ClashRulesIndex {
+    var signature = ""
+    var keys: [Int: String] = [:]
+    var counts: [String: Int] = [:]
+    var visibleKey = ""
+    var visible: [ClashFullRule] = []
+}
 
 private enum ClashRuleFilter: String, CaseIterable, Identifiable {
     case all = "Все"

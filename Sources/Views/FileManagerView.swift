@@ -283,7 +283,7 @@ struct FileManagerView: View {
                 if recentAdded.isEmpty {
                     recentAdded = await tools.recentFiles(days: 14, limit: 40)
                 }
-                uploads.load()
+                await uploads.load()
                 uploads.resume(tools: tools)
             }
             .onChange(of: uploads.finishedCount) { _, _ in
@@ -291,8 +291,10 @@ struct FileManagerView: View {
             }
             .onChange(of: scenePhase) { _, phase in
                 guard phase == .active else { return }
-                uploads.load()
-                uploads.resume(tools: tools)
+                Task {
+                    await uploads.load()
+                    uploads.resume(tools: tools)
+                }
             }
             .onChange(of: photoItem) { item in
                 guard let item else { return }

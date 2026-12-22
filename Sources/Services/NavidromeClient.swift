@@ -304,8 +304,9 @@ final class NavidromeClient: ObservableObject {
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw NError.http(http.statusCode)
         }
-        guard let root = try JSONSerialization.jsonObject(with: data) as? J,
-              let body = root["subsonic-response"] as? J else {
+        // v6.17: разбор JSON — вне главного актора (списки песен бывают большие).
+        let root = try await Self.parseJSON(data)
+        guard let body = root["subsonic-response"] as? J else {
             throw NError.badAnswer
         }
         let status = jStr(body, "status")
@@ -320,6 +321,15 @@ final class NavidromeClient: ObservableObject {
         }
         serverVersion = jStr(body, "serverVersion")
         return body
+    }
+
+    /// v6.17: разбор JSON ответа Navidrome — неisolated async уходит с главного
+    /// актора на общий пул.
+    nonisolated private static func parseJSON(_ data: Data) async throws -> J {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? J else {
+            throw NError.badAnswer
+        }
+        return root
     }
 
     enum NError: LocalizedError {

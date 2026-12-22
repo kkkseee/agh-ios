@@ -13,12 +13,19 @@ final class CoverLoader {
     private let memory = NSCache<NSString, UIImage>()
     private let queue = DispatchQueue(label: "agh.covers", qos: .userInitiated, attributes: .concurrent)
     private let diskDirectory: URL
+    /// v6.17: своя сессия для обложек с `networkServiceType = .background` —
+    /// фоновая загрузка картинок не мешает запросам интерфейса.
+    private let session: URLSession
 
     private init() {
         memory.countLimit = 240
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         diskDirectory = base.appendingPathComponent("covers", isDirectory: true)
         try? FileManager.default.createDirectory(at: diskDirectory, withIntermediateDirectories: true)
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 15
+        cfg.networkServiceType = .background
+        session = URLSession(configuration: cfg)
     }
 
     private func key(_ url: URL, _ side: Int) -> String {
@@ -50,7 +57,7 @@ final class CoverLoader {
 
         var request = URLRequest(url: url)
         request.timeoutInterval = 15
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = try? await session.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let original = UIImage(data: data) else { return nil }
 

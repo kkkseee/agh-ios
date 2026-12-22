@@ -14,6 +14,14 @@ enum ToolsError: LocalizedError {
     }
 }
 
+/// v6.17: один общий декодер JSON на файл (snake_case) — вместо `JSONDecoder()`
+/// в каждом запросе. Декод идёт вне главного актора через `ToolsClient.decode`.
+private let toolsDecoder: JSONDecoder = {
+    let dec = JSONDecoder()
+    dec.keyDecodingStrategy = .convertFromSnakeCase
+    return dec
+}()
+
 /// Запросы к новым CGI v3.1 на Flint 4 (:8089) — устройства, гостевая сеть, файлы,
 /// ПК, радар соединений, скорость, тесты, температура, бэкапы, пресеты, события.
 @MainActor
@@ -173,7 +181,11 @@ final class ToolsClient: ObservableObject {
     var baseURL: String = "http://192.168.8.1"
 
     private let session: URLSession
-    private let decoder: JSONDecoder
+
+    /// v6.17: декод JSON вне главного актора (rules_all, devices, файлы и т. д.).
+    nonisolated static func decode<T: Decodable>(_ type: T.Type, from data: Data) async throws -> T {
+        try toolsDecoder.decode(T.self, from: data)
+    }
 
     struct SpeedPoint: Identifiable, Hashable {
         let date: Date
@@ -198,9 +210,6 @@ final class ToolsClient: ObservableObject {
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.httpMaximumConnectionsPerHost = 4
         self.session = URLSession(configuration: cfg)
-        let dec = JSONDecoder()
-        dec.keyDecodingStrategy = .convertFromSnakeCase
-        self.decoder = dec
     }
 
     // MARK: - Транспорт
@@ -239,14 +248,15 @@ final class ToolsClient: ObservableObject {
     func get<T: Decodable>(_ type: T.Type, _ path: String,
                                    timeout: TimeInterval = 20) async throws -> T {
         let data = try await send(path, timeout: timeout)
-        do { return try decoder.decode(T.self, from: data) }
+        // v6.17: декод — вне главного актора.
+        do { return try await Self.decode(T.self, from: data) }
         catch { throw ToolsError.decoding(String(describing: error).prefix(120).description) }
     }
 
     func post<T: Decodable>(_ type: T.Type, _ path: String, _ body: [String: Any],
                                     timeout: TimeInterval = 30) async throws -> T {
         let data = try await send(path, method: "POST", body: body, timeout: timeout)
-        do { return try decoder.decode(T.self, from: data) }
+        do { return try await Self.decode(T.self, from: data) }
         catch { throw ToolsError.decoding(String(describing: error).prefix(120).description) }
     }
 
@@ -269,9 +279,11 @@ final class ToolsClient: ObservableObject {
         }
     }
 
-    func loadDevices() async {
-        isLoadingDevices = true
-        defer { isLoadingDevices = false }
+    /// `silent` — фоновый опрос (цикл каждые 8 с): не дёргает `isLoadingDevices`
+    /// true→false, чтобы не перерисовывать экран дважды за круг.
+    func loadDevices(silent: Bool = false) async {
+        if !silent { isLoadingDevices = true }
+        defer { if !silent { isLoadingDevices = false } }
         do {
             let res = try await get(DevicesResponseV32.self, "/cgi-bin/devices")
             if res.ok == false { throw ToolsError.decoding(res.error ?? "ошибка") }
@@ -294,12 +306,14 @@ final class ToolsClient: ObservableObject {
                     rows[i].display = rows[i].ip.isEmpty ? rows[i].mac : rows[i].ip
                 }
             }
-            devices = rows
-            deviceCounts = res.counts ?? [:]
+            // v6.17: сравниваем перед записью — те же данные не публикуем.
+            if devices != rows { devices = rows }
+            let counts = res.counts ?? [:]
+            if deviceCounts != counts { deviceCounts = counts }
             devicesLoadedAt = Date()
-            if let list = res.cables { cables = list }
-            if let def = res.vpnDefault, !def.isEmpty { vpnDefaultGroup = def }
-            lastError = nil
+            if let list = res.cables, cables != list { cables = list }
+            if let def = res.vpnDefault, !def.isEmpty, vpnDefaultGroup != def { vpnDefaultGroup = def }
+            if lastError != nil { lastError = nil }
         } catch { fail("devices", error) }
     }
 
@@ -676,7 +690,7 @@ final class ToolsClient: ObservableObject {
                 if let http = resp as? HTTPURLResponse, http.statusCode != 200 {
                     throw ToolsError.http(http.statusCode, "")
                 }
-                if let decoded = try? decoder.decode(FileListing.self, from: respData),
+                if let decoded = try? toolsDecoder.decode(FileListing.self, from: respData),
                    decoded.ok == false {
                     throw ToolsError.decoding(decoded.error ?? "кусок не принят")
                 }
@@ -727,10 +741,15 @@ final class ToolsClient: ObservableObject {
 
     // MARK: - ПК
 
-    func loadPC() async {
-        isLoadingPC = true
-        defer { isLoadingPC = false }
-        do { pc = try await get(PCState.self, "/cgi-bin/pc") }
+    /// `silent` — фоновый цикл (каждые 30 с): без isLoadingPC и без лишних
+    /// перерисовок, если ответ не изменился (v6.17).
+    func loadPC(silent: Bool = false) async {
+        if !silent { isLoadingPC = true }
+        defer { if !silent { isLoadingPC = false } }
+        do {
+            let res = try await get(PCState.self, "/cgi-bin/pc")
+            if pc != res { pc = res }
+        }
         catch { fail("pc", error) }
     }
 
@@ -1161,7 +1180,7 @@ final class ToolsClient: ObservableObject {
         _ = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "0"
         do {
             let data = try await send("/apps.json", timeout: 15)
-            let manifest = try decoder.decode(RepoManifest.self, from: data)
+            let manifest = try toolsDecoder.decode(RepoManifest.self, from: data)
             let app = manifest.apps?.first { ($0.bundleIdentifier ?? "") == "com.fibeo.aghmanager" }
                 ?? manifest.apps?.first
             guard let app, let latest = app.version, !latest.isEmpty else {
@@ -1358,7 +1377,7 @@ final class ToolsClient: ObservableObject {
     func locatorGet<T: Decodable>(_ type: T.Type, _ path: String,
                                   timeout: TimeInterval = 25) async throws -> T {
         let raw = try await send("/cgi-bin/locator?path=" + locatorQuote(path), timeout: timeout)
-        do { return try decoder.decode(T.self, from: raw) }
+        do { return try toolsDecoder.decode(T.self, from: raw) }
         catch { throw ToolsError.decoding(String(describing: error).prefix(120).description) }
     }
 
@@ -1369,7 +1388,7 @@ final class ToolsClient: ObservableObject {
         var payload: [String: Any] = ["path": path, "method": method]
         if let body { payload["body"] = body }
         let raw = try await send("/cgi-bin/locator", method: "POST", body: payload, timeout: timeout)
-        do { return try decoder.decode(T.self, from: raw) }
+        do { return try toolsDecoder.decode(T.self, from: raw) }
         catch { throw ToolsError.decoding(String(describing: error).prefix(120).description) }
     }
 
@@ -2849,8 +2868,7 @@ final class ToolsClient: ObservableObject {
         defer { isLoadingYtdlStatus = false }
         do {
             let data = try await send("/cgi-bin/ytdl?action=status", timeout: 25)
-            let dec = JSONDecoder()
-            dec.keyDecodingStrategy = .convertFromSnakeCase
+            let dec = toolsDecoder
             var jobs: [YtdlJob] = []
             if let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
                 if root["ok"] as? Bool == false {

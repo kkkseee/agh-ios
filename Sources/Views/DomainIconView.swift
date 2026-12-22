@@ -161,6 +161,8 @@ final class DomainIconStore {
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 8
         cfg.requestCachePolicy = .returnCacheDataElseLoad
+        // v6.17: иконки — фоновая нагрузка, не конкурируют с запросами UI.
+        cfg.networkServiceType = .background
         cfg.urlCache = URLCache(memoryCapacity: 4 * 1024 * 1024,
                                 diskCapacity: 24 * 1024 * 1024,
                                 diskPath: "domain-icons")

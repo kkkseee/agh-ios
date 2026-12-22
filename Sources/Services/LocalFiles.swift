@@ -49,7 +49,8 @@ final class LocalFilesStore: ObservableObject {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         folder = docs.appendingPathComponent("LocalFiles", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        reload()
+        // v6.17: листинг папки — не до первого кадра, а сразу после старта в фоне.
+        Task { @MainActor [weak self] in self?.reload() }
     }
 
     func reload() {

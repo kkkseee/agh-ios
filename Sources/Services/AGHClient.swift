@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 enum AGHError: LocalizedError {
     case notConfigured
@@ -37,6 +38,10 @@ func routeDomainKey(_ raw: String) -> String {
     }
     return s.trimmingCharacters(in: CharacterSet(charactersIn: "."))
 }
+
+/// v6.17: один общий декодер JSON на файл — вместо `JSONDecoder()` в каждом
+/// вызове. Декод идёт вне главного актора через `AGHClient.decode`.
+private let aghDecoder = JSONDecoder()
 
 @MainActor
 final class AGHClient: ObservableObject {
@@ -137,6 +142,12 @@ final class AGHClient: ObservableObject {
     private var glSid: String?
     private var standardCookie: String?
     private let session: URLSession
+    /// v6.17: одно общее `/control/status` на живой цикл и `refreshAll`.
+    private var statusTask: Task<SharedStatusResult, Never>?
+    /// v6.17: защита от одновременного полного обновления.
+    private var fullRefreshInFlight = false
+    /// v6.17: защита от одновременной загрузки имён устройств.
+    private var routerNamesInFlight = false
     /// v5.3.1: имена устройств с роутера, сохранённые на диске. На холодном
     /// старте журнал сразу показывает «iPhone My», а не `192.168.8.117`:
     /// ответ `cgi-bin/devices` приходит через секунды, и до него успевала
@@ -149,6 +160,47 @@ final class AGHClient: ObservableObject {
     /// с ответом `/control/clients` через несколько секунд.
     @Published var cachedDeviceNames: [String: String] = [:]
     static let deviceNamesDefaultsKey = "agh_device_names_cache"
+
+    /// Результат общего запроса `/control/status`.
+    private struct SharedStatusResult {
+        let value: AGHStatus?
+        let error: String?
+    }
+
+    /// v6.17: декод JSON вне главного актора — неisolated async уходит на
+    /// общий пул и не блокирует UI-поток (querylog, qlog, route_map, stats).
+    nonisolated static func decode<T: Decodable>(_ type: T.Type, from data: Data) async throws -> T {
+        try aghDecoder.decode(T.self, from: data)
+    }
+
+    /// v6.17: пакетное обновление сотен строк — без анимации сдвига списка.
+    static func withoutAnimation(_ body: () -> Void) {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction, body)
+    }
+
+    /// v6.17: `/control/status` запрашивается один раз на всех: живой цикл
+    /// «Дома» (`refreshDashboardLive`) и полный `refreshAll` на холодном старте
+    /// делят одну задачу и не шлют запрос дважды.
+    private func loadSharedStatus() async -> SharedStatusResult {
+        if let running = statusTask { return await running.value }
+        let task = Task { @MainActor [weak self] in
+            guard let self else { return SharedStatusResult(value: nil, error: nil) }
+            do {
+                let data = try await self.request("/control/status")
+                let decoded = try await Self.decode(AGHStatus.self, from: data)
+                return SharedStatusResult(value: decoded, error: nil)
+            } catch {
+                return SharedStatusResult(value: nil,
+                                          error: NetworkErrorFilter.message(for: error))
+            }
+        }
+        statusTask = task
+        let result = await task.value
+        statusTask = nil
+        return result
+    }
 
     init() {
         let cfg = URLSessionConfiguration.default
@@ -282,8 +334,8 @@ final class AGHClient: ObservableObject {
     /// Лёгкое обновление активной вкладки: статус, журнал, онлайн-устройства.
     /// Тяжёлую статистику не трогает — её считает refreshAll по кнопке.
     func refreshLive() async {
-        if let data = try? await request("/control/status"),
-           let decoded = try? JSONDecoder().decode(AGHStatus.self, from: data) {
+        let res = await loadSharedStatus()
+        if let decoded = res.value, status != decoded {
             self.status = decoded
             syncPauseState()
         }
@@ -299,8 +351,9 @@ final class AGHClient: ObservableObject {
     /// «За всё время») сводная статистика. 500 строк журнала не тянет — именно они
     /// заставляли Dashboard и списки перестраиваться посреди прокрутки.
     func refreshDashboardLive() async {
-        if let data = try? await request("/control/status"),
-           let decoded = try? JSONDecoder().decode(AGHStatus.self, from: data) {
+        let res = await loadSharedStatus()
+        // v6.17: не публикуем тот же статус повторно — экран не пересобирается.
+        if let decoded = res.value, status != decoded {
             self.status = decoded
             syncPauseState()
         }
@@ -310,8 +363,8 @@ final class AGHClient: ObservableObject {
         if statsPeriod == .allTime, Date().timeIntervalSince(lastDashboardStats) > 10 {
             lastDashboardStats = Date()
             if let data = try? await request("/control/stats"),
-               let decoded = try? JSONDecoder().decode(AGHStats.self, from: data) {
-                self.stats = decoded
+               let decoded = try? await Self.decode(AGHStats.self, from: data) {
+                if stats != decoded { self.stats = decoded }
             }
         }
         if Date().timeIntervalSince(lastTempPrune) > 30 {
@@ -322,7 +375,7 @@ final class AGHClient: ObservableObject {
 
     func refreshQueryLogOnly() async {
         guard let data = try? await request("/control/querylog?limit=500"),
-              let decoded = try? JSONDecoder().decode(QueryLogResponse.self, from: data) else {
+              let decoded = try? await Self.decode(QueryLogResponse.self, from: data) else {
             return
         }
         // v6.14: не публикуем тот же самый журнал повторно — иначе экран
@@ -370,11 +423,13 @@ final class AGHClient: ObservableObject {
             if queryLogOldest != "" { queryLogOldest = "" }
             return
         }
-        if !older.isEmpty {
-            self.queryLog.append(contentsOf: older)
-        }
-        if let next = page.oldest, !next.isEmpty, next != queryLogOldest {
-            self.queryLogOldest = next
+        Self.withoutAnimation {
+            if !older.isEmpty {
+                self.queryLog.append(contentsOf: older)
+            }
+            if let next = page.oldest, !next.isEmpty, next != queryLogOldest {
+                self.queryLogOldest = next
+            }
         }
     }
 
@@ -430,15 +485,17 @@ final class AGHClient: ObservableObject {
         if page.ok == false { return }
         let existingIDs = Set(self.deviceHistory.map { $0.id })
         let fresh = page.data.filter { !existingIDs.contains($0.id) }
-        if !fresh.isEmpty {
-            self.deviceHistory.append(contentsOf: fresh)
-        }
-        if let next = page.oldest, !next.isEmpty {
-            self.deviceHistoryOldest = next
-        }
-        // v6.15: пустая страница или `done` от CGI — старее записей нет.
-        if page.done == true || page.data.isEmpty {
-            self.deviceHistoryDone = true
+        Self.withoutAnimation {
+            if !fresh.isEmpty {
+                self.deviceHistory.append(contentsOf: fresh)
+            }
+            if let next = page.oldest, !next.isEmpty {
+                self.deviceHistoryOldest = next
+            }
+            // v6.15: пустая страница или `done` от CGI — старее записей нет.
+            if page.done == true || page.data.isEmpty {
+                self.deviceHistoryDone = true
+            }
         }
     }
 
@@ -474,7 +531,7 @@ final class AGHClient: ObservableObject {
         if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             throw AGHError.httpError(http.statusCode, String(data: data.prefix(200), encoding: .utf8) ?? "")
         }
-        return try JSONDecoder().decode(T.self, from: data)
+        return try await Self.decode(T.self, from: data)
     }
 
     /// v6.8: сырой GET к CGI роутера (пакетный `route_map`, токен в `?token=`).
@@ -547,11 +604,13 @@ final class AGHClient: ObservableObject {
                 break
             }
             scanned += page.scanned ?? page.data.count
-            dayLogScanned = scanned
-            if !page.data.isEmpty {
-                collected.append(contentsOf: page.data)
-                dayLogItems = collected
-                dayLogLoaded = collected.count
+            Self.withoutAnimation {
+                dayLogScanned = scanned
+                if !page.data.isEmpty {
+                    collected.append(contentsOf: page.data)
+                    dayLogItems = collected
+                    dayLogLoaded = collected.count
+                }
             }
             if page.done == true || (page.next ?? 0) == 0 {
                 dayLogDone = true
@@ -648,13 +707,16 @@ final class AGHClient: ObservableObject {
 
     /// Имена из `cgi-bin/devices` (там уже alias > GL.iNet > AdGuard Home > DHCP).
     func loadRouterDeviceNames() async {
+        guard !routerNamesInFlight else { return }
+        routerNamesInFlight = true
+        defer { routerNamesInFlight = false }
         let base = (config?.routerURL.isEmpty == false ? config?.routerURL : nil) ?? "http://192.168.8.1"
         let clean = RouteManager.shared.rewrite(base).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard let url0 = URL(string: "\(clean):8089/cgi-bin/devices") else { return }
         let url = AGHTokenStore.shared.urlWithToken(url0)
         guard let (data, resp) = try? await session.data(from: url),
               let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
-              let decoded = try? JSONDecoder().decode(DevicesResponseV32.self, from: data) else {
+              let decoded = try? await Self.decode(DevicesResponseV32.self, from: data) else {
             return
         }
         var map: [String: String] = [:]
@@ -664,11 +726,14 @@ final class AGHClient: ObservableObject {
                 map[device.ip] = name
             }
         }
-        routerDeviceNames = map
         lastRouterNamesLoad = Date()
+        // v6.17: не публикуем те же имена повторно (каждые 30 с) и не дёргаем
+        // UserDefaults без изменений.
+        let changed = routerDeviceNames != map
+        if changed { routerDeviceNames = map }
         // v5.3.1: запоминаем имена на диске — следующий холодный старт
         // покажет журнал сразу с человеческими именами.
-        if !map.isEmpty {
+        if !map.isEmpty && changed {
             UserDefaults.standard.set(map, forKey: Self.routerNamesDefaultsKey)
         }
         rememberDeviceNames(map, routerWins: true)
@@ -732,36 +797,51 @@ final class AGHClient: ObservableObject {
             }
             merged = trimmed
         }
+        // v6.17: те же имена не публикуем и не пишем на диск повторно.
+        if merged == cachedDeviceNames { return }
         cachedDeviceNames = merged
         UserDefaults.standard.set(merged, forKey: Self.deviceNamesDefaultsKey)
     }
 
     func refreshAll() async {
+        guard !fullRefreshInFlight else { return }
+        fullRefreshInFlight = true
         isLoading = true
         lastError = nil
-        defer { isLoading = false }
+        defer {
+            fullRefreshInFlight = false
+            isLoading = false
+        }
         do {
-            async let stData = request("/control/status")
             async let logData = request("/control/querylog?limit=500")
             async let filtData = request("/control/filtering/status")
             async let cliData = request("/control/clients")
             async let dnsData = request("/control/dns_info")
 
-            let decoder = JSONDecoder()
-            self.status = try decoder.decode(AGHStatus.self, from: try await stData)
-            syncPauseState()
-            let logResp = try decoder.decode(QueryLogResponse.self, from: try await logData)
+            // v6.17: статус идёт через общую задачу — холодный старт не шлёт
+            // /control/status дважды (живой цикл «Дома» + refreshAll).
+            let statusRes = await loadSharedStatus()
+            if let decoded = statusRes.value {
+                if self.status != decoded { self.status = decoded }
+                syncPauseState()
+            } else if let errorText = statusRes.error {
+                self.lastError = errorText
+            }
+            // v6.17: декод ответов — вне главного актора.
+            let logResp = try await Self.decode(QueryLogResponse.self, from: try await logData)
             self.queryLog = logResp.data
             self.queryLogOldest = logResp.oldest
-            self.filtering = try decoder.decode(FilteringStatus.self, from: try await filtData)
+            self.filtering = try await Self.decode(FilteringStatus.self, from: try await filtData)
             self.hasLoadedFiltering = true
-            self.clients = try? decoder.decode(ClientsResponse.self, from: try await cliData)
+            self.clients = try? await Self.decode(ClientsResponse.self, from: try await cliData)
             // v5.3.4: имена клиентов AdGuard Home — тоже на диск.
             rememberDeviceNames(aghClientNameMap(), routerWins: true)
-            self.dnsInfo = try? decoder.decode(DNSInfo.self, from: try await dnsData)
-            await loadStats(for: statsPeriod, day: selectedStatsDay)
-            await loadRouterDeviceNames()
-            await refreshOnlineDevices()
+            self.dnsInfo = try? await Self.decode(DNSInfo.self, from: try await dnsData)
+            // v6.17: три независимые загрузки — параллельно.
+            async let statsTask: Void = loadStats(for: statsPeriod, day: selectedStatsDay)
+            async let namesTask: Void = loadRouterDeviceNames()
+            async let onlineTask: Void = refreshOnlineDevices()
+            _ = await (statsTask, namesTask, onlineTask)
         } catch {
             self.lastError = NetworkErrorFilter.message(for: error)
         }
@@ -778,14 +858,17 @@ final class AGHClient: ObservableObject {
         if let url0 = URL(string: "\(clean):8089/cgi-bin/online"),
            let (data, resp) = try? await session.data(from: AGHTokenStore.shared.urlWithToken(url0)),
            let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
-           let decoded = try? JSONDecoder().decode(OnlineDevicesResponse.self, from: data) {
-            self.onlineDevices = decoded.online.sorted {
+           let decoded = try? await Self.decode(OnlineDevicesResponse.self, from: data) {
+            let sorted = decoded.online.sorted {
                 onlineName(for: $0).localizedCaseInsensitiveCompare(onlineName(for: $1)) == .orderedAscending
             }
+            // v6.17: не публикуем тот же список каждые 4 секунды.
+            if onlineDevices != sorted { self.onlineDevices = sorted }
             if let street = decoded.street {
-                self.streetClients = street
+                if streetClients != street { self.streetClients = street }
                 if street.contains(where: { $0.paused != nil }) {
-                    self.streetPausedIDs = Set(street.filter { $0.paused == true }.map { $0.id })
+                    let ids = Set(street.filter { $0.paused == true }.map { $0.id })
+                    if streetPausedIDs != ids { self.streetPausedIDs = ids }
                 }
             }
             return
@@ -800,7 +883,8 @@ final class AGHClient: ObservableObject {
                                                   display: deviceName(for: item.client))
             }
         }
-        self.onlineDevices = Array(seen.values)
+        let fallback = Array(seen.values)
+        if onlineDevices != fallback { self.onlineDevices = fallback }
     }
 
     /// Клиенты «с улицы» и их домены из `/cgi-bin/street_clients`.
@@ -812,18 +896,22 @@ final class AGHClient: ObservableObject {
         defer { isLoadingStreet = false }
         guard let (data, resp) = try? await session.data(from: AGHTokenStore.shared.urlWithToken(url0)),
               let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
-              let decoded = try? JSONDecoder().decode(StreetClientsResponse.self, from: data) else {
+              let decoded = try? await Self.decode(StreetClientsResponse.self, from: data) else {
             return
         }
         if let c = decoded.clients {
-            self.streetClients = c
+            if streetClients != c { self.streetClients = c }
+            let idsSet: Set<String>?
             if let ids = decoded.paused ?? decoded.street_paused {
-                self.streetPausedIDs = Set(ids)
+                idsSet = Set(ids)
             } else if c.contains(where: { $0.paused != nil }) {
-                self.streetPausedIDs = Set(c.filter { $0.paused == true }.map { $0.id })
+                idsSet = Set(c.filter { $0.paused == true }.map { $0.id })
+            } else {
+                idsSet = nil
             }
+            if let idsSet, streetPausedIDs != idsSet { self.streetPausedIDs = idsSet }
         }
-        if let d = decoded.domains { self.streetDomains = d }
+        if let d = decoded.domains, streetDomains != d { self.streetDomains = d }
     }
 
     // MARK: - v5.3.2: маршрут запроса и реальный выходной IP
@@ -858,7 +946,7 @@ final class AGHClient: ObservableObject {
         let url = AGHTokenStore.shared.urlWithToken(url0)
         guard let (data, resp) = try? await session.data(from: url),
               let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
-              let decoded = try? JSONDecoder().decode(RouteMapResponse.self, from: data),
+              let decoded = try? await Self.decode(RouteMapResponse.self, from: data),
               decoded.ok == true else {
             return
         }
@@ -912,7 +1000,10 @@ final class AGHClient: ObservableObject {
             let enc = joined.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? joined
             let path = "/cgi-bin/route_map?action=batch&domains=\(enc)"
             if let data = await routerData(path, timeout: 12) {
-                matched.formUnion(applyRouteBatch(data, into: &updates))
+                // v6.17: разбор JSON-пачки — вне главного актора.
+                let parsed = await Self.parseRouteBatch(data)
+                updates.merge(parsed.updates) { _, new in new }
+                matched.formUnion(parsed.matched)
             }
             if paced && index < need.count {
                 try? await Task.sleep(nanoseconds: 60_000_000)
@@ -927,7 +1018,8 @@ final class AGHClient: ObservableObject {
         guard !updates.isEmpty else { return }
         var merged = routeMatches
         merged.merge(updates) { _, new in new }
-        routeMatches = merged
+        // v6.17: пачка меток — без анимации сдвига ленты.
+        Self.withoutAnimation { routeMatches = merged }
     }
 
     // MARK: - v6.10: очередь пакетной метки маршрута для всего журнала
@@ -1018,13 +1110,15 @@ final class AGHClient: ObservableObject {
     /// v6.14: найденные классы копятся в `updates` — в `@Published routeMatches`
     /// они попадают одной публикацией.
     @discardableResult
-    private func applyRouteBatch(_ data: Data, into updates: inout [String: RouteMatch]) -> Set<String> {
+    nonisolated static func parseRouteBatch(_ data: Data) async -> (updates: [String: RouteMatch], matched: Set<String>) {
+        var updates: [String: RouteMatch] = [:]
+        var done = Set<String>()
         var cleanedData = data
         if cleanedData.starts(with: [0xEF, 0xBB, 0xBF]) { cleanedData = cleanedData.dropFirst(3) }
-        guard let root = try? JSONSerialization.jsonObject(with: cleanedData) else { return [] }
+        guard let root = try? JSONSerialization.jsonObject(with: cleanedData) else { return (updates, done) }
         var dict: [String: Any]?
         if let obj = root as? [String: Any] {
-            if obj["ok"] as? Bool == false { return [] }
+            if obj["ok"] as? Bool == false { return (updates, done) }
             let wrappers = ["results", "domains", "batch", "matches", "map", "data", "items"]
             if let inner = wrappers.compactMap({ obj[$0] as? [String: Any] }).first {
                 dict = inner
@@ -1036,8 +1130,7 @@ final class AGHClient: ObservableObject {
                 dict = copy
             }
         }
-        guard let dict else { return [] }
-        var done = Set<String>()
+        guard let dict else { return (updates, done) }
         for (rawKey, value) in dict {
             // Сервер отдаёт ещё и алиас под исходной строкой
             // (`https://app-measurement.com/sdk-exp`) — нормализуем к одному хоту.
@@ -1071,7 +1164,7 @@ final class AGHClient: ObservableObject {
                 done.insert(key)
             }
         }
-        return done
+        return (updates, done)
     }
 
     func openLiveLog(forIP ip: String, name: String) {
@@ -1094,8 +1187,8 @@ final class AGHClient: ObservableObject {
         switch period {
         case .allTime:
             if let data = try? await request("/control/stats"),
-               let decoded = try? JSONDecoder().decode(AGHStats.self, from: data) {
-                self.stats = decoded
+               let decoded = try? await Self.decode(AGHStats.self, from: data) {
+                if stats != decoded { self.stats = decoded }
             }
         case .today:
             await computeStatsFromQueryLog(forDay: Date())
@@ -1114,8 +1207,8 @@ final class AGHClient: ObservableObject {
         if let url0 = URL(string: "\(cleanRouter):8089/cgi-bin/stats?day=\(dayStr)&sid=\(sid)"),
            let (data, resp) = try? await session.data(from: AGHTokenStore.shared.urlWithToken(url0)),
            let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
-           let decoded = try? JSONDecoder().decode(AGHStats.self, from: data) {
-            self.stats = decoded
+           let decoded = try? await Self.decode(AGHStats.self, from: data) {
+            if stats != decoded { self.stats = decoded }
             return
         }
 
@@ -1136,7 +1229,7 @@ final class AGHClient: ObservableObject {
                 path = "/control/querylog?limit=1000"
             }
             guard let data = try? await request(path),
-                  let resp = try? JSONDecoder().decode(QueryLogResponse.self, from: data),
+                  let resp = try? await Self.decode(QueryLogResponse.self, from: data),
                   !resp.data.isEmpty else {
                 break
             }
@@ -1223,8 +1316,8 @@ final class AGHClient: ObservableObject {
                 AppNotifications.shared.cancelPauseEnd()
             }
             if let data = try? await request("/control/status"),
-               let decoded = try? JSONDecoder().decode(AGHStatus.self, from: data) {
-                self.status = decoded
+               let decoded = try? await Self.decode(AGHStatus.self, from: data) {
+                if status != decoded { self.status = decoded }
                 syncPauseState()
             }
             await loadStats(for: statsPeriod, day: selectedStatsDay)

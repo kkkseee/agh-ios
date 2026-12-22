@@ -655,11 +655,18 @@ struct V5NodesView: View {
     // MARK: - Данные
 
     private func reload(ping: Bool) async {
-        if tools.proxyGroups.isEmpty { await tools.loadProxyGroups() }
-        if tools.clashRules.isEmpty { await tools.loadRules() }
-        if tools.doctor == nil { await tools.loadDoctor() }
-        if ping || router.clashServers.isEmpty {
-            await router.loadClashServers(ping: ping)
+        // v6.17: четыре независимые загрузки — параллельно.
+        let tools = self.tools
+        let router = self.router
+        let needGroups = tools.proxyGroups.isEmpty
+        let needRules = tools.clashRules.isEmpty
+        let needDoctor = tools.doctor == nil
+        let needServers = ping || router.clashServers.isEmpty
+        await withTaskGroup(of: Void.self) { group in
+            if needGroups { group.addTask { await tools.loadProxyGroups() } }
+            if needRules { group.addTask { await tools.loadRules() } }
+            if needDoctor { group.addTask { await tools.loadDoctor() } }
+            if needServers { group.addTask { await router.loadClashServers(ping: ping) } }
         }
     }
 }
@@ -748,13 +755,22 @@ struct V5GroupNodeSheet: View {
                     .disabled(restoring || tools.workingNode != nil)
                 }
             }
+            // v6.17: обе загрузки — параллельно.
             .task {
-                if tools.proxyGroups.isEmpty { await tools.loadProxyGroups() }
-                if tools.availableNodes.isEmpty { await tools.loadAvailableNodes() }
+                let tools = self.tools
+                let needGroups = tools.proxyGroups.isEmpty
+                let needNodes = tools.availableNodes.isEmpty
+                await withTaskGroup(of: Void.self) { group in
+                    if needGroups { group.addTask { await tools.loadProxyGroups() } }
+                    if needNodes { group.addTask { await tools.loadAvailableNodes() } }
+                }
             }
             .refreshable {
-                await tools.loadProxyGroups()
-                await tools.loadAvailableNodes()
+                let tools = self.tools
+                await withTaskGroup(of: Void.self) { group in
+                    group.addTask { await tools.loadProxyGroups() }
+                    group.addTask { await tools.loadAvailableNodes() }
+                }
             }
             .confirmationDialog("Вернуть автоподбор в «\(group.name)»?",
                                 isPresented: $confirmRestore, titleVisibility: .visible) {
@@ -809,18 +825,21 @@ struct V5GroupNodeSheet: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                ForEach(members) { member in
-                    Button {
-                        pick(member.name)
-                    } label: {
-                        nodeRow(name: member.name,
-                                detail: member.type,
-                                delay: member.delayText,
-                                tint: tint(for: member.delayTint),
-                                current: member.name == fresh.now)
+                // v6.17 (M5): длинный список узлов — лениво (LazyVStack).
+                LazyVStack(spacing: 8) {
+                    ForEach(members) { member in
+                        Button {
+                            pick(member.name)
+                        } label: {
+                            nodeRow(name: member.name,
+                                    detail: member.type,
+                                    delay: member.delayText,
+                                    tint: tint(for: member.delayTint),
+                                    current: member.name == fresh.now)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(tools.workingNode != nil)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(tools.workingNode != nil)
                 }
             }
         }
@@ -847,18 +866,21 @@ struct V5GroupNodeSheet: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                ForEach(available) { node in
-                    Button {
-                        pick(node.name)
-                    } label: {
-                        nodeRow(name: node.name,
-                                detail: node.type.isEmpty ? node.sourceTitle : "\(node.type) · \(node.sourceTitle)",
-                                delay: node.delayText,
-                                tint: tint(for: node.delayTint),
-                                current: node.name == fresh.now)
+                // v6.17 (M5): все серверы подписки — лениво (LazyVStack).
+                LazyVStack(spacing: 8) {
+                    ForEach(available) { node in
+                        Button {
+                            pick(node.name)
+                        } label: {
+                            nodeRow(name: node.name,
+                                    detail: node.type.isEmpty ? node.sourceTitle : "\(node.type) · \(node.sourceTitle)",
+                                    delay: node.delayText,
+                                    tint: tint(for: node.delayTint),
+                                    current: node.name == fresh.now)
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(tools.workingNode != nil)
                     }
-                    .buttonStyle(.plain)
-                    .disabled(tools.workingNode != nil)
                 }
             }
         }
