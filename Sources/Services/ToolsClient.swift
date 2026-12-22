@@ -2903,4 +2903,60 @@ final class ToolsClient: ObservableObject {
         let enc = path.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
         return try await get(FileListing.self, "/cgi-bin/files?path=\(enc)", timeout: 25)
     }
+
+    // MARK: - v6.16: «Расширения и память» (`/cgi-bin/extensions`)
+
+    /// Свежая память роутера (МБ) из последнего ответа CGI `extensions`.
+    @Published var extensionsMemory: ExtensionsMemory?
+    @Published var extensions: [ExtensionInfo] = []
+    @Published var isLoadingExtensions = false
+    /// id расширения, которое прямо сейчас переключается (вместо тумблера — спиннер).
+    @Published var extensionWorking: String?
+    /// Когда список расширений обновлялся последний раз.
+    var extensionsLoadedAt = Date.distantPast
+
+    /// Прочитать расширения и память (`GET /cgi-bin/extensions?action=list`).
+    func loadExtensions() async {
+        isLoadingExtensions = true
+        defer { isLoadingExtensions = false }
+        do {
+            let res = try await get(ExtensionsListResponse.self,
+                                    "/cgi-bin/extensions?action=list", timeout: 18)
+            if res.ok == false {
+                lastError = res.error ?? "роутер не отдал список расширений"
+                return
+            }
+            if let mem = res.memory { extensionsMemory = mem }
+            if let list = res.extensions { extensions = list }
+            extensionsLoadedAt = Date()
+        } catch { fail("extensions", error) }
+    }
+
+    /// Включить / выключить расширение (`POST ?action=set`).
+    /// Возвращает `nil` при успехе или понятный текст ошибки для алерта.
+    func setExtension(_ id: String, enabled: Bool) async -> String? {
+        if extensionWorking != nil { return "Уже идёт переключение другого расширения — подожди секунду" }
+        extensionWorking = id
+        defer { extensionWorking = nil }
+        do {
+            let res = try await post(ExtensionSetResponse.self, "/cgi-bin/extensions?action=set",
+                                     ["id": id, "enabled": enabled], timeout: 35)
+            if let mem = res.memory { extensionsMemory = mem }
+            if let item = res.item {
+                if let idx = extensions.firstIndex(where: { $0.id == item.id }) {
+                    extensions[idx] = item
+                } else {
+                    extensions.append(item)
+                }
+            }
+            if res.ok == true {
+                if let msg = res.message { message = msg }
+                return nil
+            }
+            return res.error ?? "роутер не подтвердил состояние"
+        } catch {
+            fail("extensions_set", error)
+            return lastError ?? "роутер не ответил"
+        }
+    }
 }

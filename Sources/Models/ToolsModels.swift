@@ -574,3 +574,59 @@ struct PCClipState: Decodable {
     var at: String?
     var ageSec: Int?
 }
+
+// MARK: - v6.16: «Расширения и память» (`/cgi-bin/extensions`)
+
+/// Память роутера в МБ — те же поля, что CGI `extensions` читает из /proc/meminfo.
+struct ExtensionsMemory: Decodable, Equatable {
+    var totalMb: Int?
+    var availableMb: Int?
+    var usedMb: Int?
+    var swapUsedMb: Int?
+    var swapTotalMb: Int?
+}
+
+/// Одно расширение роутера (служба из белого списка CGI `extensions`).
+struct ExtensionInfo: Decodable, Identifiable, Equatable {
+    var id: String
+    var title: String?
+    /// `heavy` — тяжёлое, `light` — среднее/лёгкое, `off` — выключено.
+    var category: String?
+    /// Подробное описание: что это и что именно перестанет работать при выключении.
+    var description: String?
+    var warning: String?
+    var impact: String?
+    var running: Bool?
+    var enabled: Bool?
+    var rssMb: Int?
+    var swapMb: Int?
+    var pids: [Int]?
+    var safeToToggle: Bool?
+
+    /// Включено ли с точки зрения тумблера: работает сейчас или стоит в автозапуске.
+    var isOn: Bool { running == true || enabled == true }
+}
+
+struct ExtensionsListResponse: Decodable {
+    var ok: Bool?
+    var error: String?
+    var memory: ExtensionsMemory?
+    var extensions: [ExtensionInfo]?
+    var count: Int?
+}
+
+/// Ответ `POST ?action=set`: `extension` — зарезервированное слово Swift,
+/// поэтому свойство `item` читает JSON-ключ `extension`.
+struct ExtensionSetResponse: Decodable {
+    var ok: Bool?
+    var error: String?
+    var item: ExtensionInfo?
+    var memory: ExtensionsMemory?
+    var message: String?
+    var steps: [String]?
+
+    enum CodingKeys: String, CodingKey {
+        case ok, error, memory, message, steps
+        case item = "extension"
+    }
+}

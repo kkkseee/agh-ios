@@ -315,18 +315,36 @@ enum V5LogDayTitle {
     }
 }
 
-/// 6.13: строка списка Журнала — разделитель дня или запись. Разделитель
-/// встаёт на границе суток (как только день у очередной записи меняется).
-/// v6.14: `id` готовится один раз при сборке списка — раньше `Calendar.current
-/// .startOfDay` для разделителя вызывался на каждом обращении SwiftUI к `id`.
-private enum V5LogListItemContent {
-    case day(Date)
-    case row(V5MergedRow)
+/// v6.16: один день ленты Журнала — дата и её строки. В `List` это
+/// `Section { ForEach(section.rows) } header: { daySeparator(day) }`:
+/// в `ForEach` один тип строки (без `switch` по `.day`/`.row`), как советует
+/// WWDC25/26 по `List` — SwiftUI не пересобирает дни и держит prefetch строк.
+private struct V5LogDaySection: Identifiable, Equatable {
+    let id: String
+    let day: Date?
+    let rows: [V5MergedRow]
 }
 
-private struct V5LogListItem: Identifiable {
-    let id: String
-    let content: V5LogListItemContent
+/// v6.16: что показать внизу ленты (кнопка/маячок/подпись «Вся история
+/// загружена») — готовые строки, собранные в LogV5View. Отдельный `Equatable`-
+/// снимок, чтобы отделить перерисовку `V5LogFeedList` от тика модели.
+private struct V5LogLoadMoreModel: Equatable {
+    var isEmpty = true
+    var deviceDone = false
+    var title = ""
+    var icon = "arrow.down.circle"
+    var caption: String?
+    var disabled = true
+    var pageTick = 0
+}
+
+/// v6.16: время последнего опроса «Журнала» вынесено в маленькую модель —
+/// её читает только строка счётчика, и живой тик 2 с не пересобирает весь
+/// `V5LogFeedList` (раньше `lastTick` был `@State` в `LogV5View` и менял
+/// сигнатуру всего списка каждые 2 секунды).
+@MainActor
+private final class V5LogTickModel: ObservableObject {
+    @Published var at: Date?
 }
 
 /// v5.2.8: что показывать в ленте — всё, только блокировки или только разрешённые.
@@ -362,7 +380,7 @@ private final class V5LogDerivedCache {
     var rows: [V5MergedRow] = []
     /// Сколько строк подходит под устройство/поиск/фильтр — до лимита показа.
     var matchingCount = 0
-    var listItems: [V5LogListItem] = []
+    var daySections: [V5LogDaySection] = []
     var routeDomains: [String] = []
     var routeKey = ""
     var sourceSummary = ""
@@ -397,7 +415,7 @@ struct LogV5View: View {
     /// и догружает журнал AdGuard Home с роутера.
     @State private var visibleLimit = 400
     @State private var activeSheet: V5LogSheet?
-    @State private var lastTick: Date?
+    @StateObject private var tickModel = V5LogTickModel()
     @State private var cache = V5LogDerivedCache()
     /// Автодогрузка истории: сколько страниц подряд пришло без единой новой
     /// строки для текущего вида. Три такие страницы — пауза до ручного тапа.
@@ -567,23 +585,34 @@ struct LogV5View: View {
         let limited: [V5MergedRow] = filtered.count > limit ? Array(filtered.prefix(limit)) : filtered
         store.rows = limited
 
-        // 3. Записи с разделителями дней на границах суток (6.13).
+        // 3. Дни ленты (6.13, v6.16): по разделу на день — заголовок-разделитель
+        //    и его строки. Внешний вид дат прежний: «Сегодня · 22 декабря 2026»,
+        //    «Вчера · 21 декабря 2026», «20 декабря 2026».
         let cal = Calendar.current
-        var items: [V5LogListItem] = []
-        items.reserveCapacity(limited.count + 32)
-        var lastDay: Date?
+        var sections: [V5LogDaySection] = []
+        sections.reserveCapacity(8)
+        var currentDay: Date?
+        var hasCurrent = false
+        var currentRows: [V5MergedRow] = []
+        func flushSection() {
+            guard hasCurrent, !currentRows.isEmpty else { return }
+            let stamp = currentDay.map { "day|\(Int($0.timeIntervalSince1970))" } ?? "day|none"
+            sections.append(V5LogDaySection(id: stamp, day: currentDay, rows: currentRows))
+            currentRows = []
+        }
         for row in limited {
             if let date = row.date {
                 let day = cal.startOfDay(for: date)
-                if lastDay != day {
-                    items.append(V5LogListItem(id: "day|\(Int(day.timeIntervalSince1970))",
-                                               content: .day(day)))
-                    lastDay = day
+                if !hasCurrent || currentDay != day {
+                    flushSection()
+                    currentDay = day
+                    hasCurrent = true
                 }
             }
-            items.append(V5LogListItem(id: row.id, content: .row(row)))
+            currentRows.append(row)
         }
-        store.listItems = items
+        flushSection()
+        store.daySections = sections
 
         // 4. Домены для пакетной метки маршрута (v6.8–v6.11) — один раз на смену
         //    набора строк, а не на каждый пересчёт body.
@@ -646,8 +675,38 @@ struct LogV5View: View {
 
     private var rows: [V5MergedRow] { derived.rows }
 
-    /// 6.13: записи `rows` с разделителями дней на границах суток.
-    private var listItems: [V5LogListItem] { derived.listItems }
+    /// v6.16: дни ленты — по разделу на день (`Section` с заголовком-датой).
+    private var daySections: [V5LogDaySection] { derived.daySections }
+
+    /// v6.16: сигнатура меток маршрута для показанных доменов — меняется,
+    /// только когда у домена ленты появилась/сменилась метка (DIRECT / узел).
+    /// По ней `V5LogFeedList` понимает, что строки пора пересобрать.
+    private var routeBadgeSignature: String {
+        var hasher = Hasher()
+        var matched = 0
+        for domain in derived.routeDomains {
+            if let match = client.routeMatches[domain] {
+                matched += 1
+                hasher.combine(domain)
+                hasher.combine(match.shortLabel ?? "")
+            }
+        }
+        return "\(matched)|\(hasher.finalize())"
+    }
+
+    /// v6.16: готовый снимок низа ленты для `V5LogFeedList`.
+    private var feedLoadMore: V5LogLoadMoreModel {
+        let state = loadMoreState
+        var model = V5LogLoadMoreModel()
+        model.isEmpty = state.isEmpty
+        model.deviceDone = state.deviceDone
+        model.title = loadMoreTitle
+        model.icon = loadMoreIcon
+        model.caption = loadMoreCaption
+        model.disabled = isLoadingMore
+        model.pageTick = pageTick
+        return model
+    }
 
     /// Из каких источников собрана лента — «Flint 4 · NextDNS · С улицы».
     private var sourceSummary: String { derived.sourceSummary }
@@ -896,164 +955,53 @@ struct LogV5View: View {
 
             NavigationStack {
                 ScrollViewReader { proxy in
-                List {
-                    Section {
-                        counterRow
-                            // 6.1: якорь для повторного тапа по вкладке «Журнал».
-                            .id(LogV5View.topAnchorID)
-                            .listRowBackground(Color.clear)
-                            .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 4, trailing: 16))
-
-                        if rows.isEmpty {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(emptyText)
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
-                                if selectedDevice != nil {
-                                    Button {
-                                        Haptics.tap()
-                                        deviceRaw = ""
-                                    } label: {
-                                        Text("Показать все устройства")
-                                            .font(.system(size: 11, weight: .semibold))
-                                            .foregroundStyle(accent)
-                                    }
-                                    .buttonStyle(.plain)
-                                }
-                            }
-                            .listRowBackground(Color.clear)
-                        }
-
-                        ForEach(listItems) { item in
-                            switch item.content {
-                            case .day(let day):
-                                daySeparator(day)
-                            case .row(let row):
-                                rowCell(row)
-                                    .contentShape(Rectangle())
-                                    .onAppear {
-                                        // v6.10: строка появилась — метка маршрута
-                                        // подгрузится (только не для NextDNS).
-                                        if row.source != "NextDNS" {
-                                            client.requestRouteBatch(domain: row.domain)
-                                        }
-                                    }
-                                    .onTapGesture {
-                                        Haptics.tap()
-                                        activeSheet = .details(row)
-                                    }
-                                    .swipeActions(edge: .trailing) {
-                                        if row.blocked {
-                                            Button("Разрешить") {
-                                                Haptics.select()
-                                                Task { await client.toggleBlockDomain(row.domain, block: false) }
-                                            }
-                                            .tint(.green)
-                                        } else {
-                                            Button("Блок") {
-                                                Haptics.warning()
-                                                Task { await client.toggleBlockDomain(row.domain, block: true) }
-                                            }
-                                            .tint(.red)
-                                        }
-                                    }
-                                    .contextMenu {
-                                        Button {
-                                            UIPasteboard.general.string = row.domain
-                                            Haptics.success()
-                                        } label: {
-                                            Label("Скопировать домен", systemImage: "doc.on.doc")
-                                        }
-                                        Button {
-                                            Haptics.warning()
-                                            Task { await client.toggleBlockDomain(row.domain, block: true) }
-                                        } label: {
-                                            Label("В чёрный список", systemImage: "hand.raised.fill")
-                                        }
-                                        Button {
-                                            Haptics.select()
-                                            Task { await client.toggleBlockDomain(row.domain, block: false) }
-                                        } label: {
-                                            Label("В белый список", systemImage: "checkmark.shield.fill")
-                                        }
-                                        Button {
-                                            Haptics.select()
-                                            Task { _ = await client.allowTemporarily(row.domain, minutes: 15) }
-                                        } label: {
-                                            Label("Разрешить на 15 минут", systemImage: "clock.badge.checkmark")
-                                        }
-                                        Button {
-                                            Haptics.tap()
-                                            activeSheet = .why(row.domain)
-                                        } label: {
-                                            Label("Почему так?", systemImage: "questionmark.circle")
-                                        }
-                                        Button {
-                                            Haptics.tap()
-                                            activeSheet = .route(row.domain)
-                                        } label: {
-                                            Label("Маршрут в 1 тап", systemImage: "arrow.triangle.branch")
-                                        }
-                                    }
-                            }
-                        }
-
-                        if !loadMoreState.isEmpty {
-                            if loadMoreState.deviceDone {
-                                // v6.15: история устройства исчерпана — честная
-                                // подпись без кнопки и без маячка автодогрузки.
-                                HStack(spacing: 6) {
-                                    Image(systemName: "checkmark.circle")
-                                        .font(.system(size: 12, weight: .semibold))
-                                    Text("Вся история загружена")
-                                        .font(.system(size: 12, weight: .semibold))
-                                    Spacer(minLength: 0)
-                                    if let caption = loadMoreCaption {
-                                        Text(caption)
-                                            .font(.system(size: 10).monospacedDigit())
-                                    }
-                                }
-                                .foregroundStyle(.secondary)
-                                .listRowBackground(Color.clear)
-                                .listRowSeparator(.hidden)
-                            } else {
-                            // Маячок автодогрузки: пока он на экране (прокрутка
-                            // дошла до низа заполненного списка), история
-                            // подтягивается сама — строго по одной странице.
-                            // v6.14: с кнопки `.onAppear` убран — раньше она
-                            // триггерила автодогрузку вместе с маячком.
-                            Color.clear
-                                .frame(height: 1)
-                                .listRowBackground(Color.clear)
-                                .listRowInsets(EdgeInsets())
-                                .listRowSeparator(.hidden)
-                                .id("auto-load-\(pageTick)")
-                                .onAppear { performLoadMore(auto: true) }
-
-                            Button {
-                                performLoadMore()
-                            } label: {
-                                HStack(spacing: 6) {
-                                    Image(systemName: loadMoreIcon)
-                                        .font(.system(size: 12, weight: .semibold))
-                                    Text(loadMoreTitle)
-                                        .font(.system(size: 12, weight: .semibold))
-                                    Spacer(minLength: 0)
-                                    if let caption = loadMoreCaption {
-                                        Text(caption)
-                                            .font(.system(size: 10).monospacedDigit())
-                                            .foregroundStyle(.secondary)
-                                    }
-                                }
-                                .foregroundStyle(accent)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .disabled(isLoadingMore)
-                            }
-                        }
-                    }
-                }
+                V5LogFeedList(
+                    sections: daySections,
+                    counterText: counterText,
+                    sourceSummary: sourceSummary,
+                    isLive: isLive,
+                    emptyText: emptyText,
+                    canResetDevice: selectedDevice != nil,
+                    loadMore: feedLoadMore,
+                    accent: accent,
+                    tick: tickModel,
+                    badgeSignature: routeBadgeSignature,
+                    badgeFor: { row in routeBadgeInfo(for: row) },
+                    onShowAll: {
+                        Haptics.tap()
+                        deviceRaw = ""
+                    },
+                    onRowTap: { row in
+                        Haptics.tap()
+                        activeSheet = .details(row)
+                    },
+                    onBlock: { row in
+                        Haptics.warning()
+                        Task { await client.toggleBlockDomain(row.domain, block: true) }
+                    },
+                    onAllow: { row in
+                        Haptics.select()
+                        Task { await client.toggleBlockDomain(row.domain, block: false) }
+                    },
+                    onAllowTemp: { row in
+                        Haptics.select()
+                        Task { _ = await client.allowTemporarily(row.domain, minutes: 15) }
+                    },
+                    onWhy: { row in
+                        Haptics.tap()
+                        activeSheet = .why(row.domain)
+                    },
+                    onRoute: { row in
+                        Haptics.tap()
+                        activeSheet = .route(row.domain)
+                    },
+                    onDevice: { row in
+                        activeSheet = .device(device(for: row))
+                    },
+                    onLoadMore: { performLoadMore() },
+                    onAutoLoad: { performLoadMore(auto: true) }
+                )
+                .equatable()
                 .miniPlayerInset()
                 .glassListBackground()
                 .softTopScrollEdgeEffect()
@@ -1140,7 +1088,7 @@ struct LogV5View: View {
                     if let ip = homeDeviceIP, client.deviceHistoryClient != ip {
                         await client.loadDeviceHistory(ip: ip, before: client.queryLogOldest)
                     }
-                    lastTick = Date()
+                    tickModel.at = Date()
 
                     guard isLive, scenePhase == .active else { return }
                     var tick = 0
@@ -1160,7 +1108,7 @@ struct LogV5View: View {
                             await client.loadStreetClients()
                             await client.refreshOnlineDevices()
                         }
-                        lastTick = Date()
+                        tickModel.at = Date()
                     }
                 }
                 .onChange(of: scenePhase) { _, phase in
@@ -1461,28 +1409,6 @@ struct LogV5View: View {
         }
     }
 
-    private var counterRow: some View {
-        HStack(spacing: 6) {
-            PulseDot(color: isLive ? .green : .secondary, size: 6)
-            VStack(alignment: .leading, spacing: 0) {
-                Text(counterText)
-                    .font(.system(size: 10).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                if isLive, let lastTick {
-                    Text("обновлено \(ToolFormat.time(lastTick))")
-                        .font(.system(size: 8.5).monospacedDigit())
-                        .foregroundStyle(.tertiary)
-                }
-            }
-            Spacer(minLength: 4)
-            Text(sourceSummary)
-                .font(.system(size: 9).monospacedDigit())
-                .foregroundStyle(.tertiary)
-                .lineLimit(1)
-        }
-    }
-
     private var counterText: String {
         if let day = historyDay {
             if client.isLoadingDayLog {
@@ -1500,43 +1426,6 @@ struct LogV5View: View {
     }
 
     // MARK: - Строка
-
-    /// v6.14: строка ленты. Вёрстка вынесена в `V5LogRowContent` (Equatable),
-    /// чтобы живой тик и приход меток маршрута не перерисовывали те строки,
-    /// у которых ничего не изменилось.
-    private func rowCell(_ row: V5MergedRow) -> some View {
-        let badge = routeBadgeInfo(for: row)
-        return V5LogRowContent(row: row, accent: accent,
-                               badgeText: badge.text, badgeTint: badge.tint) {
-            Haptics.tap()
-            activeSheet = .device(device(for: row))
-        }
-        .equatable()
-    }
-
-    /// 6.13: аккуратный разделитель дня в ленте Журнала — тонкие линии
-    /// и дата по центру, чтобы было сразу видно, где кончается один день.
-    private func daySeparator(_ day: Date) -> some View {
-        HStack(spacing: 8) {
-            Rectangle()
-                .fill(Color.primary.opacity(0.10))
-                .frame(height: 0.7)
-                .frame(maxWidth: .infinity)
-            Text(V5LogDayTitle.title(for: day))
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-            Rectangle()
-                .fill(Color.primary.opacity(0.10))
-                .frame(height: 0.7)
-                .frame(maxWidth: .infinity)
-        }
-        .padding(.vertical, 4)
-        .listRowBackground(Color.clear)
-        .listRowSeparator(.hidden)
-        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 2, trailing: 16))
-    }
 
     /// v6.8: метка маршрута у домена — «DIRECT» или конкретный узел
     /// («SE #1», «Finland-AWG», «Albania-AWG»). Берётся из пакетного route_map.
@@ -1655,7 +1544,269 @@ struct LogV5View: View {
         await client.loadStreetClients()
         await client.refreshOnlineDevices()
         if tools.devices.isEmpty { await tools.loadDevices() }
-        lastTick = Date()
+        tickModel.at = Date()
+    }
+}
+
+/// v6.16: сама лента Журнала в `List`, вынесенная в дочернюю `Equatable`-вьюху.
+/// Получает только готовые данные (`sections`, строки счётчика, снимок низа)
+/// и замыкания действий. Фоновый тик `AGHClient` (каждые 2 с) пересчитывает
+/// `LogV5View.body`, но если `sections` и подписи не изменились, `==`
+/// останавливает пересборку списка — строки и `V5LogRowContent` не
+/// пересобираются. Время последнего опроса живёт в `V5LogTickModel` и
+/// обновляет только маленькую строку счётчика.
+private struct V5LogFeedList: View, Equatable {
+    let sections: [V5LogDaySection]
+    let counterText: String
+    let sourceSummary: String
+    let isLive: Bool
+    let emptyText: String
+    let canResetDevice: Bool
+    let loadMore: V5LogLoadMoreModel
+    let accent: Color
+    let tick: V5LogTickModel
+    let badgeSignature: String
+    let badgeFor: (V5MergedRow) -> (text: String?, tint: Color)
+
+    let onShowAll: () -> Void
+    let onRowTap: (V5MergedRow) -> Void
+    let onBlock: (V5MergedRow) -> Void
+    let onAllow: (V5MergedRow) -> Void
+    let onAllowTemp: (V5MergedRow) -> Void
+    let onWhy: (V5MergedRow) -> Void
+    let onRoute: (V5MergedRow) -> Void
+    let onDevice: (V5MergedRow) -> Void
+    let onLoadMore: () -> Void
+    let onAutoLoad: () -> Void
+
+    static func == (lhs: V5LogFeedList, rhs: V5LogFeedList) -> Bool {
+        lhs.sections == rhs.sections
+            && lhs.counterText == rhs.counterText
+            && lhs.sourceSummary == rhs.sourceSummary
+            && lhs.isLive == rhs.isLive
+            && lhs.emptyText == rhs.emptyText
+            && lhs.canResetDevice == rhs.canResetDevice
+            && lhs.loadMore == rhs.loadMore
+            && lhs.accent == rhs.accent
+            && lhs.badgeSignature == rhs.badgeSignature
+    }
+
+    var body: some View {
+        List {
+            Section {
+                V5LogCounterRow(counterText: counterText,
+                                sourceSummary: sourceSummary,
+                                isLive: isLive,
+                                tick: tick)
+                    // 6.1: якорь для повторного тапа по вкладке «Журнал».
+                    .id(LogV5View.topAnchorID)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 4, trailing: 16))
+
+                if sections.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(emptyText)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        if canResetDevice {
+                            Button(action: onShowAll) {
+                                Text("Показать все устройства")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(accent)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .listRowBackground(Color.clear)
+                }
+            }
+
+            // v6.16: день = Section: заголовок-разделитель дня и его строки,
+            // один тип строки в ForEach (без switch по .day/.row).
+            ForEach(sections) { section in
+                Section {
+                    ForEach(section.rows) { row in
+                        rowCell(row)
+                            .contentShape(Rectangle())
+                            // v6.16: плотный адаптивный фон ячейки без материала и
+                            // полупрозрачного смешивания — 120 Гц при прокрутке.
+                            .listRowBackground(Color(uiColor: .secondarySystemGroupedBackground))
+                            .onTapGesture { onRowTap(row) }
+                            .swipeActions(edge: .trailing) {
+                                if row.blocked {
+                                    Button("Разрешить") { onAllow(row) }
+                                        .tint(.green)
+                                } else {
+                                    Button("Блок") { onBlock(row) }
+                                        .tint(.red)
+                                }
+                            }
+                            .contextMenu {
+                                Button {
+                                    UIPasteboard.general.string = row.domain
+                                    Haptics.success()
+                                } label: {
+                                    Label("Скопировать домен", systemImage: "doc.on.doc")
+                                }
+                                Button {
+                                    onBlock(row)
+                                } label: {
+                                    Label("В чёрный список", systemImage: "hand.raised.fill")
+                                }
+                                Button {
+                                    onAllow(row)
+                                } label: {
+                                    Label("В белый список", systemImage: "checkmark.shield.fill")
+                                }
+                                Button {
+                                    onAllowTemp(row)
+                                } label: {
+                                    Label("Разрешить на 15 минут", systemImage: "clock.badge.checkmark")
+                                }
+                                Button {
+                                    onWhy(row)
+                                } label: {
+                                    Label("Почему так?", systemImage: "questionmark.circle")
+                                }
+                                Button {
+                                    onRoute(row)
+                                } label: {
+                                    Label("Маршрут в 1 тап", systemImage: "arrow.triangle.branch")
+                                }
+                            }
+                    }
+                } header: {
+                    if let day = section.day {
+                        daySeparator(day)
+                    }
+                }
+            }
+
+            if !loadMore.isEmpty {
+                Section {
+                    if loadMore.deviceDone {
+                        // v6.15: история устройства исчерпана — честная
+                        // подпись без кнопки и без маячка автодогрузки.
+                        HStack(spacing: 6) {
+                            Image(systemName: "checkmark.circle")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text("Вся история загружена")
+                                .font(.system(size: 12, weight: .semibold))
+                            Spacer(minLength: 0)
+                            if let caption = loadMore.caption {
+                                Text(caption)
+                                    .font(.system(size: 10).monospacedDigit())
+                            }
+                        }
+                        .foregroundStyle(.secondary)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                    } else {
+                        // Маячок автодогрузки: пока он на экране (прокрутка
+                        // дошла до низа заполненного списка), история
+                        // подтягивается сама — строго по одной странице.
+                        // v6.16: единственный `.onAppear` ленты — здесь; на
+                        // строках его нет (WWDC26 #321: prefetch iOS 27).
+                        Color.clear
+                            .frame(height: 1)
+                            .listRowBackground(Color.clear)
+                            .listRowInsets(EdgeInsets())
+                            .listRowSeparator(.hidden)
+                            .id("auto-load-\(loadMore.pageTick)")
+                            .onAppear { onAutoLoad() }
+
+                        Button(action: onLoadMore) {
+                            HStack(spacing: 6) {
+                                Image(systemName: loadMore.icon)
+                                    .font(.system(size: 12, weight: .semibold))
+                                Text(loadMore.title)
+                                    .font(.system(size: 12, weight: .semibold))
+                                Spacer(minLength: 0)
+                                if let caption = loadMore.caption {
+                                    Text(caption)
+                                        .font(.system(size: 10).monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .foregroundStyle(accent)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(loadMore.disabled)
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                    }
+                }
+            }
+        }
+    }
+
+    /// v6.14–6.16: строка ленты. Вёрстка в `V5LogRowContent` (Equatable) —
+    /// живой тик и метки маршрута не перерисовывают строки без изменений.
+    private func rowCell(_ row: V5MergedRow) -> some View {
+        let badge = badgeFor(row)
+        return V5LogRowContent(row: row, accent: accent,
+                               badgeText: badge.text, badgeTint: badge.tint) {
+            Haptics.tap()
+            onDevice(row)
+        }
+        .equatable()
+    }
+
+    /// 6.13: разделитель дня — тонкие линии и дата по центру. В v6.16 стал
+    /// заголовком `Section`, внешний вид прежний («Сегодня · 22 декабря 2026»,
+    /// «Вчера · 21 декабря 2026», «20 декабря 2026»).
+    private func daySeparator(_ day: Date) -> some View {
+        HStack(spacing: 8) {
+            Rectangle()
+                .fill(Color.primary.opacity(0.10))
+                .frame(height: 0.7)
+                .frame(maxWidth: .infinity)
+            Text(V5LogDayTitle.title(for: day))
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+            Rectangle()
+                .fill(Color.primary.opacity(0.10))
+                .frame(height: 0.7)
+                .frame(maxWidth: .infinity)
+        }
+        .padding(.vertical, 4)
+        .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 2, trailing: 16))
+        .listRowSeparator(.hidden)
+        .textCase(nil)
+    }
+}
+
+/// v6.16: строка-счётчик ленты. Время последнего опроса читается из
+/// `V5LogTickModel` — обновляется только эта строка, а не весь список.
+private struct V5LogCounterRow: View {
+    let counterText: String
+    let sourceSummary: String
+    let isLive: Bool
+    @ObservedObject var tick: V5LogTickModel
+
+    var body: some View {
+        HStack(spacing: 6) {
+            PulseDot(color: isLive ? .green : .secondary, size: 6)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(counterText)
+                    .font(.system(size: 10).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if isLive, let lastTick = tick.at {
+                    Text("обновлено \(ToolFormat.time(lastTick))")
+                        .font(.system(size: 8.5).monospacedDigit())
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            Spacer(minLength: 4)
+            Text(sourceSummary)
+                .font(.system(size: 9).monospacedDigit())
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+        }
     }
 }
 
@@ -1682,9 +1833,29 @@ private struct V5LogRowContent: View, Equatable {
         }
     }
 
+    /// v6.16: плотный оттенок плашки (цвет, заранее смешанный с фоном строки),
+    /// вместо `.opacity(0.14)` — на каждой ячейке `List` только один
+    /// непрозрачный слой, без полупрозрачного смешивания на GPU.
+    private static func badgeFill(_ tint: Color, fraction: CGFloat = 0.14) -> Color {
+        let top = UIColor(tint)
+        return Color(uiColor: UIColor { traits in
+            let base = UIColor.secondarySystemGroupedBackground.resolvedColor(with: traits)
+            let color = top.resolvedColor(with: traits)
+            var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0
+            var r2: CGFloat = 0, g2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 0
+            guard color.getRed(&r1, green: &g1, blue: &b1, alpha: &a1),
+                  base.getRed(&r2, green: &g2, blue: &b2, alpha: &a2) else { return base }
+            return UIColor(red: r1 * fraction + r2 * (1 - fraction),
+                           green: g1 * fraction + g2 * (1 - fraction),
+                           blue: b1 * fraction + b2 * (1 - fraction),
+                           alpha: 1)
+        })
+    }
+
     var body: some View {
         HStack(spacing: 9) {
             DomainIconView(domain: row.domain, size: 24)
+                .frame(width: 24, height: 24)
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
@@ -1696,10 +1867,11 @@ private struct V5LogRowContent: View, Equatable {
                 HStack(spacing: 5) {
                     Text(row.source)
                         .font(.system(size: 8.5, weight: .bold))
+                        .lineLimit(1)
                         .padding(.horizontal, 4)
                         .padding(.vertical, 1)
                         .foregroundStyle(sourceTint(row.source))
-                        .background(sourceTint(row.source).opacity(0.14), in: Capsule())
+                        .background(Self.badgeFill(sourceTint(row.source)), in: Capsule())
                     deviceButton
                     // v6.9: метка маршрута (узел прокси / DIRECT / REJECT)
                     // в нижней строке после источника и имени устройства.
@@ -1710,7 +1882,7 @@ private struct V5LogRowContent: View, Equatable {
                             .padding(.horizontal, 4)
                             .padding(.vertical, 1)
                             .foregroundStyle(badgeTint)
-                            .background(badgeTint.opacity(0.14), in: Capsule())
+                            .background(Self.badgeFill(badgeTint), in: Capsule())
                     }
                 }
                 if let rule = row.rule, !rule.isEmpty {
@@ -1722,7 +1894,7 @@ private struct V5LogRowContent: View, Equatable {
                             .font(.system(size: 9))
                             .lineLimit(1)
                     }
-                    .foregroundStyle(.red.opacity(0.85))
+                    .foregroundStyle(Color.red)
                 }
             }
 
@@ -1755,6 +1927,9 @@ private struct V5LogRowContent: View, Equatable {
                 }
             }
         }
+        // v6.16: предсказуемая минимальная высота строки — иконка и бейдж
+        // маршрута не меняют геометрию ячейки при прокрутке.
+        .frame(minHeight: 34, alignment: .leading)
         .contentShape(Rectangle())
     }
 
@@ -1768,7 +1943,6 @@ private struct V5LogRowContent: View, Equatable {
                     .lineLimit(1)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 7, weight: .bold))
-                    .opacity(0.7)
             }
             .foregroundStyle(.secondary)
             .contentShape(Rectangle())

@@ -157,6 +157,8 @@ struct MoreV5View: View {
                 if tools.doctor == nil { await tools.loadDoctor() }
                 if tools.safetyList == nil { await tools.loadSafety(silent: true) }
                 if tools.appleseum == nil { await tools.loadAppleseum() }
+                // v6.16: свободная RAM и число включённых расширений в строке «Расширения и память».
+                if tools.extensionsMemory == nil { await tools.loadExtensions() }
                 // Самое долгое — в конце: группы OpenClash читаются до 25 секунд,
                 // и остальные цифры не должны ждать их.
                 if tools.proxyGroups.isEmpty { await tools.loadProxyGroups() }
@@ -420,6 +422,13 @@ struct MoreV5View: View {
                       tint: .indigo,
                       keywords: "appleseum установка приложений ipa sideload app store служба",
                       kind: .action({ sheet = .appleseum })),
+            // v6.16: «Расширения и память» — тумблеры дополнительных служб
+            // роутера с понятным описанием и свободной RAM сверху.
+            MoreEntry(id: "home.extensions", icon: "switch.2", title: "Расширения и память",
+                      subtitle: "Тумблеры служб роутера: что выключится и сколько RAM освободится",
+                      value: extensionsValue, valueTint: .green, tint: .mint,
+                      keywords: "расширения память ram тумблеры службы сервисы выключить включить navidrome samba qbittorrent tv_remoted torrserver sftpgo radicale caddy authelia appleseum локатор vaultwarden медиасервер почта бот ключей",
+                      kind: .action({ sheet = .extensions })),
             MoreEntry(id: "home.routerClassic", icon: "wifi.router.fill", title: "Полный экран «Роутер»",
                       subtitle: "Статус, OpenClash, Xray и торренты как раньше",
                       tint: accent,
@@ -850,6 +859,13 @@ struct MoreV5View: View {
     private var pcTint: Color {
         guard let pc = tools.pc else { return .secondary }
         return pc.online == true ? .green : .secondary
+    }
+
+    /// v6.16: свободная RAM и число включённых расширений в строке «Другого».
+    private var extensionsValue: String? {
+        guard let mem = tools.extensionsMemory else { return nil }
+        let on = tools.extensions.filter { $0.isOn }.count
+        return "\(mem.availableMb ?? 0) МБ · \(on) вкл"
     }
 
     /// Жив ли туннель снаружи — по `proxy_doctor.cf`, а не по связи с роутером.

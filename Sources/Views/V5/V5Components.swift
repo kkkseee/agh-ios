@@ -301,6 +301,8 @@ enum V5Sheet: String, Identifiable {
     case videoDownload
     // v6.11: правила OpenClash в боевом порядке, списки GitHub и группы прокси.
     case clashRules
+    // v6.16: «Расширения и память» — тумблеры служб роутера и свободная RAM.
+    case extensions
 
     var id: String { rawValue }
 }
@@ -392,6 +394,7 @@ struct V5SheetHost: ViewModifier {
                     case .tvRemote: V5TVRemoteView()
                     case .videoDownload: V5VideoDownloadView()
                     case .clashRules: V5ClashRulesView()
+                    case .extensions: V5ExtensionsView()
                     }
                 }
                 .environmentObject(client)

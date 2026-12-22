@@ -215,7 +215,10 @@ final class DomainIconStore {
                     guard let http = response as? HTTPURLResponse, http.statusCode == 200,
                           !data.isEmpty else { continue }
                     if let image = UIImage(data: data), image.size.width >= 8, image.size.height >= 8 {
-                        return image
+                        // v6.16: уменьшаем и декодируем иконку здесь, в фоновой
+                        // задаче (preparingThumbnail + preparingForDisplay),
+                        // а не в теле строки при прокрутке Журнала.
+                        return await DomainIconStore.decoded(image)
                     }
                 } catch {
                     continue
@@ -232,6 +235,26 @@ final class DomainIconStore {
             misses[key] = Date()
         }
         return image
+    }
+
+    /// v6.16: готовая для экрана иконка — миниатюра до 96×96 px (с запасом
+    /// под 32 pt на 3× Retina), заранее декодированная в фоне. В строке Журнала
+    /// (иконка 24 pt) `UIImage` больше не декодирует PNG/ICO на главном потоке.
+    nonisolated static func decoded(_ image: UIImage, maxPx: CGFloat = 96) async -> UIImage {
+        let side = max(image.size.width, image.size.height)
+        var current = image
+        if side > maxPx {
+            let scale = maxPx / side
+            let target = CGSize(width: max(image.size.width * scale, 1),
+                                height: max(image.size.height * scale, 1))
+            if let thumb = await image.byPreparingThumbnail(ofSize: target) {
+                current = thumb
+            }
+        }
+        if let ready = await current.byPreparingForDisplay() {
+            return ready
+        }
+        return current
     }
 
     /// Google s2 (128 px) → DuckDuckGo (.ico) → Yandex favicon v2 (32 px).
@@ -274,12 +297,18 @@ struct DomainIconView: View {
         }
         .frame(width: size, height: size)
         .task(id: root) {
-            if root.isEmpty { image = nil; return }
-            if let hit = DomainIconStore.shared.cachedImage(for: root) {
-                image = hit
+            if root.isEmpty {
+                if image != nil { image = nil }
                 return
             }
-            image = await DomainIconStore.shared.image(for: root)
+            if let hit = DomainIconStore.shared.cachedImage(for: root) {
+                if image !== hit { image = hit }
+                return
+            }
+            let loaded = await DomainIconStore.shared.image(for: root)
+            // v6.16: строка ушла с экрана или сменила домен — не трогаем её состояние.
+            guard !Task.isCancelled else { return }
+            if image !== loaded { image = loaded }
         }
     }
 }
