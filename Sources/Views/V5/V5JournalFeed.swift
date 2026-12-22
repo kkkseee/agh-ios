@@ -85,6 +85,40 @@ enum V5JournalFeed {
         return best?.id
     }
 
+    /// v6.19: соединения xray_sr по домену — та же карта, что строит `build`,
+    /// для привязки запросов AGH с localhost к клиенту с улицы (нужна и
+    /// счётчику «↑ N новых» для новых записей).
+    static func streetConnsByDomain(_ items: [StreetDomain]) -> [String: [(ts: Double, id: String)]] {
+        var connsByDomain: [String: [(ts: Double, id: String)]] = [:]
+        for item in items {
+            guard let ts = item.ts else { continue }
+            let rawEmail = (item.email ?? "").trimmingCharacters(in: .whitespaces)
+            guard !rawEmail.isEmpty else { continue }
+            connsByDomain[item.domain.lowercased(), default: []]
+                .append((Double(ts), rawEmail))
+        }
+        return connsByDomain
+    }
+
+    /// v6.19: устройство для одной записи AGH с localhost — ровно та же
+    /// привязка, что в `build`: клиент с улицы, открывавший этот домен в те же
+    /// 5 секунд, иначе активный клиент с улицы, иначе «Flint 4 · локальные».
+    static func streetDevice(for item: QueryLogItem, client: AGHClient,
+                             connsByDomain: [String: [(ts: Double, id: String)]])
+        -> (id: String, name: String, ip: String?) {
+        let streetByID = Dictionary(client.streetClients.map { ($0.id, $0) },
+                                    uniquingKeysWith: { first, _ in first })
+        let owner = activeStreetClient(client.streetClients)
+        let nearID = nearestStreetID(domain: item.question.name.lowercased(),
+                                     at: item.queryDate, conns: connsByDomain)
+        let near = nearID.flatMap { streetByID[$0] }
+        if let street = near ?? owner {
+            let ip = (street.source_ip ?? "").trimmingCharacters(in: .whitespaces)
+            return ("street|\(street.id)", street.name, ip.isEmpty ? nil : ip)
+        }
+        return (localDeviceID, localDeviceName, nil)
+    }
+
     static func build(client: AGHClient,
                       tools: ToolsClient,
                       nextdns: NextDNSClient,
@@ -123,14 +157,7 @@ enum V5JournalFeed {
         // v5.2.5: соединения xray_sr по домену — чтобы запрос DNS с localhost
         // уходил тому устройству с улицы, которое в этот момент открывало
         // этот же домен, а не «первому попавшемуся» клиенту.
-        var connsByDomain: [String: [(ts: Double, id: String)]] = [:]
-        for item in client.streetDomains {
-            guard let ts = item.ts else { continue }
-            let rawEmail = (item.email ?? "").trimmingCharacters(in: .whitespaces)
-            guard !rawEmail.isEmpty else { continue }
-            connsByDomain[item.domain.lowercased(), default: []]
-                .append((Double(ts), rawEmail))
-        }
+        let connsByDomain = streetConnsByDomain(client.streetDomains)
 
         // --- 1. Flint 4 (AdGuard Home) -------------------------------------
         // Домены строк, привязанных к улице: по ним склеиваем соединения xray_sr.

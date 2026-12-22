@@ -381,10 +381,16 @@ enum V5LogTrafficFilter: Hashable {
     /// Подходит ли строка под фильтр. `V5MergedRow.blocked` — уже готовый
     /// признак блокировки от источника (Flint 4, NextDNS или правило AGH).
     func matches(_ row: V5MergedRow) -> Bool {
+        matches(blocked: row.blocked)
+    }
+
+    /// v6.19: та же проверка по голому признаку блокировки — для новых
+    /// записей в счётчике «↑ N новых», ещё не собранных в строку.
+    func matches(blocked: Bool) -> Bool {
         switch self {
         case .all: return true
-        case .blocked: return row.blocked
-        case .allowed: return !row.blocked
+        case .blocked: return blocked
+        case .allowed: return !blocked
         }
     }
 }
@@ -410,6 +416,9 @@ private final class V5LogDerivedCache {
     /// записи — живой тик не пересобирает их заново (ISO-дата, форматирование).
     var rowCache = V5JournalFeed.RowCache()
     var flintContext = ""
+    /// v6.19: последняя подпись меток маршрута, применённая вне прокрутки —
+    /// во время свайпа `List` не пересобирается из-за пришедших меток.
+    var routeBadgeSig = ""
 }
 
 /// Единый журнал: шапка с кнопкой-пикером «Все устройства» и одна лента.
@@ -460,6 +469,10 @@ struct LogV5View: View {
     /// v6.17: пользователь у самого верха ленты (виден верхний якорь).
     /// Меняется только при уходе с верха/возврате — без scrollOffset на кадр.
     @State private var isAtTop = true
+    /// v6.19: идёт ли сейчас прокрутка ленты (`.onScrollPhaseChange`, iOS 18+):
+    /// палец на списке или инерция. Пока true — не размораживаем Live и не
+    /// вставляем новые строки: всё откладывается до `.idle`.
+    @State private var isScrollingActive = false
     /// v6.17: «заморозка» Live-вставки: пока пользователь пролистан вниз,
     /// новые события копятся в счётчике «↑ N новых» и не дёргают список.
     @State private var frozenFlint: [QueryLogItem]?
@@ -483,7 +496,11 @@ struct LogV5View: View {
     }
 
     private var derivedKey: String {
-        "\(cacheKey)|\(deviceRaw)|\(logFilterKey)|\(search)|\(visibleLimit)|\(dateFilter.cacheKey)|\(isFrozen ? "frozen" : "live")"
+        // v6.19: без суффикса frozen/live — содержимое ленты уже описано
+        // `cacheKey` (замороженная подпись совпадает с живой, пока видимый
+        // набор тот же). Иначе заморозка на старте свайпа меняла ключ и
+        // пересобирала `List` прямо под пальцем.
+        "\(cacheKey)|\(deviceRaw)|\(logFilterKey)|\(search)|\(visibleLimit)|\(dateFilter.cacheKey)"
     }
 
     private var logFilterKey: String {
@@ -544,31 +561,42 @@ struct LogV5View: View {
         return ip
     }
 
+    /// v6.19: подпись источника для `cacheKey` — живая или замороженная.
+    ///
+    /// Живая: число записей и первая запись массива.
+    /// Замороженная: снимок + хвост старых страниц, догруженных НИЖЕ снимка
+    /// (ровно то, что собирает `frozenWithTail`). Пока снимок равен живому
+    /// массиву (момент заморозки) или живые записи просто добавляются сверху,
+    /// подпись совпадает с живой — `rebuildDerived` не запускается ни на
+    /// старте свайпа, ни на каждом тике, и `List` не пересобирается.
+    /// Сигнатура меняется только когда реально появился видимый хвост
+    /// (догруженная старая страница).
+    private static func sourceSignature<T>(_ frozen: [T]?, live: [T],
+                                           key: (T) -> String) -> String {
+        guard let frozen else {
+            return "\(live.count)|\(live.first.map(key) ?? "")"
+        }
+        let head = "\(frozen.count)|\(frozen.first.map(key) ?? "")"
+        guard let lastKey = frozen.last.map(key),
+              let anchor = live.lastIndex(where: { key($0) == lastKey }),
+              live.index(after: anchor) < live.endIndex,
+              let tail = live.last.map(key) else { return head }
+        return "\(head)|t\(tail)"
+    }
+
     private var cacheKey: String {
         // v6.17: при «заморозке» ключ считается по снимку — новые Live-события
         // не пересобирают ленту (только копятся в счётчике «↑ N новых»).
-        // v6.18: у «замороженного» источника в ключ входит ещё и маркер
-        // хвоста — последняя запись живого массива. Догруженные снизу старые
-        // страницы (`loadMoreQueryLog` / `loadMoreLogs` / `loadQueryLogDay`)
-        // меняют этот маркер и сразу перестраивают ленту, а новые Live-события
-        // сверху в хвост не попадают — заморозка по-прежнему не дёргает список.
-        let flintSig: String
-        if let frozen = frozenFlint {
-            // Хвост догруженных старых страниц виден по последней записи
-            // живого массива (новые Live-события сверху её не меняют).
-            let tail = client.queryLog.count > frozen.count ? (client.queryLog.last?.id ?? "") : ""
-            flintSig = "\(frozen.count)|\(frozen.first?.id ?? "")|t\(tail)"
-        } else {
-            flintSig = "\(client.queryLog.count)|\(client.queryLog.first?.id ?? "")"
-        }
-        let ndSig: String
-        if let frozen = frozenNextDNS {
-            // У NextDNS догруженная страница двигает курсор `logCursor`,
-            // а живые вставки его не трогают.
-            ndSig = "\(frozen.count)|\(frozen.first?.liveKey ?? "")|c\(nextdns.logCursor ?? "-")"
-        } else {
-            ndSig = "\(nextdns.logs.count)|\(nextdns.logs.first?.liveKey ?? "")"
-        }
+        // v6.18: в замороженный ключ входит маркер хвоста — догруженные снизу
+        // старые страницы (`loadMoreQueryLog` / `loadMoreLogs` /
+        // `loadQueryLogDay`) сразу перестраивают ленту.
+        // v6.19: подпись замороженного источника совпадает с живой, пока
+        // видимый набор не изменился (см. `sourceSignature`) — заморозка на
+        // старте свайпа больше не пересобирает `List`.
+        let flintSig = Self.sourceSignature(frozenFlint, live: client.queryLog,
+                                            key: { $0.id })
+        let ndSig = Self.sourceSignature(frozenNextDNS, live: nextdns.logs,
+                                         key: { $0.liveKey })
         let street = client.streetDomains.first.map { "\($0.ts ?? 0)|\($0.domain)" } ?? ""
         let clients = client.streetClients
             .map { "\($0.id):\($0.isOnline ? 1 : 0):\($0.last_seen_ts ?? 0):\($0.paused == true || client.streetPausedIDs.contains($0.id) ? 1 : 0)" }
@@ -580,12 +608,8 @@ struct LogV5View: View {
             .joined(separator: ",")
         let filters = client.filtering?.filters?.count ?? 0
         let day = historyDay.map { "d\(Int($0.timeIntervalSince1970))" } ?? "live"
-        let dayLog: String
-        if let frozen = frozenDayLog {
-            dayLog = "\(frozen.count)|\(frozen.first?.id ?? "")|t\(client.dayLogItems.last?.id ?? "")"
-        } else {
-            dayLog = "\(client.dayLogItems.count)|\(client.dayLogItems.first?.id ?? "")"
-        }
+        let dayLog = Self.sourceSignature(frozenDayLog, live: client.dayLogItems,
+                                          key: { $0.id })
         // v6.15: история выбранного устройства (серверный фильтр client=<ip>)
         let devHist = client.deviceHistoryClient.isEmpty ? ""
             : "\(client.deviceHistoryClient)|\(client.deviceHistory.count)|\(client.deviceHistory.first?.id ?? "")|\(client.deviceHistoryDone ? 1 : 0)"
@@ -773,27 +797,126 @@ struct LogV5View: View {
 
     /// Сколько новых Live-событий накопилось за время «заморозки» — для
     /// пилюли «↑ N новых» над списком.
+    ///
+    /// v6.19: считаем только те новые записи, которые реально встали бы в
+    /// ленту по ТЕКУЩЕМУ виду — выбранное устройство, фильтр трафика
+    /// («Все / Только блокировки / Только разрешённые»), поиск и выбранный
+    /// день. Раньше счётчик суммировал весь срез живого массива до снимка
+    /// (все устройства и оба фильтра разом) и при «iPhone Ler» + «Только
+    /// разрешённые» показывал 6 чужих/заблокированных записей (IMG_1695).
+    /// NextDNS учитывается только для «Все устройства» и выбранного профиля
+    /// NextDNS; Flint 4 — только если не выбран профиль NextDNS.
     private var pendingNewCount: Int {
+        let picked = selectedDevice
+        // Профиль NextDNS: строки Flint 4 и «С улицы» в ленту не попадают.
+        let hidesFlint = picked?.kind == .nextdns
+        // Домашнее или уличное устройство: строки NextDNS в ленту не попадают.
+        let hidesNextDNS = picked != nil && picked?.kind != .nextdns
+
         var count = 0
-        if historyDay != nil {
-            if let frozen = frozenDayLog, let first = frozen.first?.id,
-               let idx = client.dayLogItems.firstIndex(where: { $0.id == first }) {
-                count += idx
-            }
-        } else if let frozen = frozenFlint {
-            if let first = frozen.first?.id,
-               let idx = client.queryLog.firstIndex(where: { $0.id == first }) {
-                count += idx
-            } else if frozen.isEmpty {
-                count += client.queryLog.count
+
+        // --- Flint 4: живая лента или журнал выбранного дня ---
+        // Как и `flintItems`: журнал дня — только когда он уже загружен
+        // именно за выбранный день, иначе лента живая (снимок).
+        if !hidesFlint {
+            let dayLoaded: Bool = {
+                guard let day = historyDay, let loaded = client.dayLogDay else { return false }
+                return Calendar.current.isDate(loaded, inSameDayAs: day)
+            }()
+            if dayLoaded {
+                if let frozen = frozenDayLog,
+                   let first = frozen.first?.id,
+                   let idx = client.dayLogItems.firstIndex(where: { $0.id == first }) {
+                    count += pendingFlintCount(in: client.dayLogItems[..<idx])
+                }
+            } else if let frozen = frozenFlint {
+                if let first = frozen.first?.id,
+                   let idx = client.queryLog.firstIndex(where: { $0.id == first }) {
+                    count += pendingFlintCount(in: client.queryLog[..<idx])
+                } else if frozen.isEmpty {
+                    count += pendingFlintCount(in: client.queryLog[...])
+                }
             }
         }
-        if let frozen = frozenNextDNS {
+
+        // --- NextDNS: только для «Все устройства» и выбранного профиля ---
+        if !hidesNextDNS, let frozen = frozenNextDNS {
+            let newSlice: ArraySlice<NextDNSLogItem>
             if let first = frozen.first?.liveKey,
                let idx = nextdns.logs.firstIndex(where: { $0.liveKey == first }) {
-                count += idx
+                newSlice = nextdns.logs[..<idx]
             } else if frozen.isEmpty {
-                count += nextdns.logs.count
+                newSlice = nextdns.logs[...]
+            } else {
+                newSlice = nextdns.logs[nextdns.logs.endIndex...]
+            }
+            for item in newSlice {
+                let name = V5JournalFeed.nextdnsDeviceName(item)
+                if pendingMatches(deviceID: "nextdns|\(name)",
+                                  device: item.displayDevice ?? item.clientIp ?? "—",
+                                  ip: item.clientIp,
+                                  domain: item.domain,
+                                  blocked: item.isBlocked,
+                                  date: item.date) {
+                    count += 1
+                }
+            }
+        }
+
+        return count
+    }
+
+    /// v6.19: подходит ли новая запись под текущий вид Журнала — те же
+    /// условия, что в `rebuildDerived` (устройство, фильтр трафика, поиск,
+    /// выбранный день), но по полям сырой записи, ещё не собранной в строку.
+    private func pendingMatches(deviceID: String, device: String, ip: String?,
+                                domain: String, blocked: Bool, date: Date?) -> Bool {
+        // Устройство — как `picked` в `rebuildDerived`: из ленты (`feed.devices`),
+        // а не из сырого deviceRaw, чтобы «пропавшее» устройство вело себя так же.
+        if let picked = selectedDevice, deviceID != picked.id { return false }
+        if !logFilter.matches(blocked: blocked) { return false }
+        if dateFilter != .all, !dateFilter.matches(date) { return false }
+        let q = search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if !q.isEmpty {
+            guard domain.lowercased().contains(q)
+                || device.lowercased().contains(q)
+                || (ip ?? "").contains(q) else { return false }
+        }
+        return true
+    }
+
+    /// v6.19: новые записи Flint 4 из среза живого массива — привязка
+    /// устройства та же, что в `V5JournalFeed.build` (обычный клиент →
+    /// `home|<ip>`, localhost → клиент с улицы или «локальные»), и проверка
+    /// текущим видом.
+    private func pendingFlintCount(in slice: ArraySlice<QueryLogItem>) -> Int {
+        guard !slice.isEmpty else { return 0 }
+        // Карта соединений с улицы нужна только для записей localhost —
+        // обычно их в новом срезе нет, и тогда она не строится.
+        var conns: [String: [(ts: Double, id: String)]]? = nil
+        if slice.contains(where: { V5JournalFeed.isLoopback($0.client) }) {
+            conns = V5JournalFeed.streetConnsByDomain(client.streetDomains)
+        }
+        var count = 0
+        for item in slice {
+            let deviceID: String
+            let device: String
+            let ip: String?
+            if V5JournalFeed.isLoopback(item.client) {
+                let resolved = V5JournalFeed.streetDevice(for: item, client: client,
+                                                         connsByDomain: conns ?? [:])
+                deviceID = resolved.id
+                device = resolved.name
+                ip = resolved.ip
+            } else {
+                deviceID = "home|\(item.client)"
+                device = client.displayName(for: item)
+                ip = item.client
+            }
+            if pendingMatches(deviceID: deviceID, device: device, ip: ip,
+                              domain: item.question.name, blocked: item.isBlocked,
+                              date: item.queryDate) {
+                count += 1
             }
         }
         return count
@@ -826,28 +949,50 @@ struct LogV5View: View {
         if scrollToTop { scrollToTopToken += 1 }
     }
 
+    /// v6.19: фаза прокрутки ленты (`.onScrollPhaseChange`, iOS 18+).
+    /// Пока пользователь листает (палец/инерция) — не размораживаем Live и
+    /// не вставляем новые строки: если он вернулся наверх, пока летел по
+    /// инерции, разморозка случится при переходе в `.idle`. Тап по пилюле
+    /// работает сразу — он размораживает и уводит к верху.
+    private func handleScrollPhase(_ active: Bool) {
+        if isScrollingActive == active { return }
+        isScrollingActive = active
+        guard !active else { return }
+        if isAtTop && isFrozen {
+            unfreezeLive(scrollToTop: false)
+        }
+    }
+
     /// Компактная пилюля «↑ N новых» над списком — только пока пользователь
     /// не наверху и в снимке накопились новые события.
+    /// v6.19: компактнее и в правом верхнем углу ленты (там только дата/время
+    /// первой строки) — по центру сверху она перекрывала имя домена (IMG_1695).
     private var newItemsPill: some View {
         Button {
             Haptics.tap()
             unfreezeLive(scrollToTop: true)
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: 4) {
                 Image(systemName: "arrow.up")
-                    .font(.system(size: 10, weight: .bold))
+                    .font(.system(size: 9.5, weight: .bold))
                 Text(verbatim: "\(pendingNewCount) новых")
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .monospacedDigit()
             }
             .foregroundStyle(.white)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
             .background(accent, in: Capsule())
-            .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
+            .overlay {
+                Capsule()
+                    .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.6)
+            }
+            .shadow(color: .black.opacity(0.16), radius: 4, y: 1.5)
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .padding(.top, 6)
+        .padding(.top, 8)
+        .padding(.trailing, 12)
         .accessibilityLabel("Показать новые события: \(pendingNewCount)")
     }
 
@@ -880,6 +1025,9 @@ struct LogV5View: View {
     /// v6.16: сигнатура меток маршрута для показанных доменов — меняется,
     /// только когда у домена ленты появилась/сменилась метка (DIRECT / узел).
     /// По ней `V5LogFeedList` понимает, что строки пора пересобрать.
+    /// v6.19: во время прокрутки отдаём последнюю применённую подпись —
+    /// пришедшие метки маршрута не дёргают `List` под пальцем; они применятся
+    /// при переходе в `.idle`.
     private var routeBadgeSignature: String {
         var hasher = Hasher()
         var matched = 0
@@ -890,7 +1038,12 @@ struct LogV5View: View {
                 hasher.combine(match.shortLabel ?? "")
             }
         }
-        return "\(matched)|\(hasher.finalize())"
+        let fresh = "\(matched)|\(hasher.finalize())"
+        if isScrollingActive {
+            return cache.routeBadgeSig.isEmpty ? fresh : cache.routeBadgeSig
+        }
+        if cache.routeBadgeSig != fresh { cache.routeBadgeSig = fresh }
+        return fresh
     }
 
     /// v6.16: готовый снимок низа ленты для `V5LogFeedList`.
@@ -1238,19 +1391,23 @@ struct LogV5View: View {
                     onLoadMore: { performLoadMore() },
                     onAutoLoad: { performLoadMore(auto: true) },
                     // v6.17: только булево состояние верха — без scrollOffset на кадр.
+                    // v6.19: пока идёт прокрутка (инерция), не размораживаем —
+                    // новые строки не встают под палец; разморозка в `.idle`.
                     onTopVisible: {
                         if !isAtTop { isAtTop = true }
-                        unfreezeLive(scrollToTop: false)
+                        if !isScrollingActive { unfreezeLive(scrollToTop: false) }
                     },
                     onTopHidden: {
                         if isAtTop { isAtTop = false }
                         freezeLiveIfNeeded()
-                    }
+                    },
+                    onScrollPhaseChange: handleScrollPhase
                 )
                 .equatable()
                 // v6.17: пилюля «↑ N новых» поверх верха ленты (не меняет
                 // геометрию списка, пока пользователь пролистан вниз).
-                .overlay(alignment: .top) {
+                // v6.19: в правом верхнем углу — не перекрывает домен (IMG_1695).
+                .overlay(alignment: .topTrailing) {
                     if !isAtTop && pendingNewCount > 0 {
                         newItemsPill
                             .transition(.opacity)
@@ -1838,6 +1995,30 @@ struct LogV5View: View {
     }
 }
 
+/// v6.19: фаза прокрутки ленты (iOS 18+). `onScrollPhaseChange` есть только
+/// с iOS 18, а приложение собирается под iOS 17 — на 17 модификатор просто
+/// не вешается, и экран работает как в 6.18.
+private struct V5ScrollPhaseObserver: ViewModifier {
+    let onChange: (Bool) -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollPhaseChange { _, newPhase in
+                switch newPhase {
+                case .tracking, .interacting, .decelerating:
+                    onChange(true)
+                case .idle, .animating:
+                    onChange(false)
+                @unknown default:
+                    onChange(false)
+                }
+            }
+        } else {
+            content
+        }
+    }
+}
+
 /// v6.16: сама лента Журнала в `List`, вынесенная в дочернюю `Equatable`-вьюху.
 /// Получает только готовые данные (`sections`, строки счётчика, снимок низа)
 /// и замыкания действий. Фоновый тик `AGHClient` (каждые 2 с) пересчитывает
@@ -1870,6 +2051,8 @@ private struct V5LogFeedList: View, Equatable {
     let onAutoLoad: () -> Void
     let onTopVisible: () -> Void
     let onTopHidden: () -> Void
+    /// v6.19: идёт ли сейчас прокрутка (`onScrollPhaseChange`, iOS 18+).
+    let onScrollPhaseChange: (Bool) -> Void
 
     static func == (lhs: V5LogFeedList, rhs: V5LogFeedList) -> Bool {
         lhs.sections == rhs.sections
@@ -2058,6 +2241,7 @@ private struct V5LogFeedList: View, Equatable {
                 }
             }
         }
+        .modifier(V5ScrollPhaseObserver(onChange: onScrollPhaseChange))
     }
 
     /// v6.14–6.16: строка ленты. Вёрстка в `V5LogRowContent` (Equatable) —
