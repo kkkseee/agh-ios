@@ -46,6 +46,19 @@ final class AGHClient: ObservableObject {
     @Published var queryLog: [QueryLogItem] = []
     @Published var queryLogOldest: String?
     @Published var isLoadingMoreLog = false
+    // MARK: v6.15: история выбранного устройства (серверный фильтр `client=<ip>`)
+    /// Для какого IP загружена история устройства.
+    @Published var deviceHistoryClient: String = ""
+    /// Записи истории выбранного устройства старше живой ленты.
+    @Published var deviceHistory: [QueryLogItem] = []
+    /// Курсор `before` следующей страницы истории устройства.
+    @Published var deviceHistoryOldest: String?
+    /// Сервер отдал `done` или пустую страницу — старее записей для устройства нет.
+    @Published var deviceHistoryDone = false
+    /// Идёт запрос истории устройства.
+    @Published var isLoadingDeviceHistory = false
+    /// Защита от гонки при быстрой смене устройства.
+    private var deviceHistoryToken = UUID()
     // MARK: v5.2.3: журнал за выбранный день
     /// День, за который догружен журнал AdGuard Home.
     @Published var dayLogDay: Date?
@@ -362,6 +375,70 @@ final class AGHClient: ObservableObject {
         }
         if let next = page.oldest, !next.isEmpty, next != queryLogOldest {
             self.queryLogOldest = next
+        }
+    }
+
+    // MARK: - v6.15: история выбранного устройства одним запросом
+
+    /// Первая загрузка истории домашнего устройства.
+    ///
+    /// Сервер (`/cgi-bin/qlog?action=older&client=<ip>`) отфильтровывает
+    /// `querylog.json` по IP прямо при чтении с конца, поэтому редкое
+    /// устройство (Yeelight Lamp) сразу получает все свои записи вплоть до
+    /// начала журнала (11 декабря) одним запросом, без десятков нажатий.
+    func loadDeviceHistory(ip: String, before: String? = nil) async {
+        let clean = ip.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        if deviceHistoryClient != clean {
+            deviceHistoryClient = clean
+            deviceHistory = []
+            deviceHistoryOldest = nil
+            deviceHistoryDone = false
+        }
+        let cursor = (before ?? queryLogOldest ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let start = cursor.isEmpty ? Self.aghTimestamp(Date()) : cursor
+        await fetchDeviceHistoryPage(ip: clean, before: start)
+    }
+
+    /// Следующая страница истории устройства (автодогрузка при прокрутке до низа).
+    /// Пустой ответ CGI или `done` ставит флаг «больше нет» для этого устройства.
+    func loadMoreDeviceHistory(ip: String) async {
+        let clean = ip.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        if deviceHistoryClient != clean {
+            await loadDeviceHistory(ip: clean, before: queryLogOldest)
+            return
+        }
+        guard !deviceHistoryDone else { return }
+        let cursor = (deviceHistoryOldest ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let start = cursor.isEmpty ? (queryLogOldest ?? Self.aghTimestamp(Date())) : cursor
+        await fetchDeviceHistoryPage(ip: clean, before: start)
+    }
+
+    /// Одна страница истории устройства: `client=<ip>`, до 500 записей.
+    /// Без `guard isLoadingDeviceHistory`: при быстрой смене устройства новый
+    /// запрос не ждёт старый, а ответ старого отбрасывает токен.
+    private func fetchDeviceHistoryPage(ip: String, before: String) async {
+        let token = UUID()
+        deviceHistoryToken = token
+        isLoadingDeviceHistory = true
+        defer { if deviceHistoryToken == token { isLoadingDeviceHistory = false } }
+        let path = "/cgi-bin/qlog?action=older&before=\(Self.queryEncoded(before))"
+            + "&limit=500&client=\(Self.queryEncoded(ip))"
+        guard let page = try? await routerGet(QLogPage.self, path, timeout: 45) else { return }
+        if deviceHistoryToken != token { return }
+        if page.ok == false { return }
+        let existingIDs = Set(self.deviceHistory.map { $0.id })
+        let fresh = page.data.filter { !existingIDs.contains($0.id) }
+        if !fresh.isEmpty {
+            self.deviceHistory.append(contentsOf: fresh)
+        }
+        if let next = page.oldest, !next.isEmpty {
+            self.deviceHistoryOldest = next
+        }
+        // v6.15: пустая страница или `done` от CGI — старее записей нет.
+        if page.done == true || page.data.isEmpty {
+            self.deviceHistoryDone = true
         }
     }
 

@@ -454,9 +454,34 @@ struct LogV5View: View {
         guard let day = historyDay,
               let loaded = client.dayLogDay,
               Calendar.current.isDate(loaded, inSameDayAs: day) else {
+            // v6.15: для выбранного домашнего устройства к живой ленте
+            // добавляется его история, загруженная серверным фильтром
+            // `client=<ip>` (вплоть до 11 декабря). Храним её отдельно
+            // от `client.queryLog`, чтобы не трогать ленту «Все устройства».
+            if let ip = homeDeviceIP, client.deviceHistoryClient == ip,
+               !client.deviceHistory.isEmpty {
+                let liveIDs = Set(client.queryLog.map { $0.id })
+                var merged = client.queryLog
+                merged.append(contentsOf: client.deviceHistory.filter { !liveIDs.contains($0.id) })
+                return merged
+            }
             return client.queryLog
         }
         return client.dayLogItems
+    }
+
+    /// v6.15: IP выбранного домашнего устройства (`home|192.168.8.106`).
+    /// Считаем из `deviceRaw`, а не из `selectedDevice`: `selectedDevice`
+    /// зависит от `feed`, а лента (`flintItems`) — от этого IP; так нет цикла.
+    private var homeDeviceIP: String? {
+        let raw = deviceRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard raw.hasPrefix("home|") else { return nil }
+        let ip = String(raw.dropFirst("home|".count)).trimmingCharacters(in: .whitespaces)
+        let parts = ip.split(separator: ".")
+        guard parts.count == 4,
+              parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy { $0.isNumber } }),
+              !V5JournalFeed.isLoopback(ip) else { return nil }
+        return ip
     }
 
     private var cacheKey: String {
@@ -474,6 +499,9 @@ struct LogV5View: View {
         let filters = client.filtering?.filters?.count ?? 0
         let day = historyDay.map { "d\(Int($0.timeIntervalSince1970))" } ?? "live"
         let dayLog = "\(client.dayLogItems.count)|\(client.dayLogItems.first?.id ?? "")"
+        // v6.15: история выбранного устройства (серверный фильтр client=<ip>)
+        let devHist = client.deviceHistoryClient.isEmpty ? ""
+            : "\(client.deviceHistoryClient)|\(client.deviceHistory.count)|\(client.deviceHistory.first?.id ?? "")|\(client.deviceHistoryDone ? 1 : 0)"
         // v5.3.1: имена с роутера и список онлайн-устройств. Без них ждали
         // новой записи в `queryLog`, чтобы лента и пикер перестали показывать
         // IP вместо имён.
@@ -482,7 +510,7 @@ struct LogV5View: View {
         let names = client.cachedDeviceNames.count + client.routerDeviceNames.count
         let namesPrint = client.deviceNamesFingerprint
         let online = client.onlineDevices.count
-        return "\(client.queryLog.count)|\(flint)|\(nextdns.logs.count)|\(nd)|\(client.streetDomains.count)|\(street)|\(clients)|\(filters)|\(day)|\(dayLog)|n\(names)|\(namesPrint)|o\(online)|p\(pausedHome)|\(tools.devices.count)"
+        return "\(client.queryLog.count)|\(flint)|\(nextdns.logs.count)|\(nd)|\(client.streetDomains.count)|\(street)|\(clients)|\(filters)|\(day)|\(dayLog)|h\(devHist)|n\(names)|\(namesPrint)|o\(online)|p\(pausedHome)|\(tools.devices.count)"
     }
 
     /// v6.14: пересчёт производных данных — только при смене сигнатуры.
@@ -627,6 +655,14 @@ struct LogV5View: View {
     /// Есть ли что догружать в живой ленте: показан весь лимит и журнал
     /// AdGuard Home ещё знает более старые записи.
     private var canLoadMore: Bool {
+        // v6.15: у выбранного домашнего устройства история тянется с роутера
+        // серверным фильтром `client=<ip>` (отдельный курсор). Пока история
+        // не загружена или сервер не сказал `done` — есть что догружать.
+        if let ip = homeDeviceIP {
+            if client.isLoadingDeviceHistory { return true }
+            if client.deviceHistoryClient != ip { return true }
+            return !client.deviceHistoryDone
+        }
         // Курсор есть — в журнале AdGuard Home ещё остались более старые записи.
         guard !(client.queryLogOldest ?? "").isEmpty else { return false }
         // v5.3.0: у выбранного домашнего или уличного устройства в списке только
@@ -655,8 +691,11 @@ struct LogV5View: View {
         var flintDay = false
         /// Следующая страница профиля NextDNS по курсору.
         var nextdns = false
+        /// v6.15: история выбранного устройства исчерпана — внизу подпись,
+        /// без кнопки и без маячка автодогрузки.
+        var deviceDone = false
 
-        var isEmpty: Bool { !flint && !flintDay && !nextdns }
+        var isEmpty: Bool { !flint && !flintDay && !nextdns && !deviceDone }
     }
 
     private var loadMoreState: LoadMoreState {
@@ -667,6 +706,12 @@ struct LogV5View: View {
         if kind != .nextdns {
             if historyDay != nil {
                 state.flintDay = canLoadDeeper || client.isLoadingDayLog
+            } else if let ip = homeDeviceIP,
+                      client.deviceHistoryClient == ip,
+                      client.deviceHistoryDone,
+                      !client.isLoadingDeviceHistory {
+                // v6.15: вся история устройства загружена — честная подпись.
+                state.deviceDone = true
             } else {
                 state.flint = canLoadMore
             }
@@ -683,13 +728,16 @@ struct LogV5View: View {
     private var isLoadingMore: Bool {
         if isLoadingPage { return true }
         let state = loadMoreState
-        return (state.flint && client.isLoadingMoreLog)
+        return (state.flint && (client.isLoadingMoreLog || client.isLoadingDeviceHistory))
             || (state.flintDay && client.isLoadingDayLog)
             || (state.nextdns && nextdns.isLoadingLogs)
     }
 
     private var loadMoreTitle: String {
-        if isLoadingMore { return "Загружаю…" }
+        if isLoadingMore {
+            // v6.15: для устройства — честный статус первичной загрузки.
+            return homeDeviceIP != nil ? "Загружаю историю…" : "Загружаю…"
+        }
         let state = loadMoreState
         if state.nextdns && (state.flint || state.flintDay) { return "Загрузить ещё" }
         if state.nextdns { return "Загрузить ещё из NextDNS" }
@@ -703,10 +751,13 @@ struct LogV5View: View {
 
     private var loadMoreCaption: String? {
         let state = loadMoreState
+        if state.deviceDone {
+            return rows.count == 1 ? "1 событие" : "\(rows.count) событий"
+        }
         if state.flint {
             // v6.14: честное число по текущему виду (устройство/фильтр/поиск),
             // а не «9 из 16726» — раньше здесь был общий счёт по всем
-            // устройствам.
+            // устройствам. v6.15: для устройства это «N из M» по его истории.
             let total = derived.matchingCount
             if total > rows.count { return "\(rows.count) из \(total)" }
             return "\(total) загружено"
@@ -738,7 +789,7 @@ struct LogV5View: View {
     /// реальный доход до конца заполненного списка.
     private func performLoadMore(auto: Bool = false) {
         let state = loadMoreState
-        guard !state.isEmpty, !isLoadingMore, !isLoadingPage else { return }
+        guard !state.isEmpty, !state.deviceDone, !isLoadingMore, !isLoadingPage else { return }
         if auto {
             guard autoLoadEligible else { return }
             guard emptyAutoPages < 3, autoPagesRun < 8 else { return }
@@ -753,7 +804,14 @@ struct LogV5View: View {
         if state.nextdns && selectedDevice == nil { visibleLimit += 150 }
         let shownBefore = rows.count
         Task {
-            if state.flint { await client.loadMoreQueryLog() }
+            if state.flint {
+                if let ip = homeDeviceIP {
+                    // v6.15: страница истории устройства серверным фильтром.
+                    await client.loadMoreDeviceHistory(ip: ip)
+                } else {
+                    await client.loadMoreQueryLog()
+                }
+            }
             if state.flintDay, let day = historyDay {
                 await client.loadQueryLogDay(day, maxItems: client.dayLogLoaded + 1500)
             }
@@ -770,6 +828,14 @@ struct LogV5View: View {
             isLoadingPage = false
             pageTick += 1
         }
+    }
+
+    /// v6.15: выбрано домашнее устройство — сразу одним запросом тянем его
+    /// историю с роутера (`client=<ip>`), вплоть до 11 декабря.
+    private func ensureDeviceHistory() {
+        guard let ip = homeDeviceIP else { return }
+        guard client.deviceHistoryClient != ip else { return }
+        Task { await client.loadDeviceHistory(ip: ip, before: client.queryLogOldest) }
     }
 
     /// Сброс автодогрузки: смена устройства, фильтра, дня, поиска и ручное
@@ -933,6 +999,24 @@ struct LogV5View: View {
                         }
 
                         if !loadMoreState.isEmpty {
+                            if loadMoreState.deviceDone {
+                                // v6.15: история устройства исчерпана — честная
+                                // подпись без кнопки и без маячка автодогрузки.
+                                HStack(spacing: 6) {
+                                    Image(systemName: "checkmark.circle")
+                                        .font(.system(size: 12, weight: .semibold))
+                                    Text("Вся история загружена")
+                                        .font(.system(size: 12, weight: .semibold))
+                                    Spacer(minLength: 0)
+                                    if let caption = loadMoreCaption {
+                                        Text(caption)
+                                            .font(.system(size: 10).monospacedDigit())
+                                    }
+                                }
+                                .foregroundStyle(.secondary)
+                                .listRowBackground(Color.clear)
+                                .listRowSeparator(.hidden)
+                            } else {
                             // Маячок автодогрузки: пока он на экране (прокрутка
                             // дошла до низа заполненного списка), история
                             // подтягивается сама — строго по одной странице.
@@ -966,6 +1050,7 @@ struct LogV5View: View {
                             }
                             .buttonStyle(.plain)
                             .disabled(isLoadingMore)
+                            }
                         }
                     }
                 }
@@ -1049,6 +1134,12 @@ struct LogV5View: View {
                         await client.refreshOnlineDevices()
                         if tools.devices.isEmpty { await tools.loadDevices() }
                     }
+                    // v6.15: если в Журнале уже выбрано домашнее устройство
+                    // (сохранено в AppStorage), сразу тянем его историю
+                    // серверным фильтром client=<ip> — вплоть до 11 декабря.
+                    if let ip = homeDeviceIP, client.deviceHistoryClient != ip {
+                        await client.loadDeviceHistory(ip: ip, before: client.queryLogOldest)
+                    }
                     lastTick = Date()
 
                     guard isLive, scenePhase == .active else { return }
@@ -1121,6 +1212,9 @@ struct LogV5View: View {
                 .onChange(of: deviceRaw) { _, _ in
                     visibleLimit = 400
                     resetAutoLoad()
+                    // v6.15: выбрано домашнее устройство — сразу подгружаем
+                    // его историю (1 запрос с client=<ip>).
+                    ensureDeviceHistory()
                 }
                 .onChange(of: logFilter) { _, _ in
                     visibleLimit = 400
