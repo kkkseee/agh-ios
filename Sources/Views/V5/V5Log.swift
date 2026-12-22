@@ -509,7 +509,9 @@ struct LogV5View: View {
             // v6.17: при «заморозке» Live-вставки живая лента берётся из
             // снимка на момент прокрутки вниз — новые события не встают в
             // начало списка, пока пользователь не вернётся наверх.
-            let live = frozenFlint ?? client.queryLog
+            // v6.18: снимок + догруженный НИЖЕ него хвост — старые страницы
+            // истории (`loadMoreQueryLog`) видны сразу, без разморозки.
+            let live = frozenFlintWithTail
             // v6.15: для выбранного домашнего устройства к живой ленте
             // добавляется его история, загруженная серверным фильтром
             // `client=<ip>` (вплоть до 11 декабря). Храним её отдельно
@@ -523,7 +525,9 @@ struct LogV5View: View {
             }
             return live
         }
-        return frozenDayLog ?? client.dayLogItems
+        // v6.18: журнал дня тоже «снимок + догруженный хвост»: следующая
+        // страница `loadQueryLogDay` сразу видна, даже пока лента заморожена.
+        return frozenDayLogWithTail
     }
 
     /// v6.15: IP выбранного домашнего устройства (`home|192.168.8.106`).
@@ -543,10 +547,28 @@ struct LogV5View: View {
     private var cacheKey: String {
         // v6.17: при «заморозке» ключ считается по снимку — новые Live-события
         // не пересобирают ленту (только копятся в счётчике «↑ N новых»).
-        let flintList = frozenFlint ?? client.queryLog
-        let ndList = frozenNextDNS ?? nextdns.logs
-        let flint = flintList.first?.id ?? ""
-        let nd = ndList.first?.liveKey ?? ""
+        // v6.18: у «замороженного» источника в ключ входит ещё и маркер
+        // хвоста — последняя запись живого массива. Догруженные снизу старые
+        // страницы (`loadMoreQueryLog` / `loadMoreLogs` / `loadQueryLogDay`)
+        // меняют этот маркер и сразу перестраивают ленту, а новые Live-события
+        // сверху в хвост не попадают — заморозка по-прежнему не дёргает список.
+        let flintSig: String
+        if let frozen = frozenFlint {
+            // Хвост догруженных старых страниц виден по последней записи
+            // живого массива (новые Live-события сверху её не меняют).
+            let tail = client.queryLog.count > frozen.count ? (client.queryLog.last?.id ?? "") : ""
+            flintSig = "\(frozen.count)|\(frozen.first?.id ?? "")|t\(tail)"
+        } else {
+            flintSig = "\(client.queryLog.count)|\(client.queryLog.first?.id ?? "")"
+        }
+        let ndSig: String
+        if let frozen = frozenNextDNS {
+            // У NextDNS догруженная страница двигает курсор `logCursor`,
+            // а живые вставки его не трогают.
+            ndSig = "\(frozen.count)|\(frozen.first?.liveKey ?? "")|c\(nextdns.logCursor ?? "-")"
+        } else {
+            ndSig = "\(nextdns.logs.count)|\(nextdns.logs.first?.liveKey ?? "")"
+        }
         let street = client.streetDomains.first.map { "\($0.ts ?? 0)|\($0.domain)" } ?? ""
         let clients = client.streetClients
             .map { "\($0.id):\($0.isOnline ? 1 : 0):\($0.last_seen_ts ?? 0):\($0.paused == true || client.streetPausedIDs.contains($0.id) ? 1 : 0)" }
@@ -558,8 +580,12 @@ struct LogV5View: View {
             .joined(separator: ",")
         let filters = client.filtering?.filters?.count ?? 0
         let day = historyDay.map { "d\(Int($0.timeIntervalSince1970))" } ?? "live"
-        let dayLogItems = frozenDayLog ?? client.dayLogItems
-        let dayLog = "\(dayLogItems.count)|\(dayLogItems.first?.id ?? "")"
+        let dayLog: String
+        if let frozen = frozenDayLog {
+            dayLog = "\(frozen.count)|\(frozen.first?.id ?? "")|t\(client.dayLogItems.last?.id ?? "")"
+        } else {
+            dayLog = "\(client.dayLogItems.count)|\(client.dayLogItems.first?.id ?? "")"
+        }
         // v6.15: история выбранного устройства (серверный фильтр client=<ip>)
         let devHist = client.deviceHistoryClient.isEmpty ? ""
             : "\(client.deviceHistoryClient)|\(client.deviceHistory.count)|\(client.deviceHistory.first?.id ?? "")|\(client.deviceHistoryDone ? 1 : 0)"
@@ -571,7 +597,7 @@ struct LogV5View: View {
         let names = client.cachedDeviceNames.count + client.routerDeviceNames.count
         let namesPrint = client.deviceNamesFingerprint
         let online = client.onlineDevices.count
-        return "\(flintList.count)|\(flint)|\(ndList.count)|\(nd)|\(client.streetDomains.count)|\(street)|\(clients)|\(filters)|\(day)|\(dayLog)|h\(devHist)|n\(names)|\(namesPrint)|o\(online)|p\(pausedHome)|\(tools.devices.count)"
+        return "\(flintSig)|\(ndSig)|\(client.streetDomains.count)|\(street)|\(clients)|\(filters)|\(day)|\(dayLog)|h\(devHist)|n\(names)|\(namesPrint)|o\(online)|p\(pausedHome)|\(tools.devices.count)"
     }
 
     /// v6.14: пересчёт производных данных — только при смене сигнатуры.
@@ -588,7 +614,7 @@ struct LogV5View: View {
             store.flintContext = flintCtx
         }
         let built = V5JournalFeed.build(client: client, tools: tools, nextdns: nextdns,
-                                        flint: flintItems, nextdnsLogs: frozenNextDNS,
+                                        flint: flintItems, nextdnsLogs: frozenNextDNSWithTail,
                                         rowCache: &store.rowCache)
         store.feed = built
 
@@ -703,12 +729,57 @@ struct LogV5View: View {
         frozenFlint != nil || frozenNextDNS != nil || frozenDayLog != nil
     }
 
+    // MARK: - v6.18: «снимок + догруженный хвост»
+
+    /// Замороженная лента Flint 4: снимок на момент ухода с верха + всё, что
+    /// догружено в `client.queryLog` НИЖЕ снимка (старые страницы истории).
+    /// Новые Live-события сверху (выше первой записи снимка) не видны, пока
+    /// пользователь не вернётся наверх.
+    private var frozenFlintWithTail: [QueryLogItem] {
+        guard let frozen = frozenFlint else { return client.queryLog }
+        return Self.frozenWithTail(frozen, live: client.queryLog, key: { $0.id })
+    }
+
+    private var frozenNextDNSWithTail: [NextDNSLogItem] {
+        guard let frozen = frozenNextDNS else { return nextdns.logs }
+        return Self.frozenWithTail(frozen, live: nextdns.logs, key: { $0.liveKey })
+    }
+
+    private var frozenDayLogWithTail: [QueryLogItem] {
+        guard let frozen = frozenDayLog else { return client.dayLogItems }
+        return Self.frozenWithTail(frozen, live: client.dayLogItems, key: { $0.id })
+    }
+
+    /// v6.18: снимок + записи живого массива, лежащие НИЖЕ последней записи
+    /// снимка (догруженные старые страницы). Живые записи выше первой записи
+    /// снимка (новые Live-события) остаются скрытыми до разморозки.
+    /// Если снимок пуст или его последняя запись уже выпала из живого массива
+    /// (журнал перезаписан) — показываем только снимок, как в 6.17.
+    private static func frozenWithTail<T>(_ frozen: [T], live: [T],
+                                          key: (T) -> String) -> [T] {
+        guard let lastKey = frozen.last.map(key),
+              let anchor = live.lastIndex(where: { key($0) == lastKey }) else {
+            return frozen
+        }
+        let start = live.index(after: anchor)
+        guard start < live.endIndex else { return frozen }
+        var known = Set(frozen.map(key))
+        var result = frozen
+        for item in live[start...] where known.insert(key(item)).inserted {
+            result.append(item)
+        }
+        return result
+    }
+
     /// Сколько новых Live-событий накопилось за время «заморозки» — для
     /// пилюли «↑ N новых» над списком.
     private var pendingNewCount: Int {
         var count = 0
-        if let frozen = frozenDayLog, let first = frozen.first?.id {
-            if let idx = client.dayLogItems.firstIndex(where: { $0.id == first }) { count += idx }
+        if historyDay != nil {
+            if let frozen = frozenDayLog, let first = frozen.first?.id,
+               let idx = client.dayLogItems.firstIndex(where: { $0.id == first }) {
+                count += idx
+            }
         } else if let frozen = frozenFlint {
             if let first = frozen.first?.id,
                let idx = client.queryLog.firstIndex(where: { $0.id == first }) {
@@ -735,7 +806,10 @@ struct LogV5View: View {
         guard !isFrozen else { return }
         frozenFlint = client.queryLog
         frozenNextDNS = nextdns.logs
-        if !client.dayLogItems.isEmpty { frozenDayLog = client.dayLogItems }
+        // v6.18: журнал дня замораживаем только когда он реально на экране —
+        // иначе оставшийся с прошлой даты `dayLogItems` перебивал бы счётчик
+        // «↑ N новых» и лишний раз считался «замороженным».
+        if historyDay != nil, !client.dayLogItems.isEmpty { frozenDayLog = client.dayLogItems }
     }
 
     /// Разморозка: накопленные строки встают в начало ленты разом, без
@@ -857,7 +931,10 @@ struct LogV5View: View {
         // iPhone My застревал на 329 событиях, хотя история в журнале на SSD
         // была. Для устройства догружаем, пока AGH отдаёт курсор.
         if let selectedDevice, selectedDevice.kind != .nextdns { return true }
-        return rows.count >= visibleLimit
+        // v6.18: у «Все устройства» с фильтром/поиском строк тоже меньше
+        // visibleLimit (354 < 400) — при наличии курсора догрузка доступна,
+        // а от бесконечного цикла страхуют счётчики автодогрузки.
+        return true
     }
 
     /// Для выбранного дня — есть ли ещё история в журнале AdGuard Home.
@@ -953,14 +1030,31 @@ struct LogV5View: View {
         return nil
     }
 
-    /// v6.14: автодогрузка работает только когда список реально заполнен
-    /// (или это NextDNS): короткий список выбранного устройства (9 событий
-    /// Yeelight Lamp) больше не тянет всю историю роутера сам — старую
-    /// страницу добавит только ручной тап «Показать ещё 500».
+    /// v6.14: автодогрузка не запускается на пустом экране до первичной
+    /// загрузки. v6.18: проверка `rows.count >= visibleLimit` убрана — при
+    /// выбранном устройстве или фильтре («Только разрешённые» — 354 строки,
+    /// поиск) строк всегда меньше лимита, и автодогрузка намертво вставала
+    /// (а кнопки «Показать ещё 500» с 6.17 нет). Теперь достаточно, чтобы
+    /// источник не был исчерпан, первичная загрузка не шла и в источнике уже
+    /// были загруженные данные; от бесконечного цикла страхуют
+    /// `emptyAutoPages < 3` и `autoPagesRun < 40` в `performLoadMore`.
     private var autoLoadEligible: Bool {
         let state = loadMoreState
-        if state.flint { return rows.count >= visibleLimit }
-        if state.flintDay { return rows.count >= 40 }
+        if state.flint {
+            if state.deviceDone || client.isLoadingDeviceHistory || client.isLoadingMoreLog { return false }
+            if let ip = homeDeviceIP {
+                // История устройства грузится своим курсором `client=<ip>`:
+                // не стартуем, пока первичная загрузка ещё идёт.
+                guard client.deviceHistoryClient == ip else { return false }
+                return !client.deviceHistory.isEmpty || !client.queryLog.isEmpty
+                    || !rows.isEmpty || !daySections.isEmpty
+            }
+            return !client.queryLog.isEmpty || !rows.isEmpty || !daySections.isEmpty
+        }
+        if state.flintDay {
+            guard historyDay != nil, !client.isLoadingDayLog else { return false }
+            return !client.dayLogItems.isEmpty || !rows.isEmpty || !daySections.isEmpty
+        }
         if state.nextdns { return true }
         return false
     }
