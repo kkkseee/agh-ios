@@ -13,6 +13,10 @@ import Network
 // v6.22: переключатель транспорта WS (по умолчанию) / XHTTP и честная
 // 4-этапная проверка (TCP :443 → TLS + /cdn-cgi/trace с colo → WS Upgrade 101
 // или HTTP-проба xh-… → 256 КБ с того же IP + скорость КБ/с).
+// v6.23: WS проверяется по-настоящему сквозным тестом VLESS-внутри-WebSocket
+// (TCP → TLS с SNI из cf_ips → WS Upgrade 101 → VLESS v0 + 512 КБ через туннель
+// Flint 4; без прямых походов на speed.cloudflare.com) — статус
+// «Жив (VLESS + 512 КБ)», пинг = TTFB внутри VLESS и КБ/с. XHTTP — прежний тест.
 import SwiftUI
 import UIKit
 import Network
@@ -47,10 +51,10 @@ struct CloudflareIPView: View {
     private var sniPhrase: String { sniHost.isEmpty ? "туннеля" : "«\(sniHost)»" }
     private var sniLabel: String { sniHost.isEmpty ? "туннеля" : sniHost }
 
-    /// Ключ синхронизации с роутером: транспорт, адреса базового списка и SNI/путь.
+    /// Ключ синхронизации с роутером: транспорт, адреса базового списка, SNI/путь и UUID.
     private var syncKey: String {
         [transport.rawValue, response?.host ?? "", response?.sni ?? "", response?.path ?? "",
-         response?.ts ?? "", edges.map(\.ip).joined(separator: ",")].joined(separator: "|")
+         response?.uuid ?? "", response?.ts ?? "", edges.map(\.ip).joined(separator: ",")].joined(separator: "|")
     }
 
     var body: some View {
@@ -195,7 +199,9 @@ struct CloudflareIPView: View {
                     .font(.system(size: 11.5, weight: .semibold))
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text("4 этапа на каждый IP, напрямую с этого iPhone: 1) TCP :443 за 2 с; 2) настоящий TLS с SNI \(sniPhrase) + GET /cdn-cgi/trace — нужен HTTP 200 и colo (FRA, ARN, DME…); 3) \(transport == .ws ? "WebSocket Upgrade на путь WS — нужен HTTP 101 от xray_sr (\(sniHost))" : "HTTP-проба на путь xh-… — живой ответ xray без сброса/заморозки"); 4) скачивание 256 КБ с того же IP — отсекает заморозку ТСПУ на ~16–100 КБ и даёт реальную скорость КБ/с.")
+            Text(transport == .ws
+                 ? "3 этапа на каждый IP, напрямую с этого iPhone: 1) TCP :443 за 2 с + настоящий TLS с SNI \(sniPhrase); 2) WebSocket Upgrade на путь WS — нужен HTTP 101 от xray_sr; 3) прямо в этом же WebSocket — VLESS-запрос (UUID из ответа роутера, только в памяти) к speed.cloudflare.com:80 и ≥ 512 КБ через туннель Flint 4: пинг = TTFB внутри VLESS и реальная скорость КБ/с. Снаружи виден только \(sniLabel)."
+                 : "4 этапа на каждый IP, напрямую с этого iPhone: 1) TCP :443 за 2 с; 2) настоящий TLS с SNI \(sniPhrase) + GET /cdn-cgi/trace — нужен HTTP 200 и colo (FRA, ARN, DME…); 3) HTTP-проба на путь xh-… — живой ответ xray без сброса/заморозки; 4) скачивание 256 КБ с того же IP — отсекает заморозку ТСПУ на ~16–100 КБ и даёт реальную скорость КБ/с.")
                 .font(.system(size: 9.5))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -415,8 +421,8 @@ struct CloudflareIPView: View {
 
     private var scanInfoText: String {
         let stages = transport == .ws
-            ? "Проверка: TCP :443 → TLS + /cdn-cgi/trace (colo) → WebSocket Upgrade 101 → 256 КБ."
-            : "Проверка: TCP :443 → TLS + /cdn-cgi/trace (colo) → HTTP-проба xh-… → 256 КБ."
+            ? "Проверка: TCP :443 → TLS (SNI из cf_ips) → WebSocket Upgrade 101 → VLESS + 512 КБ внутри WebSocket."
+            : "Проверка (XHTTP): TCP :443 → TLS + /cdn-cgi/trace (colo) → HTTP-проба xh-… → 256 КБ."
         switch mode {
         case .fast:
             return "\(stages) Быстрый скан: 50 случайных IP. 5 приоритетных подсетей с форумов (141.101.183.0/24, 8.6.112.0/24, 8.47.69.0/24, 162.159.192.0/24, 162.159.195.0/24) идут первыми, остальные — равномерно по всем 15 официальным блокам Cloudflare."
@@ -515,6 +521,7 @@ struct CloudflareIPView: View {
     }
 
     private func aliveLatency(_ entry: CloudflareScanEntry) -> String {
+        if let ms = entry.ttfbMs { return "жив · TTFB \(ms) мс" }
         if let ms = entry.tcpMs { return "жив · \(ms) мс" }
         return "жив"
     }
@@ -533,6 +540,7 @@ struct CloudflareIPView: View {
         } else if let code = entry.httpCode, code != 200 {
             parts.append("trace HTTP \(code)")
         }
+        if transport == .ws, let ttfb = entry.ttfbMs { parts.append("TTFB \(ttfb) мс") }
         if entry.bytes > 0 {
             parts.append(entry.bytes >= 1024 ? "\(entry.bytes / 1024) КБ" : "\(entry.bytes) Б")
         }
@@ -540,7 +548,8 @@ struct CloudflareIPView: View {
             parts.append(String(format: "%.0f КБ/с", speed))
         }
         if let detail = entry.errorDetail,
-           entry.status == .tlsOnly || entry.status == .frozen || entry.status == .tlsError || entry.status == .wsError {
+           entry.status == .tlsOnly || entry.status == .frozen || entry.status == .tlsError
+            || entry.status == .wsError || entry.status == .vlessError || entry.status == .wsOnly {
             parts.append(detail)
         }
         return parts.joined(separator: " · ")
@@ -555,8 +564,8 @@ struct CloudflareIPView: View {
                     .foregroundStyle(.tertiary)
             case .checking:
                 ProgressView().controlSize(.mini)
-            case .aliveWS, .alive:
-                if let ms = entry.tcpMs {
+            case .aliveVLESS, .alive:
+                if let ms = entry.ttfbMs ?? entry.tcpMs {
                     msBadge(ms, fastest: entry.ip == scan.bestAliveIP, tint: .green)
                 }
                 Text(entry.status.label)
@@ -564,8 +573,8 @@ struct CloudflareIPView: View {
                     .foregroundStyle(.green)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
-            case .tlsOnly:
-                if let ms = entry.tcpMs {
+            case .wsOnly, .tlsOnly:
+                if let ms = entry.ttfbMs ?? entry.tcpMs {
                     msBadge(ms, fastest: false, tint: .orange)
                 }
                 Text(entry.status.label)
@@ -577,7 +586,7 @@ struct CloudflareIPView: View {
                 Text(entry.status.label)
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.red)
-            case .wsError:
+            case .wsError, .vlessError:
                 Text(entry.status.label)
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.red)
@@ -743,7 +752,9 @@ struct CloudflareIPView: View {
     // MARK: - примечание
 
     private var noteText: some View {
-        Text("Проверка идёт напрямую с этого iPhone к выбранному IP (без роутера). Этап 1 — TCP :443 (2 с). Этап 2 — TLS с SNI \(sniLabel) + GET /cdn-cgi/trace (нужен HTTP 200 и colo). Этап 3 — \(transport == .ws ? "WebSocket Upgrade на путь WS (ждём HTTP 101 от xray_sr)" : "HTTP-проба на путь xh-… (ответ xray без заморозки)"). Этап 4 — 256 КБ с того же IP и скорость КБ/с. Ссылка vless:// собирается из шаблона с роутера — UUID и путь в приложении не хранятся.")
+        Text(transport == .ws
+             ? "Проверка идёт напрямую с этого iPhone к выбранному IP (без роутера). Этап 1 — TCP :443 (2 с) и настоящий TLS с SNI \(sniLabel). Этап 2 — WebSocket Upgrade на путь WS (ждём HTTP 101 от xray_sr через туннель). Этап 3 — прямо в этом же WebSocket — минимальный VLESS-запрос (UUID из ответа роутера, только в памяти) и ≥ 512 КБ с speed.cloudflare.com:80 через туннель Flint 4: TTFB внутри VLESS и КБ/с. Снаружи ТСПУ видит только \(sniLabel). Ссылка vless:// собирается из шаблона с роутера — UUID и путь в приложении не хранятся."
+             : "Проверка (XHTTP) идёт напрямую с этого iPhone к выбранному IP (без роутера). Этап 1 — TCP :443 (2 с). Этап 2 — TLS с SNI \(sniLabel) + GET /cdn-cgi/trace (нужен HTTP 200 и colo). Этап 3 — HTTP-проба на путь xh-… (ответ xray без заморозки). Этап 4 — 256 КБ с того же IP и скорость КБ/с. Ссылка vless:// собирается из шаблона с роутера — UUID и путь в приложении не хранятся.")
             .font(.system(size: 10))
             .foregroundStyle(.tertiary)
             .multilineTextAlignment(.leading)
@@ -794,7 +805,8 @@ struct CloudflareIPView: View {
         guard let r = response else { return }
         let sni = r.sni ?? r.host ?? ""
         let host = r.host ?? sni
-        scan.configure(transport: transport, sni: sni, host: host, path: r.path ?? "/")
+        let uuid = r.uuid ?? CloudflareLinkBuilder.uuid(response: r, primary: nil) ?? ""
+        scan.configure(transport: transport, sni: sni, host: host, path: r.path ?? "/", uuid: uuid)
         scan.setBase(edges)
     }
 

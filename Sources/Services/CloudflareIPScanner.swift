@@ -3,22 +3,24 @@ import Combine
 import Network
 import Security
 
-// MARK: - v6.22: честный 4-этапный сканер живых адресов Cloudflare (WS + XHTTP)
+// MARK: - v6.23: сквозной VLESS-внутри-WebSocket сканер живых адресов Cloudflare
 //
-// ТСПУ на московском LTE пропускает TCP-рукопожатие к Cloudflare (поэтому
-// TCP-пинг показывает красивые 65 мс), но замораживает поток после ~16–100 КБ
-// внутри TLS. Поэтому у каждого адреса четыре этапа:
-//   1) TCP :443 (таймаут 2 с);
-//   2) настоящий TLS с SNI выбранного профиля (WS или XHTTP — параметры
-//      приходят с роутера в `/cgi-bin/cf_ips?transport=…`) + GET
-//      `https://<sni>/cdn-cgi/trace` → обязательный HTTP 200 и `colo` (FRA/ARN/DME);
-//   3) для WS — настоящий WebSocket Upgrade на путь WS (`Sec-WebSocket-Key`,
-//      `Sec-WebSocket-Version: 13`) → ждём `HTTP 101 Switching Protocols` от
-//      xray_sr через туннель (не заглушку Cloudflare); для XHTTP — HTTP-проба
-//      на путь `xh-…`: живой ответ от xray без сброса/заморозки;
-//   4) скачивание 256 КБ (`speed.cloudflare.com/__down?bytes=262144`) через тот
-//      же IP — отсекает заморозку на ~16–100 КБ и даёт реальную скорость КБ/с.
-// Всё строго на фоне (Task group, ≤ 5 параллельных проверок), таймауты 2–5 с.
+// ТСПУ на московском LTE пропускает TCP-рукопожатие к Cloudflare, поэтому
+// у адреса для WS всего три честных этапа (и ни одного похода на
+// speed.cloudflare.com напрямую — всё внутри туннеля Flint 4):
+//   1) TCP :443 (таймаут 2 с) + настоящий TLS с SNI = host из `cf_ips`
+//      (домен приходит с роутера в ответе `cf_ips`, в исходниках его нет);
+//   2) настоящий WebSocket Upgrade (`HTTP 101`) на путь из `cf_ips` (/ws-sr)
+//      с `Sec-WebSocket-Key`, `Sec-WebSocket-Version: 13`, `Host` → 101 значит,
+//      что запрос дошёл до xray_sr через туннель;
+//   3) прямо в этом же открытом WebSocket (RFC 6455 masked client frames)
+//      минимальный VLESS v0 заголовок (UUID из ответа `cf_ips` в памяти,
+//      TCP, domain `speed.cloudflare.com`:80) + HTTP `GET /__down?bytes=524288`:
+//      xray_sr отвечает VLESS `[0x00, 0x00]` и ≥ 512 КБ тела — статус
+//      «Жив (VLESS + 512 КБ)», пинг = TTFB внутри VLESS и КБ/с.
+// Для XHTTP остаётся прежний 4-этапный тест (TCP → TLS /cdn-cgi/trace →
+// HTTP-проба → 256 КБ) — там путь напрямую, без VLESS-заголовка.
+// Всё строго на фоне (Task group, ≤ 5 параллельных проверок).
 
 /// Транспорт туннеля «с улицы»: WS (стабильный, по умолчанию) или XHTTP.
 enum CloudflareTransport: String, CaseIterable, Identifiable, Sendable {
@@ -34,9 +36,11 @@ enum CloudflareTransport: String, CaseIterable, Identifiable, Sendable {
 enum CloudflareIPStatus: Equatable, Sendable {
     case idle              // ещё не проверялся
     case checking          // проверяется прямо сейчас
-    case aliveWS           // «Жив (WS 101 + 256 КБ)»
-    case alive             // «Жив (TLS + 256 КБ)»
-    case tlsOnly           // «TLS ок (заморозка <256 КБ)»
+    case aliveVLESS        // WS: «Жив (VLESS + 512 КБ)»
+    case wsOnly            // WS: «WS ок (заморозка <512 КБ)»
+    case vlessError        // WS: «Ошибка VLESS»
+    case alive             // XHTTP: «Жив (TLS + 256 КБ)»
+    case tlsOnly           // XHTTP: «TLS ок (заморозка <256 КБ)»
     case frozen            // «Заморозка ТСПУ»
     case wsError           // «Ошибка WS»
     case tcpTimeout        // «Таймаут TCP»
@@ -46,7 +50,9 @@ enum CloudflareIPStatus: Equatable, Sendable {
         switch self {
         case .idle: return "ожидает"
         case .checking: return "проверяется…"
-        case .aliveWS: return "Жив (WS 101 + 256 КБ)"
+        case .aliveVLESS: return "Жив (VLESS + 512 КБ)"
+        case .wsOnly: return "WS ок (заморозка <512 КБ)"
+        case .vlessError: return "Ошибка VLESS"
         case .alive: return "Жив (TLS + 256 КБ)"
         case .tlsOnly: return "TLS ок (заморозка <256 КБ)"
         case .frozen: return "Заморозка ТСПУ"
@@ -56,8 +62,13 @@ enum CloudflareIPStatus: Equatable, Sendable {
         }
     }
 
-    var isAlive: Bool { self == .aliveWS || self == .alive }
-    var passedTLS: Bool { isAlive || self == .tlsOnly }
+    var isAlive: Bool { self == .aliveVLESS || self == .alive }
+    var passedTLS: Bool {
+        switch self {
+        case .aliveVLESS, .alive, .tlsOnly, .wsOnly: return true
+        default: return false
+        }
+    }
 }
 
 /// Строка списка адресов: адрес, его подсеть и результат проверки.
@@ -69,37 +80,46 @@ struct CloudflareScanEntry: Identifiable, Equatable {
     let isBase: Bool          // базовый адрес с роутера (`cf_ips`)
     var status: CloudflareIPStatus = .idle
     var tcpMs: Int? = nil
-    var httpCode: Int? = nil      // этап 2: код ответа `/cdn-cgi/trace`
+    var ttfbMs: Int? = nil        // этап 3 (WS): TTFB внутри VLESS
+    var httpCode: Int? = nil      // этап 2: код ответа `/cdn-cgi/trace` (XHTTP) / HTTP внутри VLESS (WS)
     var tunnelCode: Int? = nil    // этап 3: 101 для WS / код ответа xray для XHTTP
     var colo: String? = nil       // этап 2: код площадки Cloudflare (FRA, ARN, DME…)
-    var bytes: Int = 0            // этап 4: сколько байт тела скачано
-    var speedKBps: Double? = nil  // этап 4: реальная скорость КБ/с
+    var bytes: Int = 0            // этап 4/3: сколько байт тела скачано
+    var speedKBps: Double? = nil  // этап 4/3: реальная скорость КБ/с
     var errorDetail: String? = nil
 
     var id: String { ip }
 }
 
-/// Параметры проверки (SNI/Host/путь берутся из ответа роутера `/cgi-bin/cf_ips`).
+/// Параметры проверки (SNI/Host/путь/UUID берутся из ответа роутера `/cgi-bin/cf_ips`).
 struct CloudflareProbeConfig: Sendable {
     var transport: CloudflareTransport = .ws
     var sni: String = ""
     var host: String = ""
     /// Путь туннеля до xray_sr: `/ws-sr` для WS или `/xh-…` для XHTTP.
     var tunnelPath: String = "/"
-    /// Этап 2: trace на настоящем домене профиля (SNI = Host = домен профиля).
+    /// v6.23: этап 2 — trace на настоящем домене профиля (SNI = Host = домен профиля).
     var tracePath: String = "/cdn-cgi/trace"
-    /// Этап 4: большой ответ с того же IP (256 КБ, а не 32 КБ).
+    /// v6.23: UUID из ответа `cf_ips` — только в памяти, для VLESS-запроса.
+    var uuid: String = ""
+    /// v6.23 (WS): что просим внутри туннеля — HTTP :80 к speed.cloudflare.com.
+    var vlessHost: String = "speed.cloudflare.com"
+    var vlessPort: Int = 80
+    var vlessPath: String = "/__down?bytes=524288"
+    var vlessBytes: Int = 524288
+    /// XHTTP: большой ответ с того же IP (256 КБ, а не 32 КБ).
     var dataHost: String = "speed.cloudflare.com"
     var dataPath: String = "/__down?bytes=262144"
     var dataBytes: Int = 262144
     var tcpTimeout: TimeInterval = 2
     var tlsTimeout: TimeInterval = 4
     var wsTimeout: TimeInterval = 4
+    var vlessTimeout: TimeInterval = 6
     var httpTimeout: TimeInterval = 4
     var dataTimeout: TimeInterval = 5
 }
 
-/// Результат четырёхэтапной проверки одного IP.
+/// Результат проверки одного IP.
 struct CloudflareProbeOutcome: Sendable {
     let status: CloudflareIPStatus
     let tcpMs: Int?
@@ -108,7 +128,21 @@ struct CloudflareProbeOutcome: Sendable {
     let colo: String?
     let bytes: Int
     let speedKBps: Double?
+    let ttfbMs: Int?
     let detail: String?
+
+    init(status: CloudflareIPStatus, tcpMs: Int?, httpCode: Int?, tunnelCode: Int?, colo: String?,
+         bytes: Int, speedKBps: Double?, ttfbMs: Int? = nil, detail: String?) {
+        self.status = status
+        self.tcpMs = tcpMs
+        self.httpCode = httpCode
+        self.tunnelCode = tunnelCode
+        self.colo = colo
+        self.bytes = bytes
+        self.speedKBps = speedKBps
+        self.ttfbMs = ttfbMs
+        self.detail = detail
+    }
 }
 
 // MARK: - Проверка одного адреса
@@ -134,50 +168,107 @@ enum CloudflareProbe {
         }
         if Task.isCancelled { return cancelled }
 
-        // Этап 2 — настоящий TLS (SNI профиля) + GET https://<sni>/cdn-cgi/trace → 200 + colo.
-        let trace = await CloudflareTLSSession.trace(ip: ip, sni: config.sni, host: config.host,
-                                                      path: config.tracePath, timeout: config.tlsTimeout)
-        if Task.isCancelled { return cancelled }
-        guard let traceCode = CloudflareTLSSession.parseHTTPStatus(trace.head) else {
-            if trace.tlsReady {
-                let detail = trace.error ?? (trace.timedOut ? "нет ответа после TLS" : "соединение закрыто без ответа")
-                return CloudflareProbeOutcome(status: .frozen, tcpMs: tcpMs, httpCode: nil, tunnelCode: nil,
-                                              colo: nil, bytes: 0, speedKBps: nil, detail: detail)
-            }
-            if trace.timedOut {
-                return CloudflareProbeOutcome(status: .frozen, tcpMs: tcpMs, httpCode: nil, tunnelCode: nil,
-                                              colo: nil, bytes: 0, speedKBps: nil, detail: "TLS не ответил")
-            }
-            return CloudflareProbeOutcome(status: .tlsError, tcpMs: tcpMs, httpCode: nil, tunnelCode: nil,
-                                          colo: nil, bytes: 0, speedKBps: nil, detail: trace.error ?? "TLS не установился")
-        }
-        guard traceCode == 200 else {
-            return CloudflareProbeOutcome(status: .tlsError, tcpMs: tcpMs, httpCode: traceCode, tunnelCode: nil,
-                                          colo: nil, bytes: 0, speedKBps: nil, detail: "trace HTTP \(traceCode)")
-        }
-        let colo = CloudflareTLSSession.parseColo(trace.head)
-
-        // Этап 3 — путь до xray_sr через туннель.
         switch config.transport {
         case .ws:
-            // Настоящий WebSocket Upgrade на путь WS → ждём 101 Switching Protocols.
-            let upgrade = await CloudflareTLSSession.webSocketUpgrade(ip: ip, sni: config.sni, host: config.host,
-                                                                       path: config.tunnelPath, timeout: config.wsTimeout)
-            if Task.isCancelled { return cancelled }
-            let code = CloudflareTLSSession.parseHTTPStatus(upgrade.head)
-            guard code == 101 else {
-                let detail: String
-                if let code { detail = "WS HTTP \(code), не 101" }
-                else if let err = upgrade.error { detail = "WS сброс: \(err)" }
-                else if upgrade.timedOut { detail = "WS таймаут" }
-                else { detail = "WS закрыт без ответа" }
-                return CloudflareProbeOutcome(status: .wsError, tcpMs: tcpMs, httpCode: traceCode, tunnelCode: code,
-                                              colo: colo, bytes: 0, speedKBps: nil, detail: detail)
+            // v6.23: для WS — ни одного прямого обращения к speed.cloudflare.com:
+            // одно соединение TCP+TLS (SNI из cf_ips) → WebSocket Upgrade 101 →
+            // VLESS-запрос внутри этого же WebSocket → ≥ 512 КБ через туннель.
+            guard let uuidBytes = CloudflareLinkBuilder.uuidBytes(from: config.uuid) else {
+                return CloudflareProbeOutcome(status: .vlessError, tcpMs: tcpMs, httpCode: nil, tunnelCode: nil,
+                                              colo: nil, bytes: 0, speedKBps: nil, detail: "нет UUID с роутера")
             }
-            return await stage4(ip: ip, config: config, tcpMs: tcpMs, traceCode: traceCode,
-                                tunnelCode: 101, colo: colo, aliveStatus: .aliveWS)
+            let result = await CloudflareTLSSession.vlessWebSocket(
+                ip: ip, sni: config.sni, host: config.host, path: config.tunnelPath,
+                uuid: uuidBytes, vlessHost: config.vlessHost, vlessPort: config.vlessPort,
+                vlessPath: config.vlessPath, goal: config.vlessBytes,
+                tlsTimeout: config.tlsTimeout,
+                handshakeTimeout: config.wsTimeout, vlessTimeout: config.vlessTimeout)
+            if Task.isCancelled { return cancelled }
+
+            guard result.tlsReady else {
+                let detail = result.timedOut ? "TLS не ответил" : (result.error ?? "TLS не установился")
+                return CloudflareProbeOutcome(status: result.timedOut ? .frozen : .tlsError, tcpMs: tcpMs,
+                                              httpCode: nil, tunnelCode: nil, colo: nil, bytes: 0,
+                                              speedKBps: nil, detail: detail)
+            }
+            guard let wsCode = result.wsStatus else {
+                // TCP и TLS прошли, а ответа на WebSocket Upgrade нет.
+                if result.timedOut {
+                    return CloudflareProbeOutcome(status: .frozen, tcpMs: tcpMs, httpCode: nil,
+                                                  tunnelCode: nil, colo: nil, bytes: 0, speedKBps: nil,
+                                                  detail: "WS таймаут после TLS")
+                }
+                return CloudflareProbeOutcome(status: .wsError, tcpMs: tcpMs, httpCode: nil, tunnelCode: nil,
+                                              colo: nil, bytes: 0, speedKBps: nil,
+                                              detail: result.error.map { "WS сброс: \($0)" } ?? "WS закрыт без ответа")
+            }
+            guard wsCode == 101 else {
+                return CloudflareProbeOutcome(status: .wsError, tcpMs: tcpMs, httpCode: nil, tunnelCode: wsCode,
+                                              colo: nil, bytes: 0, speedKBps: nil,
+                                              detail: "WS HTTP \(wsCode), не 101")
+            }
+            let ttfbMs = result.ttfb.map { max(0, Int(($0 * 1000).rounded())) }
+            if result.reachedGoal, result.vlessHeaderOK {
+                let seconds = max(0.001, result.transferTime)
+                let kbps = Double(result.bodyBytes) / 1024.0 / seconds
+                return CloudflareProbeOutcome(status: .aliveVLESS, tcpMs: tcpMs, httpCode: result.httpStatus,
+                                              tunnelCode: 101, colo: nil, bytes: result.bodyBytes,
+                                              speedKBps: kbps, ttfbMs: ttfbMs, detail: nil)
+            }
+            if !result.vlessHeaderOK {
+                let detail: String
+                if result.vlessHeaderSeen {
+                    detail = "VLESS ответ 0x\(result.vlessHeaderHex), не 0x0000"
+                } else if result.timedOut {
+                    // WS 101 прошёл, но VLESS не ответил вовсе — заморозка после WS.
+                    return CloudflareProbeOutcome(status: .wsOnly, tcpMs: tcpMs, httpCode: result.httpStatus,
+                                                  tunnelCode: 101, colo: nil, bytes: 0, speedKBps: nil,
+                                                  ttfbMs: ttfbMs, detail: "VLESS: 0 Б, таймаут")
+                } else {
+                    detail = result.error.map { "VLESS сброс: \($0)" } ?? "VLESS закрыт без ответа"
+                }
+                return CloudflareProbeOutcome(status: .vlessError, tcpMs: tcpMs, httpCode: result.httpStatus,
+                                              tunnelCode: 101, colo: nil, bytes: result.bodyBytes,
+                                              speedKBps: nil, ttfbMs: ttfbMs, detail: detail)
+            }
+            // VLESS [0x00, 0x00] есть, но 512 КБ не дошли — заморозка/обрыв.
+            let detail: String
+            if result.bodyBytes > 0 {
+                detail = result.timedOut ? "замерло на \(result.bodyBytes / 1024) КБ"
+                                         : "получено \(result.bodyBytes / 1024) КБ"
+            } else if result.timedOut {
+                detail = "512 КБ: 0 Б, таймаут"
+            } else {
+                detail = "512 КБ: 0 Б"
+            }
+            return CloudflareProbeOutcome(status: .wsOnly, tcpMs: tcpMs, httpCode: result.httpStatus,
+                                          tunnelCode: 101, colo: nil, bytes: result.bodyBytes,
+                                          speedKBps: nil, ttfbMs: ttfbMs, detail: detail)
 
         case .xhttp:
+            // XHTTP: прежний 4-этапный тест (TCP → TLS /cdn-cgi/trace → HTTP-проба → 256 КБ).
+            let trace = await CloudflareTLSSession.trace(ip: ip, sni: config.sni, host: config.host,
+                                                          path: config.tracePath, timeout: config.tlsTimeout)
+            if Task.isCancelled { return cancelled }
+            guard let traceCode = CloudflareTLSSession.parseHTTPStatus(trace.head) else {
+                if trace.tlsReady {
+                    let detail = trace.error ?? (trace.timedOut ? "нет ответа после TLS" : "соединение закрыто без ответа")
+                    return CloudflareProbeOutcome(status: .frozen, tcpMs: tcpMs, httpCode: nil, tunnelCode: nil,
+                                                  colo: nil, bytes: 0, speedKBps: nil, detail: detail)
+                }
+                if trace.timedOut {
+                    return CloudflareProbeOutcome(status: .frozen, tcpMs: tcpMs, httpCode: nil, tunnelCode: nil,
+                                                  colo: nil, bytes: 0, speedKBps: nil, detail: "TLS не ответил")
+                }
+                return CloudflareProbeOutcome(status: .tlsError, tcpMs: tcpMs, httpCode: nil, tunnelCode: nil,
+                                              colo: nil, bytes: 0, speedKBps: nil, detail: trace.error ?? "TLS не установился")
+            }
+            guard traceCode == 200 else {
+                return CloudflareProbeOutcome(status: .tlsError, tcpMs: tcpMs, httpCode: traceCode, tunnelCode: nil,
+                                              colo: nil, bytes: 0, speedKBps: nil, detail: "trace HTTP \(traceCode)")
+            }
+            let colo = CloudflareTLSSession.parseColo(trace.head)
+
             // HTTP-проба на путь xh-…: живой ответ xray (любой < 500), без сброса/заморозки.
             let probe = await CloudflareTLSSession.httpStatus(ip: ip, sni: config.sni, host: config.host,
                                                                path: config.tunnelPath, timeout: config.httpTimeout)
@@ -197,7 +288,7 @@ enum CloudflareProbe {
         }
     }
 
-    /// Этап 4 — скачивание 256 КБ с того же IP (`speed.cloudflare.com`).
+    /// XHTTP этап 4 — скачивание 256 КБ с того же IP (`speed.cloudflare.com`).
     private static func stage4(ip: String, config: CloudflareProbeConfig, tcpMs: Int?, traceCode: Int,
                                tunnelCode: Int?, colo: String?, aliveStatus: CloudflareIPStatus) async -> CloudflareProbeOutcome {
         let result = await CloudflareTLSSession.download(ip: ip, sni: config.dataHost,
@@ -253,6 +344,57 @@ struct CloudflareWireResult: Sendable {
     let reachedGoal: Bool
     /// Сколько прошло от готовности TLS до конца обмена (для скорости КБ/с).
     let transferTime: TimeInterval
+}
+
+/// v6.23: итог одного соединения VLESS-внутри-WebSocket (этапы 1–3 для WS).
+struct CloudflareVLESSSessionResult: Sendable {
+    let tlsReady: Bool
+    let wsStatus: Int?
+    let vlessHeaderSeen: Bool
+    let vlessHeaderOK: Bool
+    let vlessHeaderHex: String
+    let httpStatus: Int?
+    let bodyBytes: Int
+    let ttfb: TimeInterval?
+    let transferTime: TimeInterval
+    let timedOut: Bool
+    let error: String?
+    let reachedGoal: Bool
+}
+
+/// Состояние одного VLESS+WS соединения (вся работа идёт на одной очереди NWConnection).
+private final class CloudflareWSState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var resumed = false
+    var tlsReady = false
+    var wsStatus: Int?
+    var handshakeDone = false
+    var vlessSentAt: Date?
+    var vlessHeaderSeen = false
+    var vlessHeaderOK = false
+    var vlessHeaderHex = ""
+    var httpStatus: Int?
+    var payloadTotal = 0
+    var httpHeaderLen: Int?
+    var bodyBytes = 0
+    var firstByteAt: Date?
+    var timedOut = false
+    var error: String?
+    var reachedGoal = false
+    var finished = false
+    var handshakeBuf: [UInt8] = []
+    var wsBuf: [UInt8] = []
+    var hdrBuf: [UInt8] = []
+    var vlessHdrDone = false
+    var payloadHead: [UInt8] = []
+
+    func claimResume() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if resumed { return false }
+        resumed = true
+        return true
+    }
 }
 
 /// Разделяемое состояние одного соединения: все колбэки NWConnection и таймер
@@ -359,6 +501,342 @@ enum CloudflareTLSSession {
         return await run(ip: ip, sni: sni, request: request, timeout: timeout) { head, total in
             CloudflareTLSSession.bodyBytes(head: head, total: total) >= expected
         }
+    }
+
+    // MARK: - v6.23: VLESS-внутри-WebSocket (этапы 1–3 для WS)
+
+    /// Одно соединение: TCP+TLS с SNI из `cf_ips` → WebSocket Upgrade (нужен
+    /// HTTP 101) → внутри этого же WebSocket — VLESS v0 запрос (masked frames)
+    /// к `vlessHost:vlessPort` + HTTP GET и приём ≥ `goal` байт тела.
+    static func vlessWebSocket(ip: String, sni: String, host: String, path: String,
+                               uuid: [UInt8], vlessHost: String, vlessPort: Int,
+                               vlessPath: String, goal: Int,
+                               tlsTimeout: TimeInterval,
+                               handshakeTimeout: TimeInterval,
+                               vlessTimeout: TimeInterval) async -> CloudflareVLESSSessionResult {
+        let queue = DispatchQueue(label: "agh.cfwsvless.\(ip)", qos: .userInitiated)
+        let tls = NWProtocolTLS.Options()
+        sec_protocol_options_set_tls_server_name(tls.securityProtocolOptions, sni)
+        sec_protocol_options_set_verify_block(tls.securityProtocolOptions, { _, _, complete in
+            complete(true)
+        }, queue)
+        let params = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
+        guard let port = NWEndpoint.Port(rawValue: 443) else {
+            return CloudflareVLESSSessionResult(tlsReady: false, wsStatus: nil, vlessHeaderSeen: false,
+                                                vlessHeaderOK: false, vlessHeaderHex: "", httpStatus: nil,
+                                                bodyBytes: 0, ttfb: nil, transferTime: 0,
+                                                timedOut: false, error: "port", reachedGoal: false)
+        }
+        let connection = NWConnection(host: NWEndpoint.Host(ip), port: port, using: params)
+        let state = CloudflareWSState()
+        let safePath = path.hasPrefix("/") ? path : "/" + path
+
+        var keyBytes = [UInt8](repeating: 0, count: 16)
+        for index in keyBytes.indices { keyBytes[index] = UInt8.random(in: 0...255) }
+        let wsKey = Data(keyBytes).base64EncodedString()
+        let upgradeRequest = [
+            "GET \(safePath) HTTP/1.1",
+            "Host: \(host)",
+            "Upgrade: websocket",
+            "Connection: Upgrade",
+            "Sec-WebSocket-Key: \(wsKey)",
+            "Sec-WebSocket-Version: 13",
+            "User-Agent: \(userAgent)",
+            "Accept-Encoding: identity",
+            "", "",
+        ].joined(separator: "\r\n")
+
+        // VLESS v0 request header: version(0x00) + UUID(16) + addons len(0) +
+        // command TCP(0x01) + port(2 байта BE) + addrType domain(0x02) + len + домен,
+        // сразу за ним — обычный HTTP-запрос GET /__down?bytes=524288.
+        let vlessHTTP = "GET \(vlessPath) HTTP/1.1\r\nHost: \(vlessHost)\r\nConnection: close\r\n\r\n"
+        var vlessRequest = Data([0x00])
+        vlessRequest.append(contentsOf: uuid)
+        vlessRequest.append(0x00)
+        vlessRequest.append(0x01)
+        vlessRequest.append(UInt8((vlessPort >> 8) & 0xFF))
+        vlessRequest.append(UInt8(vlessPort & 0xFF))
+        let domainBytes = Array(vlessHost.utf8)
+        vlessRequest.append(0x02)
+        vlessRequest.append(UInt8(domainBytes.count))
+        vlessRequest.append(contentsOf: domainBytes)
+        vlessRequest.append(contentsOf: Data(vlessHTTP.utf8))
+        let vlessFrame = CloudflareTLSSession.maskedWSFrame(opcode: 0x02, payload: vlessRequest)
+
+        return await withCheckedContinuation { (continuation: CheckedContinuation<CloudflareVLESSSessionResult, Never>) in
+            func finish() {
+                guard state.claimResume() else { return }
+                state.finished = true
+                connection.stateUpdateHandler = nil
+                connection.cancel()
+                let now = Date()
+                let ttfb: TimeInterval?
+                if let first = state.firstByteAt, let sent = state.vlessSentAt {
+                    ttfb = first.timeIntervalSince(sent)
+                } else {
+                    ttfb = nil
+                }
+                let transfer = state.firstByteAt.map { now.timeIntervalSince($0) } ?? 0
+                continuation.resume(returning: CloudflareVLESSSessionResult(
+                    tlsReady: state.tlsReady,
+                    wsStatus: state.wsStatus,
+                    vlessHeaderSeen: state.vlessHeaderSeen,
+                    vlessHeaderOK: state.vlessHeaderOK,
+                    vlessHeaderHex: state.vlessHeaderHex,
+                    httpStatus: state.httpStatus,
+                    bodyBytes: state.bodyBytes,
+                    ttfb: ttfb,
+                    transferTime: transfer,
+                    timedOut: state.timedOut,
+                    error: state.error,
+                    reachedGoal: state.reachedGoal))
+            }
+
+            func consumeData(_ bytes: [UInt8]) {
+                guard !bytes.isEmpty else { return }
+                if state.firstByteAt == nil { state.firstByteAt = Date() }
+                state.payloadTotal += bytes.count
+                if state.payloadHead.count < 2048 {
+                    let room = 2048 - state.payloadHead.count
+                    state.payloadHead.append(contentsOf: bytes.prefix(room))
+                }
+                if state.httpHeaderLen == nil,
+                   let headerLen = CloudflareTLSSession.headerEnd(inBytes: state.payloadHead) {
+                    state.httpHeaderLen = headerLen
+                    state.httpStatus = CloudflareTLSSession.parseHTTPStatus(Data(state.payloadHead.prefix(min(headerLen, 256))))
+                }
+                let body = max(0, state.payloadTotal - (state.httpHeaderLen ?? 0))
+                state.bodyBytes = body
+                if body >= goal {
+                    state.reachedGoal = true
+                    finish()
+                }
+            }
+
+            func handlePayload(_ payload: [UInt8]) {
+                if state.vlessHdrDone {
+                    consumeData(payload)
+                    return
+                }
+                state.hdrBuf.append(contentsOf: payload)
+                guard state.hdrBuf.count >= 2 else { return }
+                let version = state.hdrBuf[0]
+                let addonsLen = Int(state.hdrBuf[1])
+                if !state.vlessHeaderSeen {
+                    state.vlessHeaderSeen = true
+                    state.vlessHeaderHex = String(format: "%02x%02x", version, addonsLen)
+                    state.vlessHeaderOK = (version == 0)
+                }
+                if version != 0 {
+                    state.error = "VLESS версия \(version)"
+                    finish()
+                    return
+                }
+                let need = 2 + addonsLen
+                guard state.hdrBuf.count >= need else { return }
+                let rest = Array(state.hdrBuf[need...])
+                state.hdrBuf.removeAll(keepingCapacity: true)
+                state.vlessHdrDone = true
+                if !rest.isEmpty { consumeData(rest) }
+            }
+
+            func processWSFrames() {
+                while state.wsBuf.count >= 2 {
+                    let b0 = state.wsBuf[0]
+                    let b1 = state.wsBuf[1]
+                    let opcode = b0 & 0x0F
+                    let masked = (b1 & 0x80) != 0
+                    var len = Int(b1 & 0x7F)
+                    var offset = 2
+                    if len == 126 {
+                        if state.wsBuf.count < 4 { return }
+                        len = Int(state.wsBuf[2]) << 8 | Int(state.wsBuf[3])
+                        offset = 4
+                    } else if len == 127 {
+                        if state.wsBuf.count < 10 { return }
+                        var value: UInt64 = 0
+                        for index in 2..<10 { value = (value << 8) | UInt64(state.wsBuf[index]) }
+                        if value > 8 * 1024 * 1024 {
+                            state.error = "WS фрейм > 8 МБ"
+                            finish()
+                            return
+                        }
+                        len = Int(value)
+                        offset = 10
+                    }
+                    var maskKey: [UInt8] = []
+                    if masked {
+                        if state.wsBuf.count < offset + 4 { return }
+                        maskKey = Array(state.wsBuf[offset..<(offset + 4)])
+                        offset += 4
+                    }
+                    if state.wsBuf.count < offset + len { return }
+                    var payload = Array(state.wsBuf[offset..<(offset + len)])
+                    state.wsBuf.removeFirst(offset + len)
+                    if masked {
+                        for index in payload.indices { payload[index] ^= maskKey[index % 4] }
+                    }
+                    switch opcode {
+                    case 0x09: // ping → pong (тоже masked)
+                        let pong = CloudflareTLSSession.maskedWSFrame(opcode: 0x0A, payload: Data(payload))
+                        connection.send(content: pong, completion: .contentProcessed { _ in })
+                    case 0x08: // close
+                        finish()
+                        return
+                    case 0x02, 0x00, 0x01: // binary / continuation / text
+                        handlePayload(payload)
+                        if state.finished { return }
+                    default:
+                        break
+                    }
+                }
+            }
+
+            func ingest(_ data: Data) {
+                let bytes = [UInt8](data)
+                if !state.handshakeDone {
+                    state.handshakeBuf.append(contentsOf: bytes)
+                    guard let headerLen = CloudflareTLSSession.headerEnd(inBytes: state.handshakeBuf) else {
+                        if state.handshakeBuf.count > 8192 {
+                            state.error = "ответ WS слишком длинный"
+                            finish()
+                        }
+                        return
+                    }
+                    let headerBytes = Array(state.handshakeBuf.prefix(headerLen))
+                    let rest = Array(state.handshakeBuf.dropFirst(headerLen))
+                    state.handshakeBuf.removeAll(keepingCapacity: false)
+                    let code = CloudflareTLSSession.parseHTTPStatus(Data(headerBytes.prefix(256)))
+                    state.wsStatus = code
+                    guard code == 101 else {
+                        finish()
+                        return
+                    }
+                    state.handshakeDone = true
+                    state.vlessSentAt = Date()
+                    queue.asyncAfter(deadline: .now() + vlessTimeout) {
+                        if !state.finished {
+                            state.timedOut = true
+                            finish()
+                        }
+                    }
+                    connection.send(content: vlessFrame, completion: .contentProcessed { sendError in
+                        if let sendError {
+                            state.error = CloudflareTLSSession.describe(sendError)
+                            finish()
+                        }
+                    })
+                    if !rest.isEmpty {
+                        state.wsBuf.append(contentsOf: rest)
+                        processWSFrames()
+                    }
+                    return
+                }
+                state.wsBuf.append(contentsOf: bytes)
+                processWSFrames()
+            }
+
+            func receiveLoop() {
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, isComplete, error in
+                    if state.finished { return }
+                    if let data, !data.isEmpty { ingest(data) }
+                    if state.finished { return }
+                    if let error {
+                        state.error = CloudflareTLSSession.describe(error)
+                        finish()
+                        return
+                    }
+                    if isComplete {
+                        finish()
+                        return
+                    }
+                    receiveLoop()
+                }
+            }
+
+            connection.stateUpdateHandler = { connectionState in
+                switch connectionState {
+                case .ready:
+                    state.tlsReady = true
+                    connection.send(content: Data(upgradeRequest.utf8), completion: .contentProcessed { sendError in
+                        if let sendError {
+                            state.error = CloudflareTLSSession.describe(sendError)
+                            finish()
+                        } else {
+                            receiveLoop()
+                        }
+                    })
+                    queue.asyncAfter(deadline: .now() + handshakeTimeout) {
+                        if !state.handshakeDone && !state.finished {
+                            state.timedOut = true
+                            finish()
+                        }
+                    }
+                case .failed(let error):
+                    state.error = CloudflareTLSSession.describe(error)
+                    finish()
+                default:
+                    break
+                }
+            }
+            connection.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + tlsTimeout) {
+                if !state.tlsReady && !state.finished {
+                    state.timedOut = true
+                    finish()
+                }
+            }
+        }
+    }
+
+    /// RFC 6455: клиентский фрейм с маской (MASK=1) — binary 0x02 / pong 0x0A.
+    static func maskedWSFrame(opcode: UInt8, payload: Data) -> Data {
+        var frame = Data()
+        frame.append(0x80 | opcode)
+        var maskKey = [UInt8](repeating: 0, count: 4)
+        for index in maskKey.indices { maskKey[index] = UInt8.random(in: 0...255) }
+        let count = payload.count
+        if count < 126 {
+            frame.append(0x80 | UInt8(count))
+        } else if count < 65536 {
+            frame.append(0x80 | 126)
+            frame.append(UInt8((count >> 8) & 0xFF))
+            frame.append(UInt8(count & 0xFF))
+        } else {
+            frame.append(0x80 | 127)
+            let value = UInt64(count)
+            for shift in stride(from: 56, through: 0, by: -8) {
+                frame.append(UInt8((value >> UInt64(shift)) & 0xFF))
+            }
+        }
+        frame.append(contentsOf: maskKey)
+        let bytes = [UInt8](payload)
+        var masked = [UInt8](repeating: 0, count: count)
+        for index in 0..<count { masked[index] = bytes[index] ^ maskKey[index % 4] }
+        frame.append(contentsOf: masked)
+        return frame
+    }
+
+    /// Конец блока HTTP-заголовков (`\r\n\r\n`, запасной вариант `\n\n`) в байтах.
+    static func headerEnd(inBytes bytes: [UInt8]) -> Int? {
+        if bytes.count >= 4 {
+            var index = 0
+            while index + 3 < bytes.count {
+                if bytes[index] == 13, bytes[index + 1] == 10,
+                   bytes[index + 2] == 13, bytes[index + 3] == 10 {
+                    return index + 4
+                }
+                index += 1
+            }
+        }
+        if bytes.count >= 2 {
+            var index = 0
+            while index + 1 < bytes.count {
+                if bytes[index] == 10, bytes[index + 1] == 10 { return index + 2 }
+                index += 1
+            }
+        }
+        return nil
     }
 
     /// Одно соединение: TCP → TLS (SNI) → отправка запроса → приём, пока
@@ -550,12 +1028,12 @@ final class CloudflareScanModel: ObservableObject {
     }
     var totalCount: Int { entries.count }
 
-    /// Самый быстрый живой адрес (по TCP-задержке).
+    /// Самый быстрый живой адрес (по TTFB внутри VLESS, иначе TCP-задержке).
     var bestAliveIP: String? {
         let alive = entries.enumerated().filter { $0.element.status.isAlive }
         let sorted = alive.sorted { a, b in
-            let am = a.element.tcpMs ?? Int.max
-            let bm = b.element.tcpMs ?? Int.max
+            let am = latency(a.element)
+            let bm = latency(b.element)
             if am != bm { return am < bm }
             return a.offset < b.offset
         }
@@ -563,15 +1041,19 @@ final class CloudflareScanModel: ObservableObject {
         return first.element.ip
     }
 
-    /// Живые (WS 101 / TLS + 256 КБ) — сверху по задержке, дальше «TLS ок»,
-    /// проверяемые, ожидающие и отсеянные (заморозка/ошибка WS/таймаут).
+    private func latency(_ entry: CloudflareScanEntry) -> Int {
+        entry.ttfbMs ?? entry.tcpMs ?? Int.max
+    }
+
+    /// Живые (VLESS + 512 КБ / TLS + 256 КБ) — сверху по задержке, дальше «WS ок»
+    /// и «TLS ок», проверяемые, ожидающие и отсеянные.
     var sortedEntries: [CloudflareScanEntry] {
         entries.enumerated()
             .sorted { a, b in
                 let ra = rank(a.element.status), rb = rank(b.element.status)
                 if ra != rb { return ra < rb }
-                let am = a.element.tcpMs ?? Int.max
-                let bm = b.element.tcpMs ?? Int.max
+                let am = latency(a.element)
+                let bm = latency(b.element)
                 if am != bm { return am < bm }
                 return a.offset < b.offset
             }
@@ -580,27 +1062,31 @@ final class CloudflareScanModel: ObservableObject {
 
     private func rank(_ status: CloudflareIPStatus) -> Int {
         switch status {
-        case .aliveWS, .alive: return 0
-        case .tlsOnly: return 1
+        case .aliveVLESS, .alive: return 0
+        case .wsOnly, .tlsOnly: return 1
         case .checking: return 2
         case .idle: return 3
         case .frozen: return 4
         case .wsError: return 5
-        case .tcpTimeout: return 6
-        case .tlsError: return 7
+        case .vlessError: return 6
+        case .tcpTimeout: return 7
+        case .tlsError: return 8
         }
     }
 
     // MARK: Настройка с роутера
 
     /// Профиль выбранного транспорта с роутера (`cf_ips?transport=ws|xhttp`).
-    func configure(transport: CloudflareTransport, sni: String, host: String, path: String) {
+    /// `uuid` (только в памяти) нужен для сквозного VLESS-запроса внутри WS.
+    func configure(transport: CloudflareTransport, sni: String, host: String, path: String,
+                   uuid: String = "") {
         self.transport = transport
         config.transport = transport
         config.sni = sni
         config.host = host.isEmpty ? sni : host
         let p = path.isEmpty ? "/" : path
         config.tunnelPath = p.hasPrefix("/") ? p : "/" + p
+        config.uuid = uuid
     }
 
     /// Переключатель WS/XHTTP: старые результаты другого транспорта сбрасываются.
@@ -616,6 +1102,7 @@ final class CloudflareScanModel: ObservableObject {
         for index in entries.indices {
             entries[index].status = .idle
             entries[index].tcpMs = nil
+            entries[index].ttfbMs = nil
             entries[index].httpCode = nil
             entries[index].tunnelCode = nil
             entries[index].colo = nil
@@ -659,6 +1146,7 @@ final class CloudflareScanModel: ObservableObject {
             var copy = entry
             copy.status = .idle
             copy.tcpMs = nil
+            copy.ttfbMs = nil
             copy.httpCode = nil
             copy.tunnelCode = nil
             copy.colo = nil
@@ -799,6 +1287,7 @@ final class CloudflareScanModel: ObservableObject {
         }
         entries[idx].status = outcome.status
         entries[idx].tcpMs = outcome.tcpMs
+        entries[idx].ttfbMs = outcome.ttfbMs
         entries[idx].httpCode = outcome.httpCode
         entries[idx].tunnelCode = outcome.tunnelCode
         entries[idx].colo = outcome.colo

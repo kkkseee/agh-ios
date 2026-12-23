@@ -36,6 +36,9 @@ struct CloudflareIPsResponse: Decodable {
     var count: Int?
     var ips: [CloudflareEdge]?
     var template: String?
+    /// v6.23: UUID основного клиента входа с роутера — только в памяти,
+    /// для сквозного VLESS-запроса внутри WebSocket (в исходниках не хранится).
+    var uuid: String?
 }
 
 // MARK: - v6.21: пул подсетей Cloudflare и генератор случайной выборки
@@ -206,6 +209,22 @@ enum CloudflareLinkBuilder {
         if let link = response?.ips?.first?.vless, let id = uuid(fromLink: link) { return id }
         if let uuid = primary?.uuid, !uuid.isEmpty { return uuid }
         return nil
+    }
+
+    /// v6.23: строка UUID (`xxxxxxxx-xxxx-…`) → 16 байт для VLESS-запроса.
+    static func uuidBytes(from string: String) -> [UInt8]? {
+        let hex = string.replacingOccurrences(of: "-", with: "").lowercased()
+        guard hex.count == 32 else { return nil }
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(16)
+        var index = hex.startIndex
+        while index < hex.endIndex {
+            let next = hex.index(index, offsetBy: 2)
+            guard let value = UInt8(hex[index..<next], radix: 16) else { return nil }
+            bytes.append(value)
+            index = next
+        }
+        return bytes
     }
 
     static func uuid(fromLink link: String) -> String? {
