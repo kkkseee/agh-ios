@@ -1,0 +1,760 @@
+import SwiftUI
+
+// MARK: - v6.24 (build 81): лист «Вид Журнала» — живой редактор вида
+//
+// Полупрозрачный лист (`.presentationDetents([.medium, .large])` +
+// `.presentationBackgroundInteraction(.enabled)`) прямо над настоящим
+// Журналом: каждое движение ползунка/тумблера сразу применяется к видимым
+// строкам (`V5LogAppearanceStore` → `LogV5View` → `V5LogCollectionView` без
+// `reloadData`). Светлая и тёмная темы настраиваются отдельно, есть поиск
+// по настройкам, `Отмена` (стек предыдущих состояний), слот «Сохранить как
+// мой стиль» / «Загрузить мой стиль» и `Сбросить`.
+
+struct V5LogStyleSheet: View {
+    @ObservedObject private var store = V5LogAppearanceStore.shared
+    @Environment(\.dismiss) private var dismiss
+
+    let accent: Color
+    let routeLabels: [String]
+
+    @State private var query = ""
+    @State private var newFavorite = ""
+    @State private var newFavoriteColor = V5LogRGB(r: 1.0, g: 0.62, b: 0.12)
+
+    private var target: V5LogThemeTarget { store.editDark ? .dark : .light }
+    private var appearance: V5LogAppearance { store.appearance(for: target) }
+    private var hapticOn: Bool { appearance.hapticsEnabled }
+
+    // MARK: Модель поиска по настройкам
+
+    private struct StyleControl: Identifiable {
+        let id: String
+        let title: String
+        let keywords: String
+    }
+
+    private struct StyleSection: Identifiable {
+        let id: String
+        let title: String
+        let controls: [StyleControl]
+    }
+
+    private static let allSections: [StyleSection] = [
+        StyleSection(id: "fonts", title: "Шрифты и раскладка", controls: [
+            StyleControl(id: "fontDesign", title: "Гарнитура шрифта", keywords: "шрифт гарнитура sf pro rounded monospaced"),
+            StyleControl(id: "domainFontSize", title: "Размер шрифта доменов", keywords: "шрифт домен размер 12 20 pt"),
+            StyleControl(id: "captionFontSize", title: "Размер подписей, времени и капсул", keywords: "шрифт подписи время капсулы размер 9 14 pt"),
+            StyleControl(id: "domainLines", title: "Длинные домены", keywords: "строки перенос домен 1 2 строки"),
+            StyleControl(id: "wideDomainLayout", title: "Широкий домен", keywords: "раскладка широкий домен время пинг под строку"),
+            StyleControl(id: "showChevron", title: "Шеврон › у строк", keywords: "шеврон стрелка chevron справа"),
+        ]),
+        StyleSection(id: "cards", title: "Фон и карточки дней", controls: [
+            StyleControl(id: "screenBackground", title: "Фон экрана Журнала", keywords: "фон экран журнала стандарт тёплый холодный oled чёрный свой цвет"),
+            StyleControl(id: "customBackground", title: "Свой цвет фона", keywords: "фон свой цвет палитра"),
+            StyleControl(id: "cardOpacity", title: "Непрозрачность карточки дня", keywords: "карточка день непрозрачность стекло подложка"),
+            StyleControl(id: "cardSideMargin", title: "Боковые поля карточек", keywords: "поля отступы карточка боковые 8 24"),
+            StyleControl(id: "cardCornerRadius", title: "Радиус углов карточек", keywords: "радиус скругление карточка углы 12 28"),
+            StyleControl(id: "cardSpacing", title: "Отступ между карточками", keywords: "отступ карточки между"),
+            StyleControl(id: "rowSpacing", title: "Отступы между строками", keywords: "отступы строки плотность между строками"),
+            StyleControl(id: "lineOpacity", title: "Рамки и разделители", keywords: "рамки разделители линии яркость прозрачность"),
+        ]),
+        StyleSection(id: "colors", title: "Иконки, цвета, акценты", controls: [
+            StyleControl(id: "iconSize", title: "Размер иконок доменов", keywords: "иконка домен размер 24 38"),
+            StyleControl(id: "iconShape", title: "Форма иконок", keywords: "иконка форма squircle круг без подложки скрыть"),
+            StyleControl(id: "iconFillColor", title: "Цвет подложек иконок", keywords: "иконка подложка кружочек цвет"),
+            StyleControl(id: "allowedTextColor", title: "Цвет текста разрешённых запросов", keywords: "цвет текст запросы разрешённые"),
+            StyleControl(id: "blockedAccent", title: "Акцент заблокированных строк", keywords: "акцент блокировки цвет красный коралловый оранжевый фиолетовый"),
+            StyleControl(id: "blockedAccentCustom", title: "Свой цвет акцента блокировок", keywords: "свой цвет акцент блокировки"),
+            StyleControl(id: "blockedRowFill", title: "Заливка заблокированной строки", keywords: "заливка блокировка строка 0 12"),
+            StyleControl(id: "favorites", title: "Избранные домены", keywords: "избранные домены звёздочка метка цвет"),
+            StyleControl(id: "pingColorBySpeed", title: "Цвет пинга по скорости", keywords: "пинг скорость цвет задержка зелёный оранжевый красный"),
+            StyleControl(id: "highlightNewRows", title: "Подсветка новых строк", keywords: "подсветка новые строки свежие новые"),
+        ]),
+        StyleSection(id: "capsules", title: "Капсулы и маршруты", controls: [
+            StyleControl(id: "capsuleStyle", title: "Стиль капсул", keywords: "капсулы стиль мягкий контурный яркий"),
+            StyleControl(id: "capsuleFill", title: "Заливка капсул", keywords: "капсулы заливка 8 30"),
+            StyleControl(id: "routeColors", title: "Цвета маршрутов", keywords: "маршрут цвет капсула direct с улицы se monaco finland andorra albania latvia"),
+            StyleControl(id: "showRouteFlags", title: "Флаги стран в капсулах", keywords: "флаги стран капсулы маршрут"),
+        ]),
+        StyleSection(id: "behavior", title: "Шапка дня и поведение", controls: [
+            StyleControl(id: "showDayCounts", title: "Счётчик событий в шапке дня", keywords: "счётчик шапка день события блок"),
+            StyleControl(id: "collapseHeaderOnScroll", title: "Сворачивать шапку при скролле вниз", keywords: "шапка скролл сворачивать панель поиск устройства"),
+            StyleControl(id: "hapticsEnabled", title: "Haptic (тактильный отклик)", keywords: "haptic вибрация отклик тактильный"),
+            StyleControl(id: "animationStyle", title: "Стиль анимации", keywords: "анимация плавная мгновенная без анимаций"),
+        ]),
+    ]
+
+    private var filteredSections: [StyleSection] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return Self.allSections }
+        return Self.allSections.compactMap { section in
+            let sectionMatches = section.title.lowercased().contains(q)
+            let controls = section.controls.filter { c in
+                sectionMatches || c.title.lowercased().contains(q) || c.keywords.lowercased().contains(q)
+            }
+            return controls.isEmpty ? nil : StyleSection(id: section.id, title: section.title, controls: controls)
+        }
+    }
+
+    // MARK: Тело
+
+    var body: some View {
+        VStack(spacing: 10) {
+            header
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    if filteredSections.isEmpty {
+                        Text("Ничего не найдено")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                            .padding(.top, 26)
+                    }
+                    ForEach(filteredSections) { section in
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(section.title.uppercased())
+                                .font(.system(size: 10.5, weight: .bold))
+                                .kerning(0.5)
+                                .foregroundStyle(.secondary)
+                            ForEach(section.controls) { ctl in
+                                controlView(ctl.id)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 11)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.62),
+                                    in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.7)
+                        )
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 2)
+                .padding(.bottom, 22)
+            }
+            .scrollDismissesKeyboard(.interactively)
+        }
+        .padding(.top, 14)
+    }
+
+    // MARK: Шапка редактора
+
+    private var header: some View {
+        VStack(spacing: 8) {
+            HStack {
+                Text("Вид Журнала")
+                    .font(.system(size: 18, weight: .bold))
+                Spacer()
+                Button("Готово") {
+                    tapHaptic()
+                    dismiss()
+                }
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(accent)
+            }
+
+            Picker("Тема", selection: Binding(get: { store.editDark }, set: { store.editDark = $0 })) {
+                Text("Светлая").tag(false)
+                Text("Тёмная").tag(true)
+            }
+            .pickerStyle(.segmented)
+
+            HStack(spacing: 8) {
+                actionButton(title: "Отмена", icon: "arrow.uturn.backward", disabled: !store.canUndo) {
+                    if hapticOn { Haptics.select() }
+                    store.undo()
+                }
+                actionButton(title: "Сбросить", icon: "arrow.counterclockwise", disabled: false) {
+                    if hapticOn { Haptics.warning() }
+                    store.reset(target)
+                }
+            }
+
+            HStack(spacing: 8) {
+                actionButton(title: "Сохранить как мой стиль", icon: "square.and.arrow.down", disabled: false) {
+                    if hapticOn { Haptics.success() }
+                    store.saveMyStyle(target)
+                }
+                actionButton(title: "Загрузить мой стиль", icon: "square.and.arrow.up", disabled: !store.hasSavedStyle(target)) {
+                    if hapticOn { Haptics.select() }
+                    store.loadMyStyle(target)
+                }
+            }
+
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(accent)
+                TextField("Поиск по настройкам: капсулы, шрифт, фон…", text: $query)
+                    .font(.system(size: 12.5))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(Color.primary.opacity(0.06),
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.7)
+            )
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private func actionButton(title: String, icon: String, disabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 10, weight: .bold))
+                Text(title)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 7)
+            .foregroundStyle(disabled ? Color.secondary.opacity(0.55) : accent)
+            .background(accent.opacity(disabled ? 0.05 : 0.12),
+                        in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(accent.opacity(disabled ? 0.06 : 0.25), lineWidth: 0.7)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+    }
+
+    // MARK: Примитивы привязок
+
+    private func tapHaptic() {
+        if hapticOn { Haptics.tap() }
+    }
+
+    private func binding<T>(_ keyPath: WritableKeyPath<V5LogAppearance, T>) -> Binding<T> {
+        Binding(
+            get: { store.appearance(for: target)[keyPath: keyPath] },
+            set: { newValue in
+                store.mutate(target) { $0[keyPath: keyPath] = newValue }
+            }
+        )
+    }
+
+    private func block<Content: View>(_ title: String, caption: String? = nil,
+                                      @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+            content()
+            if let caption, !caption.isEmpty {
+                Text(caption)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func toggleControl(_ title: String, caption: String,
+                               keyPath: WritableKeyPath<V5LogAppearance, Bool>) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle(isOn: binding(keyPath)) {
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+            }
+            .tint(accent)
+            Text(caption)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func sliderControl(_ title: String,
+                               keyPath: WritableKeyPath<V5LogAppearance, Double>,
+                               range: ClosedRange<Double>, step: Double,
+                               format: @escaping (Double) -> String,
+                               caption: String? = nil) -> some View {
+        let value = appearance[keyPath: keyPath]
+        let valueBinding = Binding<Double>(
+            get: { store.appearance(for: target)[keyPath: keyPath] },
+            set: { newValue in
+                let rounded = (newValue / step).rounded() * step
+                store.mutate(target, recordUndo: false) { $0[keyPath: keyPath] = rounded }
+            }
+        )
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                Spacer(minLength: 4)
+                Text(format(value))
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(accent)
+            }
+            Slider(value: valueBinding, in: range, step: step, onEditingChanged: { editing in
+                if editing { store.beginEdit(target) }
+            })
+            .tint(accent)
+            if let caption, !caption.isEmpty {
+                Text(caption)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func choiceRow<T: Hashable>(options: [(String, T)], selection: Binding<T>) -> some View {
+        HStack(spacing: 5) {
+            ForEach(options.indices, id: \.self) { index in
+                let option = options[index]
+                let active = selection.wrappedValue == option.1
+                Button {
+                    tapHaptic()
+                    selection.wrappedValue = option.1
+                } label: {
+                    Text(option.0)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.62)
+                        .frame(maxWidth: .infinity)
+                        .padding(.horizontal, 3)
+                        .padding(.vertical, 6)
+                        .foregroundStyle(active ? accent : Color.secondary)
+                        .background((active ? accent : Color.primary).opacity(active ? 0.16 : 0.06), in: Capsule())
+                        .overlay(
+                            Capsule().strokeBorder((active ? accent : Color.primary).opacity(active ? 0.5 : 0.08),
+                                                   lineWidth: 0.7)
+                        )
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func colorControl(_ title: String,
+                              keyPath: WritableKeyPath<V5LogAppearance, V5LogRGB>,
+                              caption: String? = nil) -> some View {
+        let colorBinding = Binding<Color>(
+            get: { store.appearance(for: target)[keyPath: keyPath].color },
+            set: { newValue in
+                store.mutate(target) { $0[keyPath: keyPath] = V5LogRGB(color: newValue) }
+            }
+        )
+        return block(title, caption: caption) {
+            HStack {
+                Text("Цвет")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                ColorPicker("", selection: colorBinding, supportsOpacity: false)
+                    .labelsHidden()
+            }
+        }
+    }
+
+    private func optionalColorControl(_ title: String,
+                                      keyPath: WritableKeyPath<V5LogAppearance, V5LogRGB?>,
+                                      fallback: V5LogRGB,
+                                      caption: String? = nil) -> some View {
+        let isOn = appearance[keyPath: keyPath] != nil
+        let colorBinding = Binding<Color>(
+            get: { store.appearance(for: target)[keyPath: keyPath]?.color ?? fallback.color },
+            set: { newValue in
+                store.mutate(target) { $0[keyPath: keyPath] = V5LogRGB(color: newValue) }
+            }
+        )
+        let toggleBinding = Binding<Bool>(
+            get: { store.appearance(for: target)[keyPath: keyPath] != nil },
+            set: { on in
+                store.mutate(target) { a in
+                    let current = a[keyPath: keyPath]
+                    a[keyPath: keyPath] = on ? Optional(current ?? fallback) : nil
+                }
+            }
+        )
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
+                Spacer(minLength: 4)
+                Toggle("Свой цвет", isOn: toggleBinding)
+                    .labelsHidden()
+                    .tint(accent)
+            }
+            if isOn {
+                HStack {
+                    Text("Выберите цвет")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    ColorPicker("", selection: colorBinding, supportsOpacity: false)
+                        .labelsHidden()
+                }
+            }
+            if let caption, !caption.isEmpty {
+                Text(caption)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    // MARK: Пункты настроек
+
+    @ViewBuilder
+    private func controlView(_ id: String) -> some View {
+        switch id {
+        case "fontDesign":
+            block("Гарнитура шрифта", caption: "SF Pro — системная, Rounded — мягкая, Monospaced — техническая.") {
+                choiceRow(options: V5LogFontDesign.allCases.map { ($0.title, $0) },
+                          selection: binding(\.fontDesign))
+            }
+
+        case "domainFontSize":
+            sliderControl("Размер шрифта доменов", keyPath: \.domainFontSize, range: 12...20, step: 0.5,
+                          format: { String(format: "%.1f pt", $0) })
+
+        case "captionFontSize":
+            sliderControl("Размер подписей, времени и капсул", keyPath: \.captionFontSize, range: 9...14, step: 0.5,
+                          format: { String(format: "%.1f pt", $0) },
+                          caption: "Нижние подписи, время, тип, пинг и капсулы.")
+
+        case "domainLines":
+            block("Длинные домены") {
+                choiceRow(options: V5LogDomainLines.allCases.map { ($0.title, $0) },
+                          selection: binding(\.domainLines))
+            }
+
+        case "wideDomainLayout":
+            toggleControl("Широкий домен",
+                          caption: "Включено: время и пинг переносятся аккуратно под строку — домену достаётся вся ширина экрана.",
+                          keyPath: \.wideDomainLayout)
+
+        case "showChevron":
+            toggleControl("Шеврон › у строк",
+                          caption: "Показывать справа шеврон › — подсказка, что строка открывается по тапу.",
+                          keyPath: \.showChevron)
+
+        case "screenBackground":
+            block("Фон экрана Журнала", caption: "Фон всего экрана — отдельно от карточек дней.") {
+                choiceRow(options: V5LogScreenBackground.allCases.map { ($0.title, $0) },
+                          selection: binding(\.screenBackground))
+            }
+
+        case "customBackground":
+            if appearance.screenBackground == .custom || !query.isEmpty {
+                colorControl("Свой цвет фона", keyPath: \.customBackground,
+                             caption: "Используется, когда выбран фон «Свой».")
+            }
+
+        case "cardOpacity":
+            sliderControl("Непрозрачность карточки дня", keyPath: \.cardOpacity, range: 0.35...1.0, step: 0.01,
+                          format: { String(format: "%.0f%%", $0 * 100) },
+                          caption: "От лёгкого полупрозрачного стекла до плотной подложки.")
+
+        case "cardSideMargin":
+            sliderControl("Боковые поля карточек", keyPath: \.cardSideMargin, range: 8...24, step: 1,
+                          format: { "\(Int($0.rounded())) pt" })
+
+        case "cardCornerRadius":
+            sliderControl("Радиус углов карточек", keyPath: \.cardCornerRadius, range: 12...28, step: 1,
+                          format: { "\(Int($0.rounded())) pt" })
+
+        case "cardSpacing":
+            sliderControl("Отступ между карточками", keyPath: \.cardSpacing, range: 0...20, step: 1,
+                          format: { "\(Int($0.rounded())) pt" })
+
+        case "rowSpacing":
+            sliderControl("Отступы между строками", keyPath: \.rowSpacing, range: 6...18, step: 1,
+                          format: { "\(Int($0.rounded())) pt" },
+                          caption: "Чем меньше — тем больше строк на экране.")
+
+        case "lineOpacity":
+            sliderControl("Рамки и разделители", keyPath: \.lineOpacity, range: 0...0.35, step: 0.01,
+                          format: { value in
+                              value <= 0.002 ? "Без линий" : String(format: "%.0f%%", value / 0.35 * 100)
+                          },
+                          caption: "0% — совсем без линий (плоский режим), выше — чётче рамки карточек и разделители строк.")
+
+        case "iconSize":
+            sliderControl("Размер иконок доменов", keyPath: \.iconSize, range: 24...38, step: 1,
+                          format: { "\(Int($0.rounded())) pt" })
+
+        case "iconShape":
+            block("Форма иконок") {
+                choiceRow(options: V5LogIconShape.allCases.map { ($0.title, $0) },
+                          selection: binding(\.iconShape))
+            }
+
+        case "iconFillColor":
+            optionalColorControl("Цвет подложек иконок", keyPath: \.iconFillColor,
+                                 fallback: V5LogRGB(uiColor: .secondarySystemGroupedBackground),
+                                 caption: "Цвет кружочков/подложек под иконками доменов.")
+
+        case "allowedTextColor":
+            optionalColorControl("Цвет текста разрешённых запросов", keyPath: \.allowedTextColor,
+                                 fallback: V5LogRGB(uiColor: .label),
+                                 caption: "Цвет доменов у разрешённых (не заблокированных) запросов.")
+
+        case "blockedAccent":
+            block("Акцент заблокированных строк", caption: "Цвет текста, иконки правила и заливки блокировок.") {
+                choiceRow(options: V5LogBlockedAccent.allCases.map { ($0.title, $0) },
+                          selection: binding(\.blockedAccent))
+            }
+
+        case "blockedAccentCustom":
+            if appearance.blockedAccent == .custom || !query.isEmpty {
+                colorControl("Свой цвет акцента блокировок", keyPath: \.blockedAccentCustom)
+            }
+
+        case "blockedRowFill":
+            sliderControl("Заливка заблокированной строки", keyPath: \.blockedRowFill, range: 0...0.12, step: 0.01,
+                          format: { String(format: "%.0f%%", $0 * 100) },
+                          caption: "Слабая заливка всей строки блокировки — 0–12%.")
+
+        case "favorites":
+            favoritesControl()
+
+        case "pingColorBySpeed":
+            toggleControl("Цвет пинга по скорости",
+                          caption: "До 50 мс — зелёный, 50–200 мс — оранжевый, больше 200 мс — красный. Выключено — пинг нейтральный.",
+                          keyPath: \.pingColorBySpeed)
+
+        case "highlightNewRows":
+            toggleControl("Подсветка новых строк",
+                          caption: "После тапа по «↑ N новых» свежие строки ~1.5 секунды мягко подсвечиваются.",
+                          keyPath: \.highlightNewRows)
+
+        case "capsuleStyle":
+            block("Стиль капсул", caption: "Мягкий — полупрозрачная заливка, Контурный — тонкая рамка, Яркий — насыщеннее.") {
+                choiceRow(options: V5LogCapsuleStyle.allCases.map { ($0.title, $0) },
+                          selection: binding(\.capsuleStyle))
+            }
+
+        case "capsuleFill":
+            sliderControl("Заливка капсул", keyPath: \.capsuleFill, range: 0.08...0.30, step: 0.01,
+                          format: { String(format: "%.0f%%", $0 * 100) })
+
+        case "routeColors":
+            routeColorsControl()
+
+        case "showRouteFlags":
+            toggleControl("Флаги стран в капсулах",
+                          caption: "🇸🇪 SE #1, 🇲🇨 Monaco-Chain, 🇫🇮 Finland-AWG, 🇷🇺 DIRECT, 🇦🇩 Andorra-Chain, 🇦🇱 Albania-Chain, 🇱🇻 Latvia-AWG.",
+                          keyPath: \.showRouteFlags)
+
+        case "showDayCounts":
+            toggleControl("Счётчик событий в шапке дня",
+                          caption: "Показывать в заголовке дня число событий и блокировок: «Сегодня · 23 декабря 2026 · 142 · 18 блок.».",
+                          keyPath: \.showDayCounts)
+
+        case "collapseHeaderOnScroll":
+            toggleControl("Сворачивать шапку при скролле вниз",
+                          caption: "Когда листаешь ленту вниз, панель устройства и поиска плавно прячется; возвращается при свайпе вверх.",
+                          keyPath: \.collapseHeaderOnScroll)
+
+        case "hapticsEnabled":
+            toggleControl("Haptic (тактильный отклик)",
+                          caption: "Тактильный отклик на фильтрах, кнопке «Дата», «↑ N новых» и сбросе стиля.",
+                          keyPath: \.hapticsEnabled)
+
+        case "animationStyle":
+            block("Стиль анимации", caption: "Плавная (iOS) — как в системе, Мгновенная — без анимаций.") {
+                choiceRow(options: V5LogAnimationStyle.allCases.map { ($0.title, $0) },
+                          selection: binding(\.animationStyle))
+            }
+
+        default:
+            EmptyView()
+        }
+    }
+
+    // MARK: Избранные домены
+
+    private func favoritesControl() -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Избранные домены")
+                .font(.system(size: 13, weight: .semibold))
+            Text("Избранный домен выделяется в ленте звёздочкой ★ и своим цветом.")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            if appearance.favorites.isEmpty {
+                Text("Пока пусто — добавьте домен ниже.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+            }
+
+            ForEach(appearance.favorites) { fav in
+                HStack(spacing: 8) {
+                    ColorPicker("", selection: Binding<Color>(
+                        get: {
+                            store.appearance(for: target).favorites.first(where: { $0.id == fav.id })?.color.color
+                                ?? fav.color.color
+                        },
+                        set: { newValue in
+                            store.mutate(target) { a in
+                                if let i = a.favorites.firstIndex(where: { $0.id == fav.id }) {
+                                    a.favorites[i].color = V5LogRGB(color: newValue)
+                                }
+                            }
+                        }), supportsOpacity: false)
+                    .labelsHidden()
+
+                    Text("★ \(fav.domain)")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+
+                    Spacer(minLength: 4)
+
+                    Button {
+                        tapHaptic()
+                        store.mutate(target) { a in
+                            a.favorites.removeAll { $0.id == fav.id }
+                        }
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.red)
+                            .frame(width: 28, height: 28)
+                            .background(Color.red.opacity(0.10),
+                                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Удалить из избранного \(fav.domain)")
+                }
+            }
+
+            HStack(spacing: 6) {
+                TextField("домен, напр. dns.nextdns.io", text: $newFavorite)
+                    .font(.system(size: 12))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(Color.primary.opacity(0.06),
+                                in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                ColorPicker("", selection: Binding<Color>(
+                    get: { newFavoriteColor.color },
+                    set: { newFavoriteColor = V5LogRGB(color: $0) }), supportsOpacity: false)
+                .labelsHidden()
+                Button("Добавить") {
+                    addFavorite()
+                }
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(accent)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 6)
+                .background(accent.opacity(0.14), in: Capsule())
+                .buttonStyle(.plain)
+                .disabled(newFavorite.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func addFavorite() {
+        let domain = newFavorite.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !domain.isEmpty else { return }
+        tapHaptic()
+        store.mutate(target) { a in
+            if let i = a.favorites.firstIndex(where: { $0.domain.lowercased() == domain }) {
+                a.favorites[i].color = newFavoriteColor
+            } else {
+                a.favorites.append(V5LogFavorite(domain: domain, color: newFavoriteColor))
+            }
+        }
+        newFavorite = ""
+    }
+
+    // MARK: Цвета маршрутов
+
+    private func routeColorsControl() -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Цвета маршрутов")
+                .font(.system(size: 13, weight: .semibold))
+            Text("Свой цвет для каждой капсулы маршрута — коснитесь цветного кружка.")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(routeLabels, id: \.self) { label in
+                routeColorRow(label)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func routeColorRow(_ label: String) -> some View {
+        let custom = appearance.routeColorRGB(for: label)
+        let fallback = Self.defaultRouteColor(for: label)
+        let colorBinding = Binding<Color>(
+            get: { store.appearance(for: target).routeColorRGB(for: label)?.color ?? fallback.color },
+            set: { newValue in
+                store.mutate(target) { $0.routeColors[label] = V5LogRGB(color: newValue) }
+            }
+        )
+        return HStack(spacing: 8) {
+            if let flag = V5LogRouteFlags.flag(for: label) {
+                Text(flag)
+                    .font(.system(size: 13))
+            }
+            Text(label)
+                .font(.system(size: 12.5, weight: .semibold))
+                .lineLimit(1)
+            if custom != nil {
+                Text("свой")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(accent)
+            }
+            Spacer(minLength: 4)
+            if custom != nil {
+                Button {
+                    tapHaptic()
+                    store.mutate(target) { $0.routeColors.removeValue(forKey: label) }
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 14))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Сбросить цвет \(label)")
+            }
+            ColorPicker("", selection: colorBinding, supportsOpacity: false)
+                .labelsHidden()
+        }
+        .padding(.vertical, 1)
+    }
+
+    private static func defaultRouteColor(for label: String) -> V5LogRGB {
+        let s = label.trimmingCharacters(in: .whitespaces).uppercased()
+        if s == "DIRECT" { return V5LogRGB(r: 0.20, g: 0.78, b: 0.35) }
+        if s == "С УЛИЦЫ" { return V5LogRGB(r: 0.19, g: 0.69, b: 0.78) }
+        return V5LogRGB(r: 0.68, g: 0.32, b: 0.87)
+    }
+}

@@ -1,0 +1,759 @@
+import SwiftUI
+import UIKit
+
+// MARK: - v6.24 (build 81): живой редактор вида Журнала
+//
+// Одна `Codable`-структура `V5LogAppearance` хранит ВСЕ настройки вида ленты
+// Журнала и лежит в `UserDefaults` ОТДЕЛЬНО для светлой и тёмной темы.
+// `V5LogAppearanceStore` — общий стор (singleton): лист редактора
+// (`V5LogStyleSheet`) меняет значения, а `LogV5View` сразу отдаёт новую
+// `V5LogAppearance` в `V5LogCollectionView`, который перекрашивает только
+// видимые ячейки через `reconfigureItems` (без `reloadData`) и обновляет
+// decoration-карточки дней. Никаких blur и shadowPath внутри ячеек — 120 Гц
+// сохранены.
+
+// MARK: - Цвет (Codable)
+
+/// Цвет в sRGB — хранится в `UserDefaults` как числа, чтобы настройки вида
+/// переживали перезапуск и не зависели от `UIColor`/`Color`-кодирования.
+struct V5LogRGB: Codable, Equatable, Hashable {
+    var r: Double
+    var g: Double
+    var b: Double
+    var a: Double
+
+    init(r: Double, g: Double, b: Double, a: Double = 1) {
+        self.r = r
+        self.g = g
+        self.b = b
+        self.a = a
+    }
+
+    init(uiColor: UIColor) {
+        var rr: CGFloat = 0, gg: CGFloat = 0, bb: CGFloat = 0, aa: CGFloat = 0
+        if uiColor.getRed(&rr, green: &gg, blue: &bb, alpha: &aa) {
+            r = Double(rr); g = Double(gg); b = Double(bb); a = Double(aa)
+        } else if let comps = uiColor.cgColor.components, !comps.isEmpty {
+            if comps.count == 2 {
+                r = Double(comps[0]); g = Double(comps[0]); b = Double(comps[0]); a = Double(comps[1])
+            } else {
+                r = Double(comps[0])
+                g = Double(comps[min(1, comps.count - 1)])
+                b = Double(comps[min(2, comps.count - 1)])
+                a = comps.count > 3 ? Double(comps[3]) : 1
+            }
+        } else {
+            r = 0.5; g = 0.5; b = 0.5; a = 1
+        }
+    }
+
+    init(color: Color) {
+        self.init(uiColor: UIColor(color))
+    }
+
+    var uiColor: UIColor {
+        UIColor(red: CGFloat(r), green: CGFloat(g), blue: CGFloat(b), alpha: CGFloat(a))
+    }
+
+    var color: Color {
+        Color(.sRGB, red: r, green: g, blue: b, opacity: a)
+    }
+
+    func withAlpha(_ alpha: Double) -> V5LogRGB {
+        V5LogRGB(r: r, g: g, b: b, a: alpha)
+    }
+
+    func clamped() -> V5LogRGB {
+        V5LogRGB(r: min(max(r, 0), 1), g: min(max(g, 0), 1),
+                 b: min(max(b, 0), 1), a: min(max(a, 0), 1))
+    }
+}
+
+// MARK: - Перечисления настроек
+
+enum V5LogThemeTarget: String, Codable, CaseIterable, Identifiable {
+    case light
+    case dark
+
+    var id: String { rawValue }
+    var title: String { self == .light ? "Светлая" : "Тёмная" }
+}
+
+enum V5LogFontDesign: String, Codable, CaseIterable, Identifiable {
+    case sfPro
+    case rounded
+    case monospaced
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .sfPro: return "SF Pro"
+        case .rounded: return "Rounded"
+        case .monospaced: return "Monospaced"
+        }
+    }
+
+    var uiDesign: UIFontDescriptor.SystemDesign {
+        switch self {
+        case .sfPro: return .default
+        case .rounded: return .rounded
+        case .monospaced: return .monospaced
+        }
+    }
+}
+
+enum V5LogDomainLines: String, Codable, CaseIterable, Identifiable {
+    case one
+    case two
+
+    var id: String { rawValue }
+    var title: String { self == .one ? "1 строка" : "2 строки" }
+    var lines: Int { self == .one ? 1 : 2 }
+}
+
+enum V5LogIconShape: String, Codable, CaseIterable, Identifiable {
+    case squircle
+    case circle
+    case plain
+    case hidden
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .squircle: return "Squircle"
+        case .circle: return "Круг"
+        case .plain: return "Без подложки"
+        case .hidden: return "Скрыть"
+        }
+    }
+}
+
+enum V5LogCapsuleStyle: String, Codable, CaseIterable, Identifiable {
+    case soft
+    case outlined
+    case vivid
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .soft: return "Мягкий"
+        case .outlined: return "Контурный"
+        case .vivid: return "Яркий"
+        }
+    }
+}
+
+enum V5LogScreenBackground: String, Codable, CaseIterable, Identifiable {
+    case standard
+    case warm
+    case cold
+    case oled
+    case custom
+
+    var id: String { rawValue }
+
+    /// Короткая подпись для чипа выбора.
+    var title: String {
+        switch self {
+        case .standard: return "Стандарт"
+        case .warm: return "Тёплый"
+        case .cold: return "Холодный"
+        case .oled: return "OLED"
+        case .custom: return "Свой"
+        }
+    }
+
+    var fullTitle: String {
+        switch self {
+        case .standard: return "Стандарт (Aurora)"
+        case .warm: return "Тёплый"
+        case .cold: return "Холодный"
+        case .oled: return "OLED-чёрный"
+        case .custom: return "Свой цвет"
+        }
+    }
+}
+
+enum V5LogBlockedAccent: String, Codable, CaseIterable, Identifiable {
+    case red
+    case coral
+    case orange
+    case purple
+    case custom
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .red: return "Красный"
+        case .coral: return "Коралловый"
+        case .orange: return "Оранжевый"
+        case .purple: return "Фиолетовый"
+        case .custom: return "Свой"
+        }
+    }
+
+    /// Готовый цвет палитры (`nil` — «Свой» — берётся `blockedAccentCustom`).
+    var preset: V5LogRGB? {
+        switch self {
+        case .red: return V5LogRGB(r: 1.0, g: 0.231, b: 0.188)
+        case .coral: return V5LogRGB(r: 1.0, g: 0.451, b: 0.353)
+        case .orange: return V5LogRGB(r: 1.0, g: 0.584, b: 0.0)
+        case .purple: return V5LogRGB(r: 0.686, g: 0.322, b: 0.871)
+        case .custom: return nil
+        }
+    }
+}
+
+enum V5LogAnimationStyle: String, Codable, CaseIterable, Identifiable {
+    case smooth
+    case instant
+
+    var id: String { rawValue }
+    var title: String { self == .smooth ? "Плавная (iOS)" : "Мгновенная" }
+}
+
+/// Избранный домен: всегда выделяется в ленте звёздочкой и своим цветом.
+struct V5LogFavorite: Codable, Equatable, Identifiable {
+    var domain: String
+    var color: V5LogRGB
+
+    var id: String { domain.lowercased() }
+}
+
+// MARK: - Флаги стран для капсул маршрутов
+
+enum V5LogRouteFlags {
+    /// Флаг страны для короткой метки маршрута: `SE #1` → 🇸🇪,
+    /// `Monaco-Chain` → 🇲🇨, `DIRECT` → 🇷🇺.
+    static func flag(for label: String) -> String? {
+        let s = label.trimmingCharacters(in: .whitespaces).uppercased()
+        guard !s.isEmpty else { return nil }
+        if s == "DIRECT" || s.contains("RUSSIA") || s.contains("MOSCOW") { return "🇷🇺" }
+        let table: [(String, String)] = [
+            ("ALBANIA", "🇦🇱"), ("ANDORRA", "🇦🇩"), ("LATVIA", "🇱🇻"),
+            ("MONACO", "🇲🇨"), ("FINLAND", "🇫🇮"), ("SWEDEN", "🇸🇪"),
+            ("ESTONIA", "🇪🇪"), ("GERMANY", "🇩🇪"), ("NETHERLANDS", "🇳🇱"),
+            ("TURKEY", "🇹🇷"), ("SINGAPORE", "🇸🇬"), ("JAPAN", "🇯🇵"),
+            ("FRANCE", "🇫🇷"), ("POLAND", "🇵🇱"), ("LITHUANIA", "🇱🇹"),
+            ("USA", "🇺🇸"), ("AMERICA", "🇺🇸"), ("BRITAIN", "🇬🇧"), ("UK", "🇬🇧")
+        ]
+        for (needle, flag) in table where s.contains(needle) { return flag }
+        if s.hasPrefix("SE") || s.contains(" SE") || s.contains("-SE") { return "🇸🇪" }
+        if s.hasPrefix("FI") || s.contains(" FI") { return "🇫🇮" }
+        if s.hasPrefix("LV") || s.contains(" LV") { return "🇱🇻" }
+        if s.hasPrefix("AL") || s.contains(" AL") { return "🇦🇱" }
+        if s.hasPrefix("AD") || s.contains(" AD") { return "🇦🇩" }
+        return nil
+    }
+}
+
+// MARK: - Общие цвета и шрифты (кэш)
+
+enum V5LogFonts {
+    private static let cache = NSCache<NSString, UIFont>()
+
+    /// Шрифт с выбранной гарнитурой (`SF Pro` / `Rounded` / `Monospaced`).
+    /// Кэшируется: ячейки при прокрутке не создают дескрипторы заново.
+    static func font(size: CGFloat, weight: UIFont.Weight,
+                     design: V5LogFontDesign, monospacedDigits: Bool = false) -> UIFont {
+        let key = "\(size)|\(weight.rawValue)|\(design.rawValue)|\(monospacedDigits ? 1 : 0)" as NSString
+        if let cached = cache.object(forKey: key) { return cached }
+        var base = monospacedDigits
+            ? UIFont.monospacedDigitSystemFont(ofSize: size, weight: weight)
+            : UIFont.systemFont(ofSize: size, weight: weight)
+        if design != .sfPro, let descriptor = base.fontDescriptor.withDesign(design.uiDesign) {
+            base = UIFont(descriptor: descriptor, size: size)
+        }
+        cache.setObject(base, forKey: key)
+        return base
+    }
+}
+
+/// Смешивание двух явных цветов (как в 6.22: плотная заливка капсулы без
+/// альфа-слоёв на GPU).
+private func v5LogMix(_ base: UIColor, _ tint: UIColor, fraction: CGFloat) -> UIColor {
+    var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0
+    var r2: CGFloat = 0, g2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 0
+    guard tint.getRed(&r1, green: &g1, blue: &b1, alpha: &a1),
+          base.getRed(&r2, green: &g2, blue: &b2, alpha: &a2) else { return base }
+    let f = min(max(fraction, 0), 1)
+    return UIColor(red: r1 * f + r2 * (1 - f),
+                   green: g1 * f + g2 * (1 - f),
+                   blue: b1 * f + b2 * (1 - f),
+                   alpha: 1)
+}
+
+// MARK: - Модель вида (светлая / тёмная отдельно)
+
+struct V5LogAppearance: Codable, Equatable {
+    /// Служебный признак темы (выставляется стором при загрузке).
+    var isDarkTheme: Bool = false
+
+    // — Шрифты и раскладка —
+    var fontDesign: V5LogFontDesign = .sfPro
+    /// Размер шрифта доменов, 12–20 pt (по умолчанию 15.5).
+    var domainFontSize: Double = 15.5
+    /// Размер нижних подписей / времени / пинга / капсул, 9–14 pt (11.5).
+    var captionFontSize: Double = 11.5
+    var domainLines: V5LogDomainLines = .one
+    /// «Широкий домен»: время и пинг переносятся под строку.
+    var wideDomainLayout: Bool = false
+    /// Шеврон `›` справа у строк.
+    var showChevron: Bool = false
+
+    // — Фон и карточки дней —
+    var screenBackground: V5LogScreenBackground = .standard
+    var customBackground: V5LogRGB = V5LogRGB(r: 0.05, g: 0.06, b: 0.09)
+    /// Непрозрачность карточки дня: 0.35 (лёгкое стекло) … 1.0 (плотная).
+    var cardOpacity: Double = 0.90
+    /// Боковые поля карточек, 8–24 pt.
+    var cardSideMargin: Double = 16
+    /// Радиус углов карточек, 12–28 pt.
+    var cardCornerRadius: Double = 21
+    /// Отступ между карточками дней, 0–20 pt.
+    var cardSpacing: Double = 6
+    /// Вертикальные отступы строк, 6–18 pt.
+    var rowSpacing: Double = 12
+    /// Яркость/прозрачность рамок и разделителей, 0…0.35 (0 — без линий).
+    var lineOpacity: Double = 0.09
+
+    // — Иконки, цвета, акценты —
+    /// Размер иконок доменов, 24–38 pt.
+    var iconSize: Double = 30
+    var iconShape: V5LogIconShape = .squircle
+    /// Цвет подложки иконок (`nil` — стандартный).
+    var iconFillColor: V5LogRGB? = nil
+    /// Цвет текста разрешённых запросов (`nil` — системный `.label`).
+    var allowedTextColor: V5LogRGB? = nil
+    var blockedAccent: V5LogBlockedAccent = .red
+    var blockedAccentCustom: V5LogRGB = V5LogRGB(r: 1.0, g: 0.231, b: 0.188)
+    /// Заливка всей заблокированной строки, 0…0.12 (0–12 %).
+    var blockedRowFill: Double = 0.0
+    /// Избранные домены: звёздочка + цвет в ленте.
+    var favorites: [V5LogFavorite] = []
+    /// Цвет пинга по скорости: <50 мс зелёный / 50–200 оранжевый / >200 красный.
+    var pingColorBySpeed: Bool = true
+    /// Мягкая подсветка свежих строк ~1.5 с после тапа по «↑ N новых».
+    var highlightNewRows: Bool = true
+
+    // — Капсулы и маршруты —
+    var capsuleStyle: V5LogCapsuleStyle = .soft
+    /// Заливка капсул, 0.08…0.30 (8–30 %).
+    var capsuleFill: Double = 0.12
+    /// Свой цвет для каждого маршрута: ключ — метка («DIRECT», «SE #1», «С улицы»…).
+    var routeColors: [String: V5LogRGB] = [:]
+    /// Флаги стран в капсулах маршрутов (🇸🇪 SE #1, 🇷🇺 DIRECT…).
+    var showRouteFlags: Bool = false
+
+    // — Шапка дня и поведение —
+    var showDayCounts: Bool = true
+    var collapseHeaderOnScroll: Bool = true
+    var hapticsEnabled: Bool = true
+    var animationStyle: V5LogAnimationStyle = .smooth
+
+    // MARK: Значения по умолчанию
+
+    static func defaultAppearance(forDark dark: Bool) -> V5LogAppearance {
+        var a = V5LogAppearance()
+        a.isDarkTheme = dark
+        a.cardOpacity = dark ? 0.94 : 0.90
+        a.customBackground = dark
+            ? V5LogRGB(r: 0.05, g: 0.06, b: 0.09)
+            : V5LogRGB(r: 0.95, g: 0.96, b: 0.98)
+        return a
+    }
+
+    /// Страховка от битых/устаревших значений из `UserDefaults`.
+    func clamped() -> V5LogAppearance {
+        var c = self
+        c.domainFontSize = min(max(domainFontSize, 12), 20)
+        c.captionFontSize = min(max(captionFontSize, 9), 14)
+        c.cardOpacity = min(max(cardOpacity, 0.35), 1.0)
+        c.cardSideMargin = min(max(cardSideMargin, 8), 24)
+        c.cardCornerRadius = min(max(cardCornerRadius, 12), 28)
+        c.cardSpacing = min(max(cardSpacing, 0), 20)
+        c.rowSpacing = min(max(rowSpacing, 6), 18)
+        c.lineOpacity = min(max(lineOpacity, 0), 0.35)
+        c.iconSize = min(max(iconSize, 24), 38)
+        c.blockedRowFill = min(max(blockedRowFill, 0), 0.12)
+        c.capsuleFill = min(max(capsuleFill, 0.08), 0.30)
+        c.customBackground = customBackground.clamped()
+        c.blockedAccentCustom = blockedAccentCustom.clamped()
+        if let iconFillColor { c.iconFillColor = iconFillColor.clamped() }
+        if let allowedTextColor { c.allowedTextColor = allowedTextColor.clamped() }
+        c.favorites = favorites.map {
+            V5LogFavorite(domain: $0.domain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                          color: $0.color.clamped())
+        }.filter { !$0.domain.isEmpty }
+        c.routeColors = routeColors.mapValues { $0.clamped() }
+        return c
+    }
+
+    // MARK: Производные значения
+
+    private var themeTrait: UITraitCollection {
+        UITraitCollection(userInterfaceStyle: isDarkTheme ? .dark : .light)
+    }
+
+    private func resolved(_ color: UIColor) -> UIColor {
+        color.resolvedColor(with: themeTrait)
+    }
+
+    /// Гарнитура домена (semibold / bold для блокировки).
+    var domainFont: UIFont {
+        V5LogFonts.font(size: CGFloat(domainFontSize), weight: .semibold, design: fontDesign)
+    }
+
+    var domainBlockedFont: UIFont {
+        V5LogFonts.font(size: CGFloat(domainFontSize), weight: .bold, design: fontDesign)
+    }
+
+    /// Время / пинг / тип.
+    var captionFont: UIFont {
+        V5LogFonts.font(size: CGFloat(captionFontSize), weight: .regular,
+                        design: fontDesign, monospacedDigits: true)
+    }
+
+    var captionStrongFont: UIFont {
+        V5LogFonts.font(size: CGFloat(captionFontSize), weight: .semibold,
+                        design: fontDesign, monospacedDigits: true)
+    }
+
+    /// Капсулы: чуть меньше нижних подписей (как 10.5 при 11.5).
+    var capsuleFont: UIFont {
+        let size = max(9, CGFloat(captionFontSize) - 1)
+        return V5LogFonts.font(size: size, weight: .semibold, design: fontDesign)
+    }
+
+    var ruleFont: UIFont {
+        V5LogFonts.font(size: CGFloat(captionFontSize), weight: .medium, design: fontDesign)
+    }
+
+    /// Цвет заблокированных строк (текст домена, правило, иконка).
+    var blockedAccentRGB: V5LogRGB {
+        blockedAccent.preset ?? blockedAccentCustom
+    }
+
+    var blockedAccentUIColor: UIColor { blockedAccentRGB.uiColor }
+    var blockedAccentColor: Color { blockedAccentRGB.color }
+
+    /// Цвет текста разрешённых запросов.
+    var allowedTextUIColor: UIColor {
+        allowedTextColor?.uiColor ?? .label
+    }
+
+    /// Плотная подложка карточки (белая / графит) с выбранной непрозрачностью.
+    var cardBaseColor: UIColor {
+        isDarkTheme
+            ? UIColor(red: 0.118, green: 0.125, blue: 0.157, alpha: 1)
+            : UIColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 1)
+    }
+
+    var cardFillColor: UIColor {
+        cardBaseColor.withAlphaComponent(CGFloat(cardOpacity))
+    }
+
+    /// Контур карточки: 0 — «совсем без линий».
+    var cardStrokeColor: UIColor {
+        guard lineOpacity > 0.002 else { return .clear }
+        let alpha: CGFloat = isDarkTheme
+            ? CGFloat(lineOpacity) + 0.01
+            : CGFloat(lineOpacity) * 0.65
+        return isDarkTheme
+            ? UIColor.white.withAlphaComponent(min(alpha, 0.6))
+            : UIColor.black.withAlphaComponent(min(alpha, 0.5))
+    }
+
+    var hairlineColor: UIColor {
+        guard lineOpacity > 0.002 else { return .clear }
+        return resolved(.label).withAlphaComponent(CGFloat(lineOpacity))
+    }
+
+    var iconStrokeColor: UIColor {
+        isDarkTheme
+            ? UIColor.white.withAlphaComponent(0.12)
+            : UIColor.black.withAlphaComponent(0.07)
+    }
+
+    var iconFillUIColor: UIColor {
+        if let iconFillColor { return iconFillColor.uiColor }
+        return isDarkTheme
+            ? UIColor.white.withAlphaComponent(0.075)
+            : UIColor.black.withAlphaComponent(0.045)
+    }
+
+    var neutralPillTint: UIColor {
+        isDarkTheme ? UIColor.white : UIColor.black
+    }
+
+    /// Цвет задержки: по скорости (<50 мс зелёный, 50–200 оранжевый, >200 красный)
+    /// или нейтральный, если тумблер выключен.
+    func pingColor(for value: Double?) -> UIColor {
+        guard pingColorBySpeed, let value, value >= 1 else { return .tertiaryLabel }
+        if value < 50 { return .systemGreen }
+        if value <= 200 { return .systemOrange }
+        return .systemRed
+    }
+
+    /// Заливка капсулы по выбранному стилю.
+    func capsuleFillColor(tint: UIColor, base: UIColor? = nil) -> UIColor {
+        let baseColor = resolved(base ?? cardBaseColor)
+        let tintColor = resolved(tint)
+        let fraction: CGFloat
+        switch capsuleStyle {
+        case .soft: fraction = CGFloat(capsuleFill)
+        case .outlined: fraction = CGFloat(capsuleFill) * 0.35
+        case .vivid: fraction = min(0.60, CGFloat(capsuleFill) + 0.15)
+        }
+        return v5LogMix(baseColor, tintColor, fraction: fraction)
+    }
+
+    /// Рамка капсулы — только у «Контурного» стиля.
+    func capsuleBorderColor(tint: UIColor) -> UIColor? {
+        guard capsuleStyle == .outlined else { return nil }
+        return resolved(tint).withAlphaComponent(0.55)
+    }
+
+    func routeColorRGB(for label: String) -> V5LogRGB? {
+        if let direct = routeColors[label] { return direct }
+        let key = label.trimmingCharacters(in: .whitespaces).uppercased()
+        for (k, v) in routeColors
+        where k.trimmingCharacters(in: .whitespaces).uppercased() == key {
+            return v
+        }
+        return nil
+    }
+
+    func routeColor(for label: String) -> Color? {
+        routeColorRGB(for: label)?.color
+    }
+
+    func favoriteColorRGB(for domain: String) -> V5LogRGB? {
+        let key = domain.trimmingCharacters(in: .whitespaces).lowercased()
+        return favorites.first { $0.domain.lowercased() == key }?.color
+    }
+
+    /// Отступ разделителя от левого края строки (зависит от иконки):
+    /// 14 pt поля ячейки + иконка + 10 pt зазора до текста.
+    var separatorInset: CGFloat {
+        if iconShape == .hidden { return 14 }
+        return 14 + CGFloat(iconSize) + 10
+    }
+
+    /// Анимация экрана Журнала: `.smooth` — как в iOS, `.instant` — без анимаций.
+    var uiAnimation: Animation? {
+        animationStyle == .smooth ? .easeInOut(duration: 0.22) : nil
+    }
+}
+
+// MARK: - Стиль карточки дня (runtime для decoration-вью)
+
+struct V5LogCardStyle: Equatable {
+    var cornerRadius: CGFloat
+    var strokeWidth: CGFloat
+    var strokeColor: UIColor
+    var fillColor: UIColor
+
+    init(appearance: V5LogAppearance) {
+        cornerRadius = CGFloat(appearance.cardCornerRadius)
+        let hasLine = appearance.lineOpacity > 0.002
+        strokeWidth = hasLine ? 0.5 : 0
+        strokeColor = appearance.cardStrokeColor
+        fillColor = appearance.cardFillColor
+    }
+
+    static let standard = V5LogCardStyle(appearance: .defaultAppearance(forDark: false))
+}
+
+/// Текущий стиль карточки — читает `V5LogDayCardView` (decoration-вью
+/// секции), а координатор обновляет перед `invalidateLayout()`.
+@MainActor
+enum V5LogStyleRuntime {
+    static var cardStyle: V5LogCardStyle = .standard
+}
+
+/// Метрики compositional layout, меняющиеся из редактора вида.
+struct V5LogLayoutMetrics: Equatable {
+    var side: CGFloat = 16
+    var cardSpacing: CGFloat = 6
+
+    init() {}
+
+    init(appearance: V5LogAppearance) {
+        side = CGFloat(appearance.cardSideMargin)
+        cardSpacing = CGFloat(appearance.cardSpacing)
+    }
+}
+
+// MARK: - Стор настроек (UserDefaults, отдельно светлая / тёмная)
+
+@MainActor
+final class V5LogAppearanceStore: ObservableObject {
+    static let shared = V5LogAppearanceStore()
+
+    private enum Key {
+        static let light = "v5_log_appearance_light_v1"
+        static let dark = "v5_log_appearance_dark_v1"
+        static let savedLight = "v5_log_appearance_saved_light_v1"
+        static let savedDark = "v5_log_appearance_saved_dark_v1"
+        static let editDark = "v5_log_appearance_edit_dark"
+    }
+
+    @Published var light: V5LogAppearance
+    @Published var dark: V5LogAppearance
+    /// Какую тему сейчас правит лист редактора («Светлая / Тёмная»).
+    @Published var editDark: Bool {
+        didSet { defaults.set(editDark, forKey: Key.editDark) }
+    }
+    /// Лёгкий токен изменений: по нему экран понимает, что пора перекрасить ленту.
+    @Published private(set) var revision: Int = 0
+    @Published private(set) var canUndo: Bool = false
+    @Published private(set) var savedLight: V5LogAppearance?
+    @Published private(set) var savedDark: V5LogAppearance?
+
+    private let defaults = UserDefaults.standard
+    private var undoStack: [(light: V5LogAppearance, dark: V5LogAppearance)] = []
+    private let maxUndo = 40
+
+    private init() {
+        let decoder = JSONDecoder()
+        func load(_ key: String, dark isDark: Bool) -> V5LogAppearance {
+            if let data = UserDefaults.standard.data(forKey: key),
+               let decoded = try? decoder.decode(V5LogAppearance.self, from: data) {
+                var a = decoded.clamped()
+                a.isDarkTheme = isDark
+                return a
+            }
+            return .defaultAppearance(forDark: isDark)
+        }
+        light = load(Key.light, dark: false)
+        dark = load(Key.dark, dark: true)
+        if let data = UserDefaults.standard.data(forKey: Key.savedLight),
+           let decoded = try? decoder.decode(V5LogAppearance.self, from: data) {
+            var a = decoded.clamped()
+            a.isDarkTheme = false
+            savedLight = a
+        }
+        if let data = UserDefaults.standard.data(forKey: Key.savedDark),
+           let decoded = try? decoder.decode(V5LogAppearance.self, from: data) {
+            var a = decoded.clamped()
+            a.isDarkTheme = true
+            savedDark = a
+        }
+        editDark = UserDefaults.standard.bool(forKey: Key.editDark)
+    }
+
+    // MARK: Чтение
+
+    func appearance(for target: V5LogThemeTarget) -> V5LogAppearance {
+        target == .dark ? dark : light
+    }
+
+    func appearance(forDark darkScheme: Bool) -> V5LogAppearance {
+        darkScheme ? dark : light
+    }
+
+    func hasSavedStyle(_ target: V5LogThemeTarget) -> Bool {
+        target == .dark ? savedDark != nil : savedLight != nil
+    }
+
+    // MARK: Запись
+
+    /// Закоммитить изменения в выбранную тему. `recordUndo` — положить
+    /// предыдущее состояние в стек `Отмена` (для слайдеров — один раз на
+    /// начало перетаскивания, через `beginEdit`).
+    func mutate(_ target: V5LogThemeTarget, recordUndo: Bool = true,
+                _ change: (inout V5LogAppearance) -> Void) {
+        let current = appearance(for: target)
+        var copy = current
+        change(&copy)
+        copy.isDarkTheme = target == .dark
+        let next = copy.clamped()
+        guard next != current else { return }
+        if recordUndo { pushUndo() }
+        assign(next, to: target)
+        revision += 1
+        persist()
+    }
+
+    /// Запомнить состояние для одного шага `Отмена` (начало движения слайдера).
+    func beginEdit(_ target: V5LogThemeTarget) {
+        _ = target
+        pushUndo()
+    }
+
+    func undo() {
+        guard let last = undoStack.popLast() else { return }
+        light = last.light
+        dark = last.dark
+        canUndo = !undoStack.isEmpty
+        revision += 1
+        persist()
+    }
+
+    /// «Сохранить как мой стиль» — слот пользователя для этой темы.
+    func saveMyStyle(_ target: V5LogThemeTarget) {
+        let value = appearance(for: target)
+        if target == .dark { savedDark = value } else { savedLight = value }
+        persistSaved()
+    }
+
+    /// «Загрузить мой стиль» — вернуть сохранённый слот (с шагом `Отмена`).
+    func loadMyStyle(_ target: V5LogThemeTarget) {
+        guard let saved = (target == .dark ? savedDark : savedLight) else { return }
+        pushUndo()
+        var copy = saved
+        copy.isDarkTheme = target == .dark
+        assign(copy.clamped(), to: target)
+        revision += 1
+        persist()
+    }
+
+    /// «Сбросить» — настройки этой темы по умолчанию (с шагом `Отмена`).
+    func reset(_ target: V5LogThemeTarget) {
+        pushUndo()
+        assign(.defaultAppearance(forDark: target == .dark), to: target)
+        revision += 1
+        persist()
+    }
+
+    // MARK: Внутреннее
+
+    private func assign(_ value: V5LogAppearance, to target: V5LogThemeTarget) {
+        if target == .dark { dark = value } else { light = value }
+    }
+
+    private func pushUndo() {
+        let snapshot = (light: light, dark: dark)
+        if let last = undoStack.last, last.light == snapshot.light, last.dark == snapshot.dark {
+            return
+        }
+        undoStack.append(snapshot)
+        if undoStack.count > maxUndo { undoStack.removeFirst(undoStack.count - maxUndo) }
+        canUndo = !undoStack.isEmpty
+    }
+
+    private func persist() {
+        let encoder = JSONEncoder()
+        if let data = try? encoder.encode(light) {
+            defaults.set(data, forKey: Key.light)
+        }
+        if let data = try? encoder.encode(dark) {
+            defaults.set(data, forKey: Key.dark)
+        }
+    }
+
+    private func persistSaved() {
+        let encoder = JSONEncoder()
+        if let savedLight, let data = try? encoder.encode(savedLight) {
+            defaults.set(data, forKey: Key.savedLight)
+        }
+        if let savedDark, let data = try? encoder.encode(savedDark) {
+            defaults.set(data, forKey: Key.savedDark)
+        }
+    }
+}

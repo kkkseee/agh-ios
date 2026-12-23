@@ -216,6 +216,8 @@ extension AGHClient {
 /// на одном экране (это уже ловили в build 41), поэтому все шторки — через
 /// одно значение.
 private enum V5LogSheet: Identifiable {
+    /// v6.24: редактор вида Журнала (полупрозрачный лист над лентой).
+    case style
     case details(V5MergedRow)
     case why(String)
     case route(String)
@@ -225,6 +227,7 @@ private enum V5LogSheet: Identifiable {
 
     var id: String {
         switch self {
+        case .style: return "style"
         case .details(let row): return "details|\(row.id)"
         case .why(let domain): return "why|\(domain)"
         case .route(let domain): return "route|\(domain)"
@@ -410,6 +413,10 @@ struct LogV5View: View {
     @EnvironmentObject var tools: ToolsClient
     @EnvironmentObject var theme: ThemeSettings
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.colorScheme) private var colorScheme
+
+    /// v6.24: настройки вида Журнала (светлая / тёмная тема отдельно).
+    @ObservedObject private var styleStore = V5LogAppearanceStore.shared
 
     /// Ключ выбранного устройства (`home|IP`, `nextdns|имя`, `street|id`).
     @AppStorage("v5_log_device_id") private var deviceRaw = ""
@@ -418,6 +425,11 @@ struct LogV5View: View {
     /// v6.20: лента Журнала на UIKit `UICollectionView` (NetNewsWire-подход).
     /// `false` — мгновенный откат на прежний SwiftUI `List` (`V5LogFeedList`).
     @AppStorage("v5_log_uikit_feed") private var uikitFeed = true
+
+    /// v6.24: защита «Пауза интернета», сворачивание шапки.
+    @State private var pendingPauseDevice: V5JournalDevice?
+    @State private var headerCollapsed = false
+    @State private var highlightToken = 0
 
     @State private var logFilter: V5LogTrafficFilter = .all
     @State private var dateFilter: V5LogDayFilter = .all
@@ -469,6 +481,18 @@ struct LogV5View: View {
     @State private var scrollToTopAnimated = false
 
     private var accent: Color { theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49) }
+
+    /// v6.24: вид Журнала для текущей темы (светлая/тёмная настраиваются отдельно).
+    private var appearance: V5LogAppearance {
+        styleStore.appearance(forDark: colorScheme == .dark)
+    }
+
+    /// Лёгкий токен смены вида для UIKit-ленты.
+    private var appearanceToken: String {
+        "\(styleStore.revision)|\(colorScheme == .dark ? "d" : "l")"
+    }
+
+    private var journalIsDark: Bool { colorScheme == .dark }
 
     /// v6.20: непрозрачная подложка ряда фильтров в тоне Aurora — вместо
     /// живого `.ultraThinMaterial` (блюр прокручиваемого контента на каждом кадре).
@@ -912,7 +936,8 @@ struct LogV5View: View {
     /// справа от него — дата больше не перекрывается.
     private var newItemsPill: some View {
         Button {
-            Haptics.tap()
+            if appearance.hapticsEnabled { Haptics.tap() }
+            highlightToken += 1
             unfreezeLive(scrollToTop: true)
         } label: {
             HStack(spacing: 5) {
@@ -935,6 +960,55 @@ struct LogV5View: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Показать новые события: \(pendingNewCount)")
+    }
+
+    /// v6.24: отдельная компактная кнопка «Дата» — плавающий стек
+    /// `.topTrailing`: сначала «↑ N новых», под ней — «Дата» (иконка
+    /// календаря + выбранный день). Кнопки «Все / Сегодня / Вчера / Дата»
+    /// из ряда фильтров убраны.
+    private var dateButton: some View {
+        let active = dateFilter != .all
+        return Button {
+            if appearance.hapticsEnabled { Haptics.tap() }
+            if case .day(let date) = dateFilter { pickedDay = date } else { pickedDay = Date() }
+            showDayPicker = true
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "calendar")
+                    .font(.system(size: 10.5, weight: .semibold))
+                Text(dayChipTitle)
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+                    .monospacedDigit()
+            }
+            .foregroundStyle(active ? accent : Color.primary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.94), in: Capsule())
+            .overlay(
+                Capsule().strokeBorder((active ? accent : Color.primary).opacity(active ? 0.45 : 0.10), lineWidth: 0.7)
+            )
+            .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Выбрать дату в журнале: \(dayChipTitle)")
+    }
+
+    /// v6.24: маршруты для редактора вида — базовые + встретившиеся в ленте.
+    private var styleRouteLabels: [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        let defaults = ["DIRECT", "С улицы", "SE #1", "Monaco-Chain", "Finland-AWG",
+                        "Andorra-Chain", "Albania-Chain", "Latvia-AWG"]
+        for label in defaults where seen.insert(label).inserted { out.append(label) }
+        for domain in derived.routeDomains {
+            if let label = client.routeMatches[domain]?.shortLabel, !label.isEmpty,
+               seen.insert(label).inserted {
+                out.append(label)
+            }
+        }
+        return out
     }
 
     // MARK: - v6.8: пакетная метка маршрута (DIRECT / узел)
@@ -1311,6 +1385,9 @@ struct LogV5View: View {
                 badgeFor: { row in routeBadgeInfo(for: row) },
                 scrollToTopToken: scrollToTopToken,
                 scrollToTopAnimated: scrollToTopAnimated,
+                appearance: appearance,
+                appearanceToken: appearanceToken,
+                highlightToken: highlightToken,
                 onShowAll: {
                     Haptics.tap()
                     deviceRaw = ""
@@ -1356,6 +1433,11 @@ struct LogV5View: View {
                     freezeLiveIfNeeded()
                 },
                 onScrollPhaseChange: handleScrollPhase,
+                onHeaderCollapse: { collapsed in
+                    if appearance.collapseHeaderOnScroll && headerCollapsed != collapsed {
+                        withAnimation(appearance.uiAnimation) { headerCollapsed = collapsed }
+                    }
+                },
                 onRefresh: { await refreshAll() },
                 onPrefetchRoutes: { domains in
                     client.enqueueRouteBatch(domains: domains)
@@ -1439,7 +1521,12 @@ struct LogV5View: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            header
+            // v6.24: «Сворачивать шапку при скролле вниз» — панель устройства
+            // и поиска плавно уезжает и возвращается при свайпе вверх.
+            if !(appearance.collapseHeaderOnScroll && headerCollapsed) {
+                header
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
 
             NavigationStack {
                 ScrollViewReader { proxy in
@@ -1449,12 +1536,17 @@ struct LogV5View: View {
                 // v6.22: справа в зоне заголовка дня (iOS 27: заголовок слева,
                 // пилюля справа) — дата «Сегодня · 23 декабря 2026» свободно читается.
                 .overlay(alignment: .topTrailing) {
-                    if !isAtTop && pendingNewCount > 0 {
-                        newItemsPill
-                            .padding(.top, 18)
-                            .padding(.trailing, 22)
-                            .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .trailing)))
+                    // v6.24: плавающий .topTrailing стек: сначала «↑ N новых»,
+                    // под ней — отдельная компактная кнопка «Дата».
+                    VStack(alignment: .trailing, spacing: 6) {
+                        if !isAtTop && pendingNewCount > 0 {
+                            newItemsPill
+                                .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .trailing)))
+                        }
+                        dateButton
                     }
+                    .padding(.top, 10)
+                    .padding(.trailing, 16)
                 }
                 .miniPlayerInset()
                 .glassListBackground()
@@ -1471,7 +1563,7 @@ struct LogV5View: View {
                 // подстраивается через `minimumScaleFactor`.
                 .toolbar {
                     ToolbarItem(placement: .principal) {
-                        HStack(spacing: 8) {
+                        HStack(spacing: 7) {
                             Text(selectedDevice?.name ?? "Все устройства")
                                 .font(.system(size: 20, weight: .bold))
                                 .lineLimit(1)
@@ -1480,6 +1572,23 @@ struct LogV5View: View {
                                 devicePauseButton(device)
                                     .layoutPriority(1)
                             }
+                            // v6.24: кнопка редактора вида Журнала — правее
+                            // «Пауза интернета» (компактная иконка-слайдеры).
+                            Button {
+                                if appearance.hapticsEnabled { Haptics.tap() }
+                                activeSheet = .style
+                            } label: {
+                                Image(systemName: "slider.horizontal.3")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .frame(width: 28, height: 26)
+                                    .foregroundStyle(accent)
+                                    .background(accent.opacity(0.14),
+                                                in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                    .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .layoutPriority(1)
+                            .accessibilityLabel("Настройка вида Журнала")
                         }
                     }
                 }
@@ -1488,14 +1597,14 @@ struct LogV5View: View {
                 // Здесь он под заголовком, всегда виден и ничего не режет.
                 .safeAreaInset(edge: .top, spacing: 0) {
                     filtersRow
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, 10)
                         .padding(.top, 6)
                         .padding(.bottom, 8)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(maxWidth: .infinity)
                         // v6.20: без живого `.ultraThinMaterial` под прокруткой —
                         // непрозрачная плашка в тоне Aurora (120 Гц без блюра
                         // на каждом кадре).
-                        .background(Self.filtersBarFill(accent: accent))
+                        .background(filtersBarColor)
                         .overlay(alignment: .bottom) {
                             Rectangle()
                                 .fill(Color.primary.opacity(0.06))
@@ -1613,6 +1722,12 @@ struct LogV5View: View {
                 }
                 .sheet(item: $activeSheet) { item in
                     switch item {
+                    case .style:
+                        V5LogStyleSheet(accent: accent, routeLabels: styleRouteLabels)
+                            .presentationDetents([.medium, .large])
+                            .presentationBackgroundInteraction(.enabled)
+                            .presentationBackground(.ultraThinMaterial)
+                            .presentationDragIndicator(.visible)
                     case .details(let row):
                         V5LogDetailSheet(row: row)
                             .environmentObject(client)
@@ -1672,9 +1787,73 @@ struct LogV5View: View {
         // поэтому фон здесь, а внутри NavigationStack — прозрачный контейнер
         // (`auroraNavigationClear`), чтобы стек не закрывал градиент белым.
         .background {
-            AuroraBackground(accent: accent)
-                .opacity(0.9)
+            journalBackground
                 .ignoresSafeArea()
+        }
+        .animation(appearance.uiAnimation, value: headerCollapsed)
+        // v6.24: подтверждение перед отключением интернета устройству.
+        .confirmationDialog(
+            "Вы точно хотите отключить интернет?",
+            isPresented: Binding(get: { pendingPauseDevice != nil },
+                                 set: { if !$0 { pendingPauseDevice = nil } }),
+            titleVisibility: .visible,
+            presenting: pendingPauseDevice
+        ) { device in
+            Button("Отключить", role: .destructive) {
+                if let target = pauseTarget(device) {
+                    performPauseToggle(device: device, target: target, pause: true)
+                }
+                pendingPauseDevice = nil
+            }
+            Button("Отмена", role: .cancel) {
+                pendingPauseDevice = nil
+            }
+        } message: { device in
+            Text("Интернет для устройства «\(device.name)» пропадёт до нажатия «Включить интернет».")
+        }
+    }
+
+    /// v6.24: фон экрана Журнала из редактора вида (`Стандарт / Тёплый /
+    /// Холодный / OLED-чёрный / свой цвет`).
+    @ViewBuilder
+    private var journalBackground: some View {
+        switch appearance.screenBackground {
+        case .standard:
+            AuroraBackground(accent: accent).opacity(0.9)
+        case .warm:
+            LinearGradient(
+                colors: journalIsDark
+                    ? [Color(red: 0.12, green: 0.095, blue: 0.07), Color(red: 0.07, green: 0.055, blue: 0.045)]
+                    : [Color(red: 1.0, green: 0.965, blue: 0.915), Color(red: 0.965, green: 0.93, blue: 0.875)],
+                startPoint: .top, endPoint: .bottom)
+        case .cold:
+            LinearGradient(
+                colors: journalIsDark
+                    ? [Color(red: 0.06, green: 0.08, blue: 0.115), Color(red: 0.035, green: 0.045, blue: 0.07)]
+                    : [Color(red: 0.93, green: 0.96, blue: 1.0), Color(red: 0.88, green: 0.925, blue: 0.985)],
+                startPoint: .top, endPoint: .bottom)
+        case .oled:
+            Color.black
+        case .custom:
+            appearance.customBackground.color
+        }
+    }
+
+    /// v6.24: подложка ряда фильтров под выбранный фон (без блюра).
+    private var filtersBarColor: Color {
+        switch appearance.screenBackground {
+        case .standard:
+            return Self.filtersBarFill(accent: accent)
+        case .warm:
+            return journalIsDark ? Color(red: 0.12, green: 0.10, blue: 0.085)
+                                 : Color(red: 0.97, green: 0.94, blue: 0.89)
+        case .cold:
+            return journalIsDark ? Color(red: 0.07, green: 0.085, blue: 0.115)
+                                 : Color(red: 0.91, green: 0.94, blue: 0.98)
+        case .oled:
+            return Color.black
+        case .custom:
+            return appearance.customBackground.color
         }
     }
 
@@ -1800,42 +1979,30 @@ struct LogV5View: View {
         return "\(feed.rows.count) событий · \(feed.devices.count) устройств"
     }
 
+    /// v6.24: вверху ТОЛЬКО 3 кнопки по центру в одну строку — «Все события»,
+    /// «Только блокировки», «Только разрешённые» (равные доли ширины,
+    /// `minimumScaleFactor` — правая больше не обрезается). Кнопки
+    /// «Все / Сегодня / Вчера / Дата» убраны: дата — отдельная плавающая
+    /// кнопка справа под пилюлей «↑ N новых».
     private var filtersRow: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                V5Chip(title: "Все события", icon: "square.stack.3d.up", tint: accent,
-                       active: logFilter == .all) {
-                    logFilter = .all
-                }
-                V5Chip(title: "Только блокировки", icon: "hand.raised.fill", tint: .red,
-                       active: logFilter == .blocked) {
-                    logFilter = .blocked
-                }
-                V5Chip(title: "Только разрешённые", icon: "checkmark.shield.fill", tint: .green,
-                       active: logFilter == .allowed) {
-                    logFilter = .allowed
-                }
-
-                Divider().frame(height: 16).opacity(0.35)
-
-                V5Chip(title: "Все", tint: .blue, active: dateFilter == .all) {
-                    dateFilter = .all
-                }
-                V5Chip(title: "Сегодня", tint: .blue, active: dateFilter == .today) {
-                    dateFilter = .today
-                }
-                V5Chip(title: "Вчера", tint: .blue, active: dateFilter == .yesterday) {
-                    dateFilter = .yesterday
-                }
-                V5Chip(title: dayChipTitle, icon: "calendar", tint: .indigo,
-                       active: isCustomDay) {
-                    if case .day(let date) = dateFilter { pickedDay = date } else { pickedDay = Date() }
-                    showDayPicker = true
-                }
+        HStack(spacing: 5) {
+            V5LogFilterChip(title: "Все события", icon: "square.stack.3d.up", tint: accent,
+                            active: logFilter == .all,
+                            haptic: appearance.hapticsEnabled) {
+                logFilter = .all
             }
-            .padding(.vertical, 1)
+            V5LogFilterChip(title: "Только блокировки", icon: "hand.raised.fill", tint: .red,
+                            active: logFilter == .blocked,
+                            haptic: appearance.hapticsEnabled) {
+                logFilter = .blocked
+            }
+            V5LogFilterChip(title: "Только разрешённые", icon: "checkmark.shield.fill", tint: .green,
+                            active: logFilter == .allowed,
+                            haptic: appearance.hapticsEnabled) {
+                logFilter = .allowed
+            }
         }
-        .defaultScrollAnchor(.leading)
+        .padding(.vertical, 1)
     }
 
     private var isCustomDay: Bool {
@@ -1843,10 +2010,14 @@ struct LogV5View: View {
         return false
     }
 
-    /// На чипе календаря — либо «Дата», либо выбранное число («10.12»).
+    /// На кнопке «Дата» — «Дата», «Сегодня», «Вчера» или выбранное число («10.12»).
     private var dayChipTitle: String {
-        if case .day(let date) = dateFilter { return V5LogDayFilter.shortTitle(date) }
-        return "Дата"
+        switch dateFilter {
+        case .day(let date): return V5LogDayFilter.shortTitle(date)
+        case .today: return "Сегодня"
+        case .yesterday: return "Вчера"
+        case .all: return "Дата"
+        }
     }
 
     // MARK: - День из календаря
@@ -1854,17 +2025,19 @@ struct LogV5View: View {
     private var dayPickerSheet: some View {
         NavigationStack {
             List {
+                Section {
+                    dayChoiceRow("Все дни", filter: .all, icon: "square.stack.3d.up")
+                    dayChoiceRow("Сегодня", filter: .today, icon: "sun.max")
+                    dayChoiceRow("Вчера", filter: .yesterday, icon: "arrow.uturn.backward")
+                } header: {
+                    Text("Быстрый выбор")
+                }
+
                 DatePicker("День журнала", selection: $pickedDay,
                            in: ...Date(), displayedComponents: .date)
                     .datePickerStyle(.graphical)
 
                 Section {
-                    Button {
-                        showDayPicker = false
-                        dateFilter = .yesterday
-                    } label: {
-                        Label("Вчера", systemImage: "arrow.uturn.backward")
-                    }
                 } footer: {
                     Text("AdGuard Home держит журнал ограниченное время: старые дни могут быть уже вытеснены. За выбранный день журнал догружается с роутера.")
                 }
@@ -1904,6 +2077,25 @@ struct LogV5View: View {
         }
     }
 
+    private func dayChoiceRow(_ title: String, filter: V5LogDayFilter, icon: String) -> some View {
+        Button {
+            if appearance.hapticsEnabled { Haptics.tap() }
+            showDayPicker = false
+            dateFilter = filter
+        } label: {
+            HStack {
+                Label(title, systemImage: icon)
+                Spacer()
+                if dateFilter == filter {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(accent)
+                }
+            }
+        }
+        .foregroundStyle(.primary)
+    }
+
     private var counterText: String {
         if let day = historyDay {
             if client.isLoadingDayLog {
@@ -1928,8 +2120,16 @@ struct LogV5View: View {
         // v6.17: ключ домена для route_map уже предвычислен в строке.
         if row.source != "NextDNS", let match = client.routeMatches[row.routeKey],
            let text = match.shortLabel {
-            let tint: Color = match.isDirect ? .green : (match.isRejected ? .red : .purple)
-            return (text, tint)
+            // v6.24: свой цвет маршрута из редактора вида + флаги стран.
+            let baseTint: Color = match.isDirect ? .green : (match.isRejected ? .red : .purple)
+            let tint = appearance.routeColor(for: text) ?? baseTint
+            let display: String
+            if appearance.showRouteFlags, let flag = V5LogRouteFlags.flag(for: text) {
+                display = "\(flag) \(text)"
+            } else {
+                display = text
+            }
+            return (display, tint)
         }
         return (nil, .clear)
     }
@@ -1971,20 +2171,14 @@ struct LogV5View: View {
            let target = pauseTarget(dev) {
             let working = pausingDeviceID == dev.id
             Button {
-                Haptics.tap()
+                if appearance.hapticsEnabled { Haptics.tap() }
                 guard pausingDeviceID == nil else { return }
-                pausingDeviceID = dev.id
-                Task {
-                    if let street = target.street {
-                        _ = await tools.setStreetPaused(id: street.id, paused: !dev.paused)
-                        await client.loadStreetClients()
-                    } else {
-                        _ = await tools.setInternet(mac: target.mac ?? "",
-                                                    ip: target.ip ?? "",
-                                                    on: dev.paused)
-                        await client.refreshOnlineDevices()
-                    }
-                    pausingDeviceID = nil
+                // v6.24: перед отключением интернета — подтверждение
+                // «Вы точно хотите отключить интернет?»; включение обратно — сразу.
+                if dev.paused {
+                    performPauseToggle(device: dev, target: target, pause: false)
+                } else {
+                    pendingPauseDevice = dev
                 }
             } label: {
                 HStack(spacing: 4) {
@@ -2010,6 +2204,24 @@ struct LogV5View: View {
             .accessibilityLabel(dev.paused
                                 ? "Включить интернет для \(dev.name)"
                                 : "Поставить на паузу интернет \(dev.name)")
+        }
+    }
+
+    /// v6.24: само переключение паузы (после подтверждения для отключения).
+    private func performPauseToggle(device dev: V5JournalDevice, target: PauseTarget, pause: Bool) {
+        guard pausingDeviceID == nil else { return }
+        pausingDeviceID = dev.id
+        Task {
+            if let street = target.street {
+                _ = await tools.setStreetPaused(id: street.id, paused: pause)
+                await client.loadStreetClients()
+            } else {
+                _ = await tools.setInternet(mac: target.mac ?? "",
+                                            ip: target.ip ?? "",
+                                            on: !pause)
+                await client.refreshOnlineDevices()
+            }
+            pausingDeviceID = nil
         }
     }
 
@@ -2073,6 +2285,45 @@ private struct V5ScrollPhaseObserver: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+/// v6.24: компактный чип ряда фильтров Журнала — равная доля ширины,
+/// плотная подложка без `.ultraThinMaterial`, `minimumScaleFactor` —
+/// «Только разрешённые» больше не обрезается справа (IMG_1715).
+private struct V5LogFilterChip: View {
+    let title: String
+    let icon: String
+    let tint: Color
+    let active: Bool
+    var haptic: Bool = true
+    let action: () -> Void
+
+    var body: some View {
+        Button {
+            if haptic { Haptics.tap() }
+            action()
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 9.5, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.62)
+            }
+            .foregroundStyle(active ? tint : Color.secondary)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 6)
+            .background(Capsule().fill((active ? tint : Color.primary).opacity(active ? 0.18 : 0.06)))
+            .overlay(
+                Capsule().strokeBorder((active ? tint : Color.primary).opacity(active ? 0.5 : 0.08), lineWidth: 0.7)
+            )
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
     }
 }
 
