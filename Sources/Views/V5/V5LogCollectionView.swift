@@ -357,11 +357,6 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
             }
         }
         if !visible.isEmpty { snap.reconfigureItems(visible) }
-        let dayKinds = sectionKinds.filter { kind in
-            if case .day = kind { return true }
-            return false
-        }
-        if !dayKinds.isEmpty { snap.reconfigureSections(dayKinds) }
         snapshot = snap
 
         let anchor = !atTop ? captureAnchor() : nil
@@ -373,11 +368,18 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
             if let anchor { restoreAnchor(anchor) }
         }
         applyCardStyleToVisible()
-        // Шапки дней могли не пересоздаться — обновим текст (счётчики) напрямую.
-        for subview in collectionView.subviews {
-            if let header = subview as? V5LogDayHeaderView, let id = header.sectionID {
-                header.apply(title: headerTitle(for: id))
-            }
+        // Шапки дней — не ячейки: обновим их текст (счётчики/тумблер) прямо
+        // во видимой иерархии, без reloadSections/reloadData.
+        applyHeaderTitles(in: collectionView)
+    }
+
+    /// Рекурсивно обновить заголовки видимых дней (шапки — supplementary-вью).
+    private func applyHeaderTitles(in view: UIView) {
+        if let header = view as? V5LogDayHeaderView, let id = header.sectionID {
+            header.apply(title: headerTitle(for: id))
+        }
+        for sub in view.subviews {
+            applyHeaderTitles(in: sub)
         }
     }
 
