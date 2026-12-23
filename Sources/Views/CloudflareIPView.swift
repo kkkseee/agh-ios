@@ -1,13 +1,17 @@
 import SwiftUI
 import UIKit
+import Network
 
-// MARK: - v4.2.3: проверка адресов Cloudflare с iPhone
-
-/// Карточка «Проверка Cloudflare IP» для входа «с улицы» (VLESS-XHTTP).
-///
-/// Список адресов и готовые `vless://` ссылки приходят с роутера
-/// (`/cgi-bin/cf_ips`), а задержка измеряется прямо с iPhone TCP-соединением
-/// к порту 443 каждого адреса — тот же путь, которым пойдёт трафик.
+// MARK: - v4.2.3 / v6.21: проверка адресов Cloudflare с iPhone
+//
+// Список базовых адресов и готовые `vless://` ссылки приходят с роутера
+// (`/cgi-bin/cf_ips`). v6.21: полный пул подсетей Cloudflare — 5 приоритетных
+// с форумов (141.101.183.0/24, 8.6.112.0/24, 8.47.69.0/24, 162.159.192.0/24,
+// 162.159.195.0/24) и все 15 официальных IPv4 CIDR, случайная выборка в двух
+// режимах (быстрый 50 / глубокий до 250 с автостопом на 5 живых) и реальная
+// двухэтапная проверка: TCP :443 (2 с) → настоящий TLS с SNI нашего туннеля +
+// HTTP-запрос → передача ≥ 32 КБ с того же IP (отсекает ТСПУ-заморозку ~16 КБ).
+// Найденный адрес применяется в 1 тап: «Скопировать vless://» / «В Shadowrocket».
 /// Пара «устройство + адрес» для листа с готовой ссылкой.
 struct LinkTarget: Identifiable {
     let device: VLESSDevice
@@ -20,32 +24,36 @@ struct CloudflareIPView: View {
     @EnvironmentObject var theme: ThemeSettings
     @Environment(\.dismiss) private var dismiss
 
-    /// ip → миллисекунды (`nil` внутри — таймаут, ключа нет — ещё не мерили).
-    @State private var pings: [String: Int?] = [:]
-    @State private var tested: Set<String> = []
-    @State private var isTesting = false
-    @State private var sortBySpeed = false
-    @State private var selected: String?
+    @StateObject private var scan = CloudflareScanModel()
+    @State private var mode: CloudflareScanMode = .fast
     @State private var copied = false
-    /// v4.2.4: лист с готовой ссылкой на выбранный адрес.
     @State private var linkSheet: LinkTarget?
+    @State private var onWiFi = false
+    @State private var pathMonitor: NWPathMonitor?
 
     private var accent: Color { theme.accent ?? Color(red: 0.16, green: 0.60, blue: 0.96) }
     private var response: CloudflareIPsResponse? { tools.cfIPs }
     private var edges: [CloudflareEdge] { response?.ips ?? [] }
+    private var sniHost: String { response?.sni ?? response?.host ?? "" }
+    private var sniPhrase: String { sniHost.isEmpty ? "туннеля" : "«\(sniHost)»" }
+    private var sniLabel: String { sniHost.isEmpty ? "туннеля" : sniHost }
+
+    /// Ключ синхронизации с роутером: адреса базового списка и параметры SNI/пути.
+    private var syncKey: String {
+        [response?.host ?? "", response?.sni ?? "", response?.path ?? "", response?.ts ?? "",
+         edges.map(\.ip).joined(separator: ",")].joined(separator: "|")
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 12) {
                     headerCard
-                    testCard
-                    if edges.isEmpty {
-                        emptyCard
-                    } else {
-                        listCard
-                    }
-                    copyCard
+                    hintCard
+                    scanCard
+                    if !scan.entries.isEmpty { resultsCard }
+                    if scan.entries.isEmpty { emptyCard }
+                    actionCard
                     VLESSDevicesCard()
                     noteText
                 }
@@ -70,13 +78,20 @@ struct CloudflareIPView: View {
                             Image(systemName: "arrow.clockwise")
                         }
                     }
-                    .disabled(tools.isLoadingCfIPs || isTesting)
+                    .disabled(tools.isLoadingCfIPs || scan.isScanning)
                 }
             }
             .task {
                 if response == nil { await tools.loadCloudflareIPs() }
                 if tools.vlessGen == nil { await tools.loadVlessDevices() }
             }
+            .onAppear { startPathMonitor() }
+            .onDisappear {
+                pathMonitor?.cancel()
+                pathMonitor = nil
+                scan.stop()
+            }
+            .onChange(of: syncKey, initial: true) { _, _ in syncFromRouter() }
             .sheet(item: $linkSheet) { target in
                 VLESSLinkSheet(device: target.device, initialIP: target.ip)
                     .environmentObject(tools)
@@ -107,7 +122,14 @@ struct CloudflareIPView: View {
                     }
                 }
                 Spacer()
-                if let count = response?.count, count > 0 {
+                if scan.aliveCount > 0 {
+                    Text("живых \(scan.aliveCount)")
+                        .font(.system(size: 10.5, weight: .bold).monospacedDigit())
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .foregroundStyle(.white)
+                        .background(Color.green, in: Capsule())
+                } else if let count = response?.count, count > 0 {
                     Text("\(count) адр.")
                         .font(.system(size: 10.5, weight: .bold))
                         .padding(.horizontal, 8)
@@ -149,110 +171,344 @@ struct CloudflareIPView: View {
         return "\(host):\(port)"
     }
 
-    // MARK: - кнопка проверки
+    // MARK: - подсказка для честного теста LTE
 
-    private var testCard: some View {
-        VStack(spacing: 8) {
-            Button {
-                Task { await test() }
-            } label: {
-                HStack(spacing: 8) {
-                    if isTesting {
-                        ProgressView().tint(.white).controlSize(.small)
-                    } else {
-                        Image(systemName: "speedometer")
-                            .font(.system(size: 15, weight: .semibold))
-                    }
-                    Text(isTesting ? "Меряю задержку…" : "Проверить пинг")
-                        .font(.system(size: 15, weight: .semibold))
-                }
-                .foregroundStyle(.white)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 13)
-                .background(
-                    LinearGradient(colors: [accent, accent.opacity(0.75)],
-                                   startPoint: .topLeading, endPoint: .bottomTrailing),
-                    in: RoundedRectangle(cornerRadius: 16, style: .continuous)
-                )
-                .shadow(color: accent.opacity(0.35), radius: 12, x: 0, y: 5)
+    private var hintCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 7) {
+                Image(systemName: onWiFi ? "wifi.exclamationmark" : "antenna.radiowaves.left.and.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(onWiFi ? .orange : accent)
+                Text("Для честного теста LTE выключите Wi‑Fi и Shadowrocket")
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .buttonStyle(.plain)
-            .disabled(isTesting || edges.isEmpty)
+            Text("Тест идёт напрямую с этого iPhone на выбранный IP Cloudflare. Этап 1 — TCP :443 за 2 с. Этап 2 — настоящий TLS с SNI \(sniPhrase) + HTTP-запрос, затем передача ≥ 32 КБ с того же IP: ТСПУ пропускает TCP, но замораживает поток после ~16 КБ — такие адреса получат статус «Заморозка ТСПУ».")
+                .font(.system(size: 9.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if onWiFi {
+                Text("Сейчас активен Wi‑Fi: результат покажет путь через Wi‑Fi, а не через LTE.")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(12)
+        .glassCard(corner: 18, tint: onWiFi ? .orange : accent, padding: 0)
+    }
 
-            Text("TCP до порта 443 с этого iPhone, у каждого адреса свой таймаут 3 с")
-                .font(.system(size: 10))
+    // MARK: - выбор режима и управление сканом
+
+    private var scanCard: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 8) {
+                ForEach(CloudflareScanMode.allCases) { item in
+                    modeButton(item)
+                }
+            }
+
+            if scan.isScanning || scan.checkedCount > 0 || scan.stopNote != nil {
+                progressBlock
+            }
+
+            if scan.isScanning {
+                stopButton
+            } else {
+                startButton
+            }
+
+            HStack(spacing: 8) {
+                secondaryButton(title: "Новая выборка", icon: "shuffle") {
+                    Haptics.tap()
+                    scan.start(mode: mode)
+                }
+                secondaryButton(title: "Ещё 50", icon: "plus.circle") {
+                    Haptics.tap()
+                    scan.addMore(count: 50)
+                }
+            }
+
+            Text(scanInfoText)
+                .font(.system(size: 9))
                 .foregroundStyle(.tertiary)
-                .frame(maxWidth: .infinity, alignment: .center)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(12)
+        .glassCard(corner: 18, tint: accent, padding: 0)
+    }
+
+    private func modeButton(_ item: CloudflareScanMode) -> some View {
+        let active = mode == item
+        return Button {
+            Haptics.select()
+            mode = item
+        } label: {
+            VStack(spacing: 2) {
+                Text(item == .fast ? "Быстрый" : "Глубокий")
+                    .font(.system(size: 12.5, weight: .semibold))
+                Text(item == .fast ? "50 случайных IP" : "до 250 · автостоп 5 живых")
+                    .font(.system(size: 8.5))
+                    .opacity(0.85)
+            }
+            .foregroundStyle(active ? Color.white : Color.primary)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(active ? AnyShapeStyle(accent.gradient) : AnyShapeStyle(Color.secondary.opacity(0.10)))
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(scan.isScanning)
+    }
+
+    private var progressBlock: some View {
+        VStack(spacing: 4) {
+            HStack(spacing: 6) {
+                if scan.isScanning {
+                    ProgressView().controlSize(.mini)
+                }
+                Text("проверено \(scan.checkedCount)/\(scan.totalCount) · живых \(scan.aliveCount)")
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                Spacer(minLength: 4)
+                if let note = scan.stopNote {
+                    Text(note)
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+            ProgressView(value: Double(scan.checkedCount), total: Double(max(scan.totalCount, 1)))
+                .tint(accent)
         }
     }
 
-    // MARK: - адреса
+    private var startButton: some View {
+        Button {
+            Haptics.tap()
+            scan.start(mode: mode)
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "waveform.path.ecg")
+                    .font(.system(size: 15, weight: .semibold))
+                Text(mode == .fast ? "Быстрый скан · 50 IP" : "Глубокий скан · до 250 IP")
+                    .font(.system(size: 15, weight: .semibold))
+                Spacer()
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 13)
+            .frame(maxWidth: .infinity)
+            .background(
+                LinearGradient(colors: [accent, accent.opacity(0.75)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing),
+                in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+            )
+            .shadow(color: accent.opacity(0.35), radius: 12, x: 0, y: 5)
+        }
+        .buttonStyle(.plain)
+        .disabled(edges.isEmpty)
+        .opacity(edges.isEmpty ? 0.5 : 1)
+    }
 
-    private var listCard: some View {
-        VStack(spacing: 0) {
-            ForEach(shownEdges) { edge in
-                row(edge)
-                if edge.id != shownEdges.last?.id {
-                    Divider().opacity(0.25).padding(.leading, 14)
+    private var stopButton: some View {
+        Button {
+            Haptics.tap()
+            scan.stop()
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "stop.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                Text("Стоп")
+                    .font(.system(size: 15, weight: .semibold))
+                Spacer()
+                Text("\(scan.aliveCount) живых")
+                    .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                    .opacity(0.85)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 13)
+            .frame(maxWidth: .infinity)
+            .background(Color.red.opacity(0.85),
+                        in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func secondaryButton(title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 12, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 12.5, weight: .semibold))
+            }
+            .foregroundStyle(accent)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity)
+            .background(RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .fill(accent.opacity(0.12)))
+        }
+        .buttonStyle(.plain)
+        .disabled(scan.isScanning || edges.isEmpty)
+        .opacity((scan.isScanning || edges.isEmpty) ? 0.45 : 1)
+    }
+
+    private var scanInfoText: String {
+        switch mode {
+        case .fast:
+            return "Быстрый скан: 50 случайных IP. 5 приоритетных подсетей с форумов (141.101.183.0/24, 8.6.112.0/24, 8.47.69.0/24, 162.159.192.0/24, 162.159.195.0/24) идут первыми, остальные — равномерно по всем 15 официальным блокам Cloudflare."
+        case .deep:
+            return "Глубокий скан: до 250 случайных IP по всем подсетям Cloudflare. Автостоп — как только найдено 5 реально живых адресов (TLS + ≥ 32 КБ). Кнопка «Стоп» работает в любой момент."
+        }
+    }
+
+    // MARK: - список адресов
+
+    private var resultsCard: some View {
+        let list = scan.sortedEntries
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                Text("Адреса")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("живых \(scan.aliveCount) · проверено \(scan.checkedCount)/\(scan.totalCount)")
+                    .font(.system(size: 9.5).monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.top, 12)
+            .padding(.bottom, 6)
+
+            LazyVStack(spacing: 0) {
+                ForEach(Array(list.enumerated()), id: \.element.id) { index, entry in
+                    row(entry)
+                    if index < list.count - 1 {
+                        Divider().opacity(0.25).padding(.leading, 14)
+                    }
                 }
             }
         }
         .glassCard(corner: 18, padding: 0)
     }
 
-    private func row(_ edge: CloudflareEdge) -> some View {
-        let isFastest = edge.ip == fastestIP
-        let isPicked = selected == edge.ip
+    private func row(_ entry: CloudflareScanEntry) -> some View {
+        let isPicked = scan.selectedIP == entry.ip
         return Button {
             Haptics.select()
-            withAnimation(.easeOut(duration: 0.18)) { selected = edge.ip }
-            if let device = primaryDevice {
-                linkSheet = LinkTarget(device: device, ip: edge.ip)
-            }
+            scan.select(entry.ip)
         } label: {
             HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 6) {
-                        Text(edge.ip)
-                            .font(.system(size: 14, weight: .semibold).monospacedDigit())
+                        Text(entry.ip)
+                            .font(.system(size: 13.5, weight: .semibold).monospacedDigit())
                             .foregroundStyle(.primary)
-                        if edge.primary == true {
-                            Text("основной")
-                                .font(.system(size: 8.5, weight: .bold))
+                        if entry.priority {
+                            Text("форум")
+                                .font(.system(size: 8, weight: .bold))
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 2)
                                 .foregroundStyle(accent)
                                 .background(accent.opacity(0.14), in: Capsule())
+                        } else if entry.isBase {
+                            Text("роутер")
+                                .font(.system(size: 8, weight: .bold))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .foregroundStyle(.secondary)
+                                .background(Color.secondary.opacity(0.12), in: Capsule())
                         }
                     }
-                    Text(edge.shownLabel)
-                        .font(.system(size: 9.5).monospacedDigit())
+                    Text(entrySubtitle(entry))
+                        .font(.system(size: 9).monospacedDigit())
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 6)
-                if isTesting, !tested.contains(edge.ip) {
-                    ProgressView().controlSize(.mini)
-                } else if let ms = milliseconds(edge.ip) {
-                    msBadge(ms, fastest: isFastest)
-                } else if tested.contains(edge.ip) {
-                    Text("таймаут")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(.orange)
-                }
+                statusView(entry)
                 Image(systemName: isPicked ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 15))
                     .foregroundStyle(isPicked ? accent : Color.secondary.opacity(0.35))
             }
             .padding(.horizontal, 14)
-            .padding(.vertical, 11)
+            .padding(.vertical, 9)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .background(isPicked ? accent.opacity(0.07) : Color.clear)
     }
 
-    private func msBadge(_ ms: Int, fastest: Bool) -> some View {
+    private func aliveLatency(_ entry: CloudflareScanEntry) -> String {
+        if let ms = entry.tcpMs { return "жив · \(ms) мс" }
+        return "жив"
+    }
+
+    private func entrySubtitle(_ entry: CloudflareScanEntry) -> String {
+        var parts: [String] = []
+        if entry.isBase {
+            parts.append("базовый адрес роутера")
+        } else {
+            parts.append(entry.subnet)
+            if let note = entry.note { parts.append(note) }
+        }
+        if let code = entry.httpCode { parts.append("HTTP \(code)") }
+        if entry.bytes > 0 {
+            parts.append(entry.bytes >= 1024 ? "\(entry.bytes / 1024) КБ" : "\(entry.bytes) Б")
+        }
+        if let detail = entry.errorDetail,
+           entry.status == .tlsOnly || entry.status == .frozen || entry.status == .tlsError {
+            parts.append(detail)
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    private func statusView(_ entry: CloudflareScanEntry) -> some View {
+        VStack(alignment: .trailing, spacing: 2) {
+            switch entry.status {
+            case .idle:
+                Text("ожидает")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.tertiary)
+            case .checking:
+                ProgressView().controlSize(.mini)
+            case .alive:
+                if let ms = entry.tcpMs {
+                    msBadge(ms, fastest: entry.ip == scan.bestAliveIP, tint: .green)
+                }
+                Text(entry.status.label)
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(.green)
+            case .tlsOnly:
+                if let ms = entry.tcpMs {
+                    msBadge(ms, fastest: false, tint: .orange)
+                }
+                Text(entry.status.label)
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .foregroundStyle(.orange)
+            case .frozen:
+                Text(entry.status.label)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.red)
+            case .tcpTimeout:
+                Text(entry.status.label)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.orange)
+            case .tlsError:
+                Text(entry.status.label)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func msBadge(_ ms: Int, fastest: Bool, tint: Color) -> some View {
         HStack(spacing: 4) {
             if fastest {
                 Image(systemName: "bolt.fill").font(.system(size: 8.5, weight: .bold))
@@ -260,21 +516,59 @@ struct CloudflareIPView: View {
             Text(fastest ? "Быстрейший · \(ms) мс" : "\(ms) мс")
                 .font(.system(size: 10.5, weight: .bold).monospacedDigit())
         }
-        .foregroundStyle(fastest ? Color.white : Color.primary)
+        .foregroundStyle(fastest ? Color.white : tint)
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
         .background(
-            fastest ? AnyShapeStyle(Color.green.gradient) : AnyShapeStyle(Color.primary.opacity(0.07)),
+            fastest ? AnyShapeStyle(Color.green.gradient) : AnyShapeStyle(tint.opacity(0.14)),
             in: Capsule()
         )
     }
 
-    // MARK: - копирование
+    // MARK: - выбранный адрес: скопировать vless:// / открыть в Shadowrocket
 
-    private var copyCard: some View {
-        VStack(spacing: 8) {
+    private var selectedEntry: CloudflareScanEntry? {
+        if let ip = scan.selectedIP, let entry = scan.entries.first(where: { $0.ip == ip }) {
+            return entry
+        }
+        if let ip = scan.bestAliveIP, let entry = scan.entries.first(where: { $0.ip == ip }) {
+            return entry
+        }
+        return scan.entries.first
+    }
+
+    private var selectedVLESSLink: String? {
+        guard let entry = selectedEntry else { return nil }
+        if let edge = edges.first(where: { $0.ip == entry.ip }) { return edge.vless }
+        return CloudflareLinkBuilder.vlessLink(for: entry.ip, response: response, primary: primaryDevice)
+    }
+
+    private var actionCard: some View {
+        let entry = selectedEntry
+        let link = selectedVLESSLink
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text("Выбранный адрес")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if let entry {
+                    if entry.status.isAlive {
+                        Text(aliveLatency(entry))
+                            .font(.system(size: 9.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.green)
+                    }
+                    Text(entry.ip)
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                } else {
+                    Text("нет")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+
             Button {
-                copyLink()
+                if let link { copyLink(link) }
             } label: {
                 HStack(spacing: 8) {
                     Image(systemName: copied ? "checkmark.circle.fill" : "doc.on.doc.fill")
@@ -282,8 +576,8 @@ struct CloudflareIPView: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(copied ? "Скопировано в буфер" : "Скопировать vless://")
                             .font(.system(size: 14.5, weight: .semibold))
-                        if let edge = copyEdge {
-                            Text(edge.ip)
+                        if let entry {
+                            Text(entry.ip)
                                 .font(.system(size: 10.5).monospacedDigit())
                                 .opacity(0.75)
                         }
@@ -296,7 +590,8 @@ struct CloudflareIPView: View {
                 .frame(maxWidth: .infinity)
                 .background(
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(copied ? AnyShapeStyle(Color.green.gradient) : AnyShapeStyle(accent.opacity(0.12)))
+                        .fill(copied ? AnyShapeStyle(Color.green.gradient)
+                                     : AnyShapeStyle(accent.opacity(0.12)))
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 16, style: .continuous)
@@ -304,12 +599,66 @@ struct CloudflareIPView: View {
                 )
             }
             .buttonStyle(.plain)
-            .disabled(copyEdge == nil)
+            .disabled(link == nil)
+            .opacity(link == nil ? 0.45 : 1)
+
+            Button {
+                if let link { openInShadowrocket(link) }
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.up.forward.app.fill")
+                        .font(.system(size: 15, weight: .semibold))
+                    Text("В Shadowrocket")
+                        .font(.system(size: 14.5, weight: .semibold))
+                    Spacer()
+                    Text("1 тап")
+                        .font(.system(size: 10, weight: .semibold))
+                        .opacity(0.8)
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity)
+                .background(
+                    LinearGradient(colors: [accent, accent.opacity(0.75)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing),
+                    in: RoundedRectangle(cornerRadius: 16, style: .continuous)
+                )
+            }
+            .buttonStyle(.plain)
+            .disabled(link == nil)
+            .opacity(link == nil ? 0.45 : 1)
+
+            if let entry, entry.status != .idle, !entry.status.passedTLS {
+                Text("Этот адрес не прошёл проверку (\(entry.status.label)) — ссылка всё равно соберётся, но ТСПУ может её заморозить.")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let ip = entry?.ip, let edge = edges.first(where: { $0.ip == ip }), let device = primaryDevice {
+                Button {
+                    Haptics.tap()
+                    linkSheet = LinkTarget(device: device, ip: edge.ip)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "qrcode")
+                        Text("QR-код и разрешения базового адреса")
+                        Spacer()
+                    }
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(accent)
+                    .padding(.vertical, 4)
+                }
+                .buttonStyle(.plain)
+            }
         }
+        .glassCard(corner: 18)
     }
 
+    // MARK: - примечание
+
     private var noteText: some View {
-        Text("Ссылка соберётся сама — UUID и путь берутся из конфига на роутере. Вставьте её в Shadowrocket: подключение пойдёт через выбранный адрес Cloudflare.")
+        Text("Проверка идёт напрямую с этого iPhone к выбранному IP (без роутера). Этап 1 — TCP :443 (2 с). Этап 2 — TLS с SNI \(sniLabel) + HTTP-запрос к твоему туннелю, затем передача ≥ 32 КБ с того же IP. Ссылка vless:// собирается из шаблона с роутера — UUID и путь в приложении не хранятся.")
             .font(.system(size: 10))
             .foregroundStyle(.tertiary)
             .multilineTextAlignment(.leading)
@@ -334,32 +683,6 @@ struct CloudflareIPView: View {
 
     // MARK: - данные
 
-    private var shownEdges: [CloudflareEdge] {
-        guard sortBySpeed else { return edges }
-        return edges.sorted { a, b in
-            switch (milliseconds(a.ip), milliseconds(b.ip)) {
-            case let (x?, y?): return x < y
-            case (_?, nil): return true
-            case (nil, _?): return false
-            default: return false
-            }
-        }
-    }
-
-    private var fastestIP: String? {
-        var best: (String, Int)?
-        for edge in edges {
-            guard let ms = milliseconds(edge.ip) else { continue }
-            if best == nil || ms < best!.1 { best = (edge.ip, ms) }
-        }
-        return best?.0
-    }
-
-    private func milliseconds(_ ip: String) -> Int? {
-        guard let value = pings[ip] else { return nil }
-        return value
-    }
-
     /// Устройство для листа ссылки: живой список из `/cgi-bin/vless_gen`,
     /// а если он ещё не пришёл — собранный из ответа `cf_ips`.
     private var primaryDevice: VLESSDevice? {
@@ -374,67 +697,64 @@ struct CloudflareIPView: View {
                            links: links)
     }
 
-    private var copyEdge: CloudflareEdge? {
-        if let id = selected, let edge = edges.first(where: { $0.ip == id }) { return edge }
-        if let id = fastestIP, let edge = edges.first(where: { $0.ip == id }) { return edge }
-        return edges.first(where: { $0.primary == true }) ?? edges.first
-    }
-
     // MARK: - действия
 
     private func reload() async {
+        if scan.isScanning { scan.stop() }
         await tools.loadCloudflareIPs()
-        if let shown = response?.ips, !shown.isEmpty {
-            pings = [:]
-            tested = []
-            sortBySpeed = false
-            selected = nil
-        }
     }
 
-    /// Параллельный замер всех адресов: результаты появляются по мере готовности.
-    @MainActor
-    private func test() async {
-        guard !isTesting, !edges.isEmpty else { return }
-        let list = edges
-        isTesting = true
-        sortBySpeed = false
-        pings = [:]
-        tested = []
-        selected = nil
-        Haptics.tap()
-
-        await withTaskGroup(of: (String, Int?).self) { group in
-            for edge in list {
-                group.addTask {
-                    (edge.ip, await TCPPing.measure(host: edge.ip, port: 443, timeout: 3))
-                }
-            }
-            for await (ip, ms) in group {
-                withAnimation(.easeOut(duration: 0.18)) {
-                    pings[ip] = ms
-                    tested.insert(ip)
-                }
-            }
+    private func syncFromRouter() {
+        if let r = response {
+            let sni = r.sni ?? r.host ?? ""
+            let host = r.host ?? sni
+            scan.configure(sni: sni, host: host, path: r.path ?? "/")
         }
+        scan.setBase(edges)
+    }
 
-        withAnimation(.easeInOut(duration: 0.3)) {
-            sortBySpeed = true
-            selected = fastestIP
-            isTesting = false
+    private func startPathMonitor() {
+        guard pathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { path in
+            let wired = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
+            DispatchQueue.main.async { onWiFi = wired }
         }
-        if fastestIP != nil { Haptics.success() } else { Haptics.warning() }
+        monitor.start(queue: DispatchQueue(label: "agh.cfview.path"))
+        pathMonitor = monitor
     }
 
     @MainActor
-    private func copyLink() {
-        guard let edge = copyEdge else { return }
-        UIPasteboard.general.string = edge.vless
+    private func copyLink(_ link: String) {
+        UIPasteboard.general.string = link
         Haptics.success()
         withAnimation(.easeOut(duration: 0.2)) { copied = true }
         Task {
             try? await Task.sleep(nanoseconds: 2_200_000_000)
             withAnimation(.easeOut(duration: 0.2)) { copied = false }
+        }
+    }
+
+    /// shadowrocket://add/<percent-encoded vless://…> — штатная схема
+    /// одно-узловой ссылки Shadowrocket. Ссылка заранее кладётся в буфер:
+    /// если приложение не установилось/не открылось, вставится вручную.
+    @MainActor
+    private func openInShadowrocket(_ link: String) {
+        UIPasteboard.general.string = link
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        guard let encoded = link.addingPercentEncoding(withAllowedCharacters: allowed),
+              let url = URL(string: "shadowrocket://add/" + encoded) else {
+            tools.message = "Не удалось собрать ссылку для Shadowrocket — vless:// уже в буфере"
+            return
+        }
+        Haptics.tap()
+        UIApplication.shared.open(url, options: [:]) { ok in
+            if !ok {
+                Task { @MainActor in
+                    tools.message = "Shadowrocket не открылся — vless:// уже в буфере обмена"
+                }
+            }
         }
     }
 }

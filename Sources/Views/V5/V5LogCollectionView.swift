@@ -156,11 +156,18 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         cv.prefetchDataSource = self
         collectionView = cv
 
+        // v6.21: ВСЕ регистрации (ячейки и заголовок дня) материализуем здесь,
+        // до создания data source и назначения провайдеров. UIKit запрещает
+        // создавать CellRegistration/SupplementaryRegistration внутри
+        // cellProvider/supplementaryViewProvider — иначе крэш
+        // «Attempted to dequeue a supplementary view using a registration
+        // that was created inside …» (было в 6.20 для headerRegistration).
         let entryReg = entryRegistration
         let counterReg = counterRegistration
         let emptyReg = emptyRegistration
         let footerReg = footerRegistration
         let sentinelReg = sentinelRegistration
+        let headerReg = headerRegistration
         let ds = UICollectionViewDiffableDataSource<V5LogSectionKind, V5LogItemID>(collectionView: cv) { cv, indexPath, item in
             switch item {
             case .counter:
@@ -176,9 +183,8 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
             }
         }
         dataSource = ds
-        ds.supplementaryViewProvider = { [weak self] cv, _, indexPath in
-            guard let self else { return nil }
-            return cv.dequeueConfiguredReusableSupplementary(using: self.headerRegistration, for: indexPath)
+        ds.supplementaryViewProvider = { cv, _, indexPath in
+            cv.dequeueConfiguredReusableSupplementary(using: headerReg, for: indexPath)
         }
 
         let refresh = UIRefreshControl()
