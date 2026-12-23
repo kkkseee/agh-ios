@@ -550,7 +550,9 @@ final class CloudflareScanModel: ObservableObject {
         var cursor = 0
         var active = 0
         await withTaskGroup(of: (String, CloudflareProbeOutcome).self) { group in
-            func fill() {
+            // Вложенная функция по умолчанию nonisolated — помечаем @MainActor,
+            // чтобы она могла трогать entries/indexByIP модели.
+            @MainActor func fill() {
                 while active < CloudflareProbe.maxConcurrent && cursor < ids.count {
                     let ip = ids[cursor]
                     cursor += 1
