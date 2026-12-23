@@ -430,6 +430,9 @@ struct LogV5View: View {
     @State private var pendingPauseDevice: V5JournalDevice?
     @State private var headerCollapsed = false
     @State private var highlightToken = 0
+    /// v6.25: правый плавающий стек (`↑ N новых`, «Свернуть/Показать», «Дата»)
+    /// свёрнут в маленький кружок «•••» с бейджем новых запросов (идея 7.1).
+    @State private var floatingStackCollapsed = false
 
     @State private var logFilter: V5LogTrafficFilter = .all
     @State private var dateFilter: V5LogDayFilter = .all
@@ -783,46 +786,77 @@ struct LogV5View: View {
                 guard let day = historyDay, let loaded = client.dayLogDay else { return false }
                 return Calendar.current.isDate(loaded, inSameDayAs: day)
             }()
+            // v6.25: единый путь с надёжным fallback для обоих журналов Flint 4.
             if dayLoaded {
-                if let frozen = frozenDayLog,
-                   let first = frozen.first?.id,
-                   let idx = client.dayLogItems.firstIndex(where: { $0.id == first }) {
-                    count += pendingFlintCount(in: client.dayLogItems[..<idx])
+                if let frozen = frozenDayLog {
+                    count += pendingFlintCount(from: frozen, live: client.dayLogItems)
                 }
             } else if let frozen = frozenFlint {
-                if let first = frozen.first?.id,
-                   let idx = client.queryLog.firstIndex(where: { $0.id == first }) {
-                    count += pendingFlintCount(in: client.queryLog[..<idx])
-                } else if frozen.isEmpty {
-                    count += pendingFlintCount(in: client.queryLog[...])
-                }
+                count += pendingFlintCount(from: frozen, live: client.queryLog)
             }
         }
 
         // --- NextDNS: только для «Все устройства» и выбранного профиля ---
         if !hidesNextDNS, let frozen = frozenNextDNS {
-            let newSlice: ArraySlice<NextDNSLogItem>
-            if let first = frozen.first?.liveKey,
-               let idx = nextdns.logs.firstIndex(where: { $0.liveKey == first }) {
-                newSlice = nextdns.logs[..<idx]
-            } else if frozen.isEmpty {
-                newSlice = nextdns.logs[...]
+            if frozen.isEmpty {
+                count += pendingNextDNSCount(in: nextdns.logs)
+            } else if let first = frozen.first,
+                      let idx = nextdns.logs.firstIndex(where: { $0.liveKey == first.liveKey }) {
+                count += pendingNextDNSCount(in: nextdns.logs[..<idx])
+            } else if let anchor = frozen.first, let anchorDate = anchor.date {
+                // Опора выпала из окна NextDNS — считаем всё, что новее её времени.
+                count += pendingNextDNSCount(in: nextdns.logs.lazy.filter { item in
+                    guard let d = item.date else { return false }
+                    return d > anchorDate
+                })
             } else {
-                newSlice = nextdns.logs[nextdns.logs.endIndex...]
-            }
-            for item in newSlice {
-                let name = V5JournalFeed.nextdnsDeviceName(item)
-                if pendingMatches(deviceID: "nextdns|\(name)",
-                                  device: item.displayDevice ?? item.clientIp ?? "—",
-                                  ip: item.clientIp,
-                                  domain: item.domain,
-                                  blocked: item.isBlocked,
-                                  date: item.date) {
-                    count += 1
-                }
+                let known = Set(frozen.map(\.liveKey))
+                count += pendingNextDNSCount(in: nextdns.logs.lazy.filter { !known.contains($0.liveKey) })
             }
         }
 
+        return count
+    }
+
+    /// v6.25: новые записи Flint 4 относительно снимка. Раньше опора искалась
+    /// только по `id` первой записи снимка: когда окно опроса роутера (последние
+    /// записи журнала) её вытесняло, `firstIndex` возвращал `nil`, счётчик
+    /// навсегда падал в 0 и пилюля «↑ N новых» пропадала до ручного возврата.
+    /// Теперь, если опора уже выпала из живого массива, считаем всё, что новее
+    /// её времени; если время не разобралось — всё, чего не было в снимке.
+    private func pendingFlintCount(from frozen: [QueryLogItem], live: [QueryLogItem]) -> Int {
+        if frozen.isEmpty {
+            return pendingFlintCount(in: live)
+        }
+        if let first = frozen.first {
+            if let idx = live.firstIndex(where: { $0.id == first.id }) {
+                return pendingFlintCount(in: live[..<idx])
+            }
+            if let anchorDate = first.queryDate {
+                return pendingFlintCount(in: live.lazy.filter { item in
+                    guard let d = item.queryDate else { return false }
+                    return d > anchorDate
+                })
+            }
+        }
+        let known = Set(frozen.map(\.id))
+        return pendingFlintCount(in: live.lazy.filter { !known.contains($0.id) })
+    }
+
+    /// v6.25: новые записи NextDNS из среза — только подходящие под текущий вид.
+    private func pendingNextDNSCount<S: Sequence>(in items: S) -> Int where S.Element == NextDNSLogItem {
+        var count = 0
+        for item in items {
+            let name = V5JournalFeed.nextdnsDeviceName(item)
+            if pendingMatches(deviceID: "nextdns|\(name)",
+                              device: item.displayDevice ?? item.clientIp ?? "—",
+                              ip: item.clientIp,
+                              domain: item.domain,
+                              blocked: item.isBlocked,
+                              date: item.date) {
+                count += 1
+            }
+        }
         return count
     }
 
@@ -849,20 +883,19 @@ struct LogV5View: View {
     /// устройства та же, что в `V5JournalFeed.build` (обычный клиент →
     /// `home|<ip>`, localhost → клиент с улицы или «локальные»), и проверка
     /// текущим видом.
-    private func pendingFlintCount(in slice: ArraySlice<QueryLogItem>) -> Int {
-        guard !slice.isEmpty else { return 0 }
+    private func pendingFlintCount<S: Sequence>(in items: S) -> Int where S.Element == QueryLogItem {
         // Карта соединений с улицы нужна только для записей localhost —
         // обычно их в новом срезе нет, и тогда она не строится.
         var conns: [String: [(ts: Double, id: String)]]? = nil
-        if slice.contains(where: { V5JournalFeed.isLoopback($0.client) }) {
-            conns = V5JournalFeed.streetConnsByDomain(client.streetDomains)
-        }
         var count = 0
-        for item in slice {
+        for item in items {
             let deviceID: String
             let device: String
             let ip: String?
             if V5JournalFeed.isLoopback(item.client) {
+                if conns == nil {
+                    conns = V5JournalFeed.streetConnsByDomain(client.streetDomains)
+                }
                 let resolved = V5JournalFeed.streetDevice(for: item, client: client,
                                                          connsByDomain: conns ?? [:])
                 deviceID = resolved.id
@@ -929,70 +962,164 @@ struct LogV5View: View {
 
     /// Компактная пилюля «↑ N новых» над лентой — только пока пользователь
     /// не наверху и в снимке накопились новые события.
-    /// v6.19: компактный размер и мягкая тень.
-    /// v6.20: по центру сверху.
-    /// v6.22: плавающая капсула в правом верхнем углу ленты (iOS 27):
-    /// заголовок дня теперь слева («Сегодня · 23 декабря 2026»), а пилюля
-    /// справа от него — дата больше не перекрывается.
+    /// v6.25: общий стиль плавающих пилюль (`floatingPill`) — 32 pt, 13 pt
+    /// semibold, одна форма/отступы/тень у всех трёх кнопок (IMG_1720).
     private var newItemsPill: some View {
-        Button {
+        floatingPill(icon: "arrow.up",
+                     title: "\(pendingNewCount) новых",
+                     destructive: true,
+                     accessibility: "Показать новые события: \(pendingNewCount)") {
             if appearance.hapticsEnabled { Haptics.tap() }
             highlightToken += 1
+            // v6.25: сразу считаем ленту «наверху» — пилюля гаснет без мигания,
+            // заморозка сбрасывается, список едет к самому верху.
+            isAtTop = true
             unfreezeLive(scrollToTop: true)
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 10, weight: .bold))
-                Text(verbatim: "\(pendingNewCount) новых")
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .monospacedDigit()
-            }
-            .foregroundStyle(.white)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(accent, in: Capsule())
-            .overlay {
-                Capsule()
-                    .strokeBorder(Color.white.opacity(0.30), lineWidth: 0.7)
-            }
-            .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
-            .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Показать новые события: \(pendingNewCount)")
+    }
+
+    /// v6.25: ручное сворачивание верхней шапки (панель устройства и поиска).
+    /// Автоскрытие при скролле убрано — шапка прячется и возвращается только
+    /// этой кнопкой: «Свернуть» / «Показать».
+    private var collapseHeaderPill: some View {
+        floatingPill(icon: headerCollapsed ? "chevron.down" : "chevron.up",
+                     title: headerCollapsed ? "Показать" : "Свернуть",
+                     active: headerCollapsed,
+                     accessibility: headerCollapsed ? "Показать верхнюю панель"
+                                                    : "Свернуть верхнюю панель") {
+            if appearance.hapticsEnabled { Haptics.tap() }
+            withAnimation(appearance.uiAnimation) { headerCollapsed.toggle() }
+        }
     }
 
     /// v6.24: отдельная компактная кнопка «Дата» — плавающий стек
-    /// `.topTrailing`: сначала «↑ N новых», под ней — «Дата» (иконка
+    /// `.topTrailing`: «↑ N новых», «Свернуть / Показать», «Дата» (иконка
     /// календаря + выбранный день). Кнопки «Все / Сегодня / Вчера / Дата»
     /// из ряда фильтров убраны.
+    /// v6.25: тот же общий стиль `floatingPill`, что у «↑ N новых» и «Свернуть».
     private var dateButton: some View {
         let active = dateFilter != .all
-        return Button {
+        return floatingPill(icon: "calendar",
+                            title: dayChipTitle,
+                            active: active,
+                            accessibility: "Выбрать дату в журнале: \(dayChipTitle)") {
             if appearance.hapticsEnabled { Haptics.tap() }
             if case .day(let date) = dateFilter { pickedDay = date } else { pickedDay = Date() }
             showDayPicker = true
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "calendar")
-                    .font(.system(size: 10.5, weight: .semibold))
-                Text(dayChipTitle)
-                    .font(.system(size: 11, weight: .semibold))
+        }
+    }
+
+    /// v6.25: единая плавающая пилюля Журнала — одинаковая высота 32 pt,
+    /// `Capsule()`, шрифт 13 pt semibold, одинаковые поля 13 pt, иконка слева
+    /// и мягкая тень. Цвета семантические: `destructive` — акцентная зелёная
+    /// для «↑ N новых», остальные — стекло системной подложки (акцентная
+    /// обводка, когда фильтр/шапка активны).
+    private func floatingPill(icon: String, title: String, active: Bool = false,
+                              destructive: Bool = false,
+                              accessibility: String,
+                              action: @escaping () -> Void) -> some View {
+        let fill: Color = destructive
+            ? accent
+            : Color(uiColor: .secondarySystemGroupedBackground).opacity(0.94)
+        let foreground: Color = destructive ? .white : (active ? accent : Color.primary)
+        let border: Color = destructive
+            ? Color.white.opacity(0.30)
+            : (active ? accent : Color.primary).opacity(active ? 0.45 : 0.10)
+        return Button(action: action) {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 12, weight: .bold))
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
                     .lineLimit(1)
                     .monospacedDigit()
             }
-            .foregroundStyle(active ? accent : Color.primary)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .background(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.94), in: Capsule())
-            .overlay(
-                Capsule().strokeBorder((active ? accent : Color.primary).opacity(active ? 0.45 : 0.10), lineWidth: 0.7)
-            )
-            .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
+            .foregroundStyle(foreground)
+            .padding(.horizontal, 13)
+            .frame(height: 32)
+            .background(fill, in: Capsule())
+            .overlay(Capsule().strokeBorder(border, lineWidth: 0.7))
+            .shadow(color: .black.opacity(0.16), radius: 6, y: 2)
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Выбрать дату в журнале: \(dayChipTitle)")
+        .accessibilityLabel(accessibility)
+    }
+
+    /// v6.25: правый плавающий стек Журнала. Три кнопки в одном стиле:
+    /// «↑ N новых» (если внизу и есть новые), «Свернуть / Показать» и «Дата».
+    /// Идея 7.1: при тумблере `showFloatingStackToggle` сверху есть компактный
+    /// кружок «•••» — по тапу весь стек плавно сворачивается в этот кружок
+    /// с маленьким числовым бейджем новых запросов; повторный тап разворачивает.
+    private var floatingStack: some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            if appearance.showFloatingStackToggle && floatingStackCollapsed {
+                collapsedFloatingButton
+                    .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .trailing)))
+            } else {
+                if appearance.showFloatingStackToggle {
+                    Button {
+                        if appearance.hapticsEnabled { Haptics.tap() }
+                        withAnimation(appearance.uiAnimation) { floatingStackCollapsed = true }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundStyle(Color.primary)
+                            .frame(width: 32, height: 32)
+                            .background(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.94),
+                                        in: Circle())
+                            .overlay(Circle().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.7))
+                            .shadow(color: .black.opacity(0.16), radius: 6, y: 2)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Скрыть кнопки Журнала")
+                }
+                if !isAtTop && pendingNewCount > 0 {
+                    newItemsPill
+                        .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .trailing)))
+                }
+                collapseHeaderPill
+                dateButton
+            }
+        }
+        .padding(.top, 10)
+        .padding(.trailing, 16)
+        .animation(appearance.uiAnimation, value: floatingStackCollapsed)
+    }
+
+    /// v6.25: свёрнутый стек — маленький кружок «•••» с бейджем новых запросов.
+    private var collapsedFloatingButton: some View {
+        let count = isAtTop ? 0 : pendingNewCount
+        return Button {
+            if appearance.hapticsEnabled { Haptics.select() }
+            withAnimation(appearance.uiAnimation) { floatingStackCollapsed = false }
+        } label: {
+            ZStack(alignment: .topTrailing) {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(Color.primary)
+                    .frame(width: 36, height: 36)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.94), in: Circle())
+                    .overlay(Circle().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.7))
+                    .shadow(color: .black.opacity(0.16), radius: 6, y: 2)
+                if count > 0 {
+                    Text(count > 99 ? "99+" : "\(count)")
+                        .font(.system(size: 9, weight: .bold).monospacedDigit())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 3.5)
+                        .frame(minWidth: 16, minHeight: 16)
+                        .background(accent, in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.5), lineWidth: 0.6))
+                        .offset(x: 5, y: -5)
+                }
+            }
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(count > 0
+                            ? "Показать кнопки Журнала, новых событий: \(count)"
+                            : "Показать кнопки Журнала")
     }
 
     /// v6.24: маршруты для редактора вида — базовые + встретившиеся в ленте.
@@ -1433,11 +1560,6 @@ struct LogV5View: View {
                     freezeLiveIfNeeded()
                 },
                 onScrollPhaseChange: handleScrollPhase,
-                onHeaderCollapse: { collapsed in
-                    if appearance.collapseHeaderOnScroll && headerCollapsed != collapsed {
-                        withAnimation(appearance.uiAnimation) { headerCollapsed = collapsed }
-                    }
-                },
                 onRefresh: { await refreshAll() },
                 onPrefetchRoutes: { domains in
                     client.enqueueRouteBatch(domains: domains)
@@ -1521,9 +1643,9 @@ struct LogV5View: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // v6.24: «Сворачивать шапку при скролле вниз» — панель устройства
-            // и поиска плавно уезжает и возвращается при свайпе вверх.
-            if !(appearance.collapseHeaderOnScroll && headerCollapsed) {
+            // v6.25: ручное сворачивание шапки — только кнопкой «Свернуть»
+            // в плавающем стеке; автоскрытие при скролле убрано.
+            if !headerCollapsed {
                 header
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
@@ -1536,17 +1658,9 @@ struct LogV5View: View {
                 // v6.22: справа в зоне заголовка дня (iOS 27: заголовок слева,
                 // пилюля справа) — дата «Сегодня · 23 декабря 2026» свободно читается.
                 .overlay(alignment: .topTrailing) {
-                    // v6.24: плавающий .topTrailing стек: сначала «↑ N новых»,
-                    // под ней — отдельная компактная кнопка «Дата».
-                    VStack(alignment: .trailing, spacing: 6) {
-                        if !isAtTop && pendingNewCount > 0 {
-                            newItemsPill
-                                .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .trailing)))
-                        }
-                        dateButton
-                    }
-                    .padding(.top, 10)
-                    .padding(.trailing, 16)
+                    // v6.25: единый правый плавающий стек: «•••» (если включён),
+                    // «↑ N новых», «Свернуть / Показать», «Дата».
+                    floatingStack
                 }
                 .miniPlayerInset()
                 .glassListBackground()
@@ -1791,26 +1905,100 @@ struct LogV5View: View {
                 .ignoresSafeArea()
         }
         .animation(appearance.uiAnimation, value: headerCollapsed)
-        // v6.24: подтверждение перед отключением интернета устройству.
-        .confirmationDialog(
-            "Вы точно хотите отключить интернет?",
-            isPresented: Binding(get: { pendingPauseDevice != nil },
-                                 set: { if !$0 { pendingPauseDevice = nil } }),
-            titleVisibility: .visible,
-            presenting: pendingPauseDevice
-        ) { device in
-            Button("Отключить", role: .destructive) {
-                if let target = pauseTarget(device) {
-                    performPauseToggle(device: device, target: target, pause: true)
-                }
-                pendingPauseDevice = nil
-            }
-            Button("Отмена", role: .cancel) {
-                pendingPauseDevice = nil
-            }
-        } message: { device in
-            Text("Интернет для устройства «\(device.name)» пропадёт до нажатия «Включить интернет».")
+        .onChange(of: appearance.showFloatingStackToggle) { _, on in
+            if !on { floatingStackCollapsed = false }
         }
+        // v6.25: собственный центрированный диалог подтверждения отключения
+        // интернета — вместо системного `.confirmationDialog` (в iOS 27 он
+        // рисовался белым пузырём снизу поверх таббара, IMG_1720).
+        .overlay {
+            if let device = pendingPauseDevice {
+                pauseConfirmCard(device)
+            }
+        }
+        .animation(appearance.uiAnimation, value: pendingPauseDevice?.id)
+    }
+
+    /// v6.25: центрированная карточка «Вы точно хотите отключить интернет?»:
+    /// затемнённый фон (тап по нему — отмена), squircle 24, `.regularMaterial`,
+    /// ширина до 320 pt, две равные кнопки в ряд — «Нет» и красная «Да».
+    @ViewBuilder
+    private func pauseConfirmCard(_ device: V5JournalDevice) -> some View {
+        ZStack {
+            Color.black.opacity(0.32)
+                .ignoresSafeArea()
+                .onTapGesture {
+                    withAnimation(appearance.uiAnimation) { pendingPauseDevice = nil }
+                }
+            VStack(spacing: 0) {
+                VStack(spacing: 8) {
+                    Image(systemName: "wifi.slash")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(.red)
+                        .frame(width: 46, height: 46)
+                        .background(Color.red.opacity(0.12), in: Circle())
+                    Text("Вы точно хотите отключить интернет?")
+                        .font(.system(size: 17, weight: .bold))
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text("Интернет для «\(device.name)» пропадёт до повторного включения.")
+                        .font(.system(size: 13))
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 22)
+                .padding(.top, 22)
+                .padding(.bottom, 18)
+
+                HStack(spacing: 10) {
+                    Button {
+                        if appearance.hapticsEnabled { Haptics.tap() }
+                        withAnimation(appearance.uiAnimation) { pendingPauseDevice = nil }
+                    } label: {
+                        Text("Нет")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 44)
+                            .background(Color.primary.opacity(0.08),
+                                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        if appearance.hapticsEnabled { Haptics.warning() }
+                        if let target = pauseTarget(device) {
+                            performPauseToggle(device: device, target: target, pause: true)
+                        }
+                        withAnimation(appearance.uiAnimation) { pendingPauseDevice = nil }
+                    } label: {
+                        Text("Да")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 44)
+                            .background(Color.red,
+                                        in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 20)
+                .padding(.bottom, 20)
+            }
+            .frame(maxWidth: 320)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.7)
+            )
+            .shadow(color: .black.opacity(0.22), radius: 26, y: 10)
+            .padding(.horizontal, 28)
+        }
+        .transition(.opacity)
     }
 
     /// v6.24: фон экрана Журнала из редактора вида (`Стандарт / Тёплый /

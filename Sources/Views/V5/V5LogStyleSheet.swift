@@ -21,6 +21,22 @@ struct V5LogStyleSheet: View {
     @State private var newFavorite = ""
     @State private var newFavoriteColor = V5LogRGB(r: 1.0, g: 0.62, b: 0.12)
 
+    // v6.25: именованные стили на SSD роутера (CGI `log_styles`).
+    @State private var remoteStyles: [V5LogStyleSummary] = []
+    @State private var remoteLoading = false
+    @State private var remoteError: String?
+    @State private var remoteMessage: String?
+    @State private var newStyleName = ""
+    @State private var styleSaving = false
+    @State private var styleBusySlug: String?
+    @State private var lastDeletedStyle: DeletedSsdStyle?
+
+    private struct DeletedSsdStyle {
+        let name: String
+        let light: V5LogAppearance
+        let dark: V5LogAppearance
+    }
+
     private var target: V5LogThemeTarget { store.editDark ? .dark : .light }
     private var appearance: V5LogAppearance { store.appearance(for: target) }
     private var hapticOn: Bool { appearance.hapticsEnabled }
@@ -78,9 +94,12 @@ struct V5LogStyleSheet: View {
         ]),
         StyleSection(id: "behavior", title: "Шапка дня и поведение", controls: [
             StyleControl(id: "showDayCounts", title: "Счётчик событий в шапке дня", keywords: "счётчик шапка день события блок"),
-            StyleControl(id: "collapseHeaderOnScroll", title: "Сворачивать шапку при скролле вниз", keywords: "шапка скролл сворачивать панель поиск устройства"),
+            StyleControl(id: "showFloatingStackToggle", title: "Кнопка скрытия правых кнопок", keywords: "плавающие кнопки стек свернуть скрыть кружок ellipsis точки"),
             StyleControl(id: "hapticsEnabled", title: "Haptic (тактильный отклик)", keywords: "haptic вибрация отклик тактильный"),
             StyleControl(id: "animationStyle", title: "Стиль анимации", keywords: "анимация плавная мгновенная без анимаций"),
+        ]),
+        StyleSection(id: "ssd", title: "Стили на SSD", controls: [
+            StyleControl(id: "ssdStyles", title: "Сохранить стиль как… и список стилей на SSD", keywords: "стили ssd роутер сохранить загрузить удалить именованные"),
         ]),
     ]
 
@@ -138,6 +157,9 @@ struct V5LogStyleSheet: View {
             .scrollDismissesKeyboard(.interactively)
         }
         .padding(.top, 14)
+        .task {
+            await loadRemoteStyles()
+        }
     }
 
     // MARK: Шапка редактора
@@ -572,10 +594,10 @@ struct V5LogStyleSheet: View {
                           caption: "Показывать в заголовке дня число событий и блокировок: «Сегодня · 23 декабря 2026 · 142 · 18 блок.».",
                           keyPath: \.showDayCounts)
 
-        case "collapseHeaderOnScroll":
-            toggleControl("Сворачивать шапку при скролле вниз",
-                          caption: "Когда листаешь ленту вниз, панель устройства и поиска плавно прячется; возвращается при свайпе вверх.",
-                          keyPath: \.collapseHeaderOnScroll)
+        case "showFloatingStackToggle":
+            toggleControl("Кнопка скрытия правых кнопок",
+                          caption: "Кружок «•••» в правом плавающем стеке: тап сворачивает «↑ N новых», «Свернуть / Показать» и «Дата» в один маленький кружок с бейджем новых запросов; повторный тап разворачивает. Выключено — три кнопки видны всегда.",
+                          keyPath: \.showFloatingStackToggle)
 
         case "hapticsEnabled":
             toggleControl("Haptic (тактильный отклик)",
@@ -587,6 +609,9 @@ struct V5LogStyleSheet: View {
                 choiceRow(options: V5LogAnimationStyle.allCases.map { ($0.title, $0) },
                           selection: binding(\.animationStyle))
             }
+
+        case "ssdStyles":
+            ssdStylesControl()
 
         default:
             EmptyView()
@@ -756,5 +781,305 @@ struct V5LogStyleSheet: View {
         if s == "DIRECT" { return V5LogRGB(r: 0.20, g: 0.78, b: 0.35) }
         if s == "С УЛИЦЫ" { return V5LogRGB(r: 0.19, g: 0.69, b: 0.78) }
         return V5LogRGB(r: 0.68, g: 0.32, b: 0.87)
+    }
+
+    // MARK: - v6.25: именованные стили на SSD роутера
+
+    @ViewBuilder
+    private func ssdStylesControl() -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Стили на SSD")
+                .font(.system(size: 13, weight: .semibold))
+            Text("Именованные стили (светлая и тёмная тема сразу) хранятся на SSD роутера в Pickle/agh_styles — общие для всех устройств и переживают переустановку приложения.")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            HStack(spacing: 6) {
+                TextField("Название стиля, напр. Тёмный лес", text: $newStyleName)
+                    .font(.system(size: 12))
+                    .autocorrectionDisabled()
+                    .submitLabel(.done)
+                    .onSubmit { saveRemoteStyle() }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .background(Color.primary.opacity(0.06),
+                                in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                Button {
+                    saveRemoteStyle()
+                } label: {
+                    HStack(spacing: 4) {
+                        if styleSaving {
+                            ProgressView().scaleEffect(0.6).frame(width: 14, height: 14)
+                        } else {
+                            Image(systemName: "square.and.arrow.down")
+                                .font(.system(size: 10, weight: .bold))
+                        }
+                        Text("Сохранить стиль как…")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .foregroundStyle(accent)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 6)
+                    .background(accent.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .disabled(styleSaving || newStyleName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            if let remoteError, !remoteError.isEmpty {
+                HStack(spacing: 5) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10, weight: .bold))
+                    Text(remoteError)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .lineLimit(2)
+                }
+                .foregroundStyle(.orange)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if let remoteMessage, !remoteMessage.isEmpty {
+                HStack(spacing: 5) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 10, weight: .bold))
+                    Text(remoteMessage)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .lineLimit(2)
+                }
+                .foregroundStyle(accent)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if remoteLoading && remoteStyles.isEmpty {
+                HStack(spacing: 6) {
+                    ProgressView().scaleEffect(0.7)
+                    Text("Загружаю стили с SSD…")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+            } else if remoteStyles.isEmpty {
+                Text("Сохранённых стилей пока нет — введите имя выше и нажмите «Сохранить стиль как…».")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                ForEach(remoteStyles) { style in
+                    remoteStyleRow(style)
+                }
+            }
+
+            if let deleted = lastDeletedStyle {
+                HStack(spacing: 8) {
+                    Image(systemName: "trash")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Text("Стиль «\(deleted.name)» удалён")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button("Отменить") {
+                        undoDeleteRemoteStyle()
+                    }
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(accent)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(accent.opacity(0.14), in: Capsule())
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(Color.primary.opacity(0.05),
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            }
+
+            Button {
+                Task { await loadRemoteStyles() }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 10, weight: .bold))
+                    Text("Обновить список стилей")
+                        .font(.system(size: 11, weight: .semibold))
+                }
+                .foregroundStyle(accent)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(accent.opacity(0.10), in: Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(remoteLoading)
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func remoteStyleRow(_ style: V5LogStyleSummary) -> some View {
+        let busy = styleBusySlug == style.slug
+        return HStack(spacing: 8) {
+            Image(systemName: "paintpalette")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(accent)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(style.name)
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .lineLimit(1)
+                if let updated = style.updatedAt, !updated.isEmpty {
+                    Text(Self.shortStamp(updated))
+                        .font(.system(size: 9.5).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 4)
+            if busy {
+                ProgressView().scaleEffect(0.6).frame(width: 24, height: 24)
+            } else {
+                Button {
+                    applyRemoteStyle(style)
+                } label: {
+                    Text("Загрузить")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(accent)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(accent.opacity(0.14), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Загрузить стиль \(style.name)")
+
+                Button {
+                    deleteRemoteStyle(style)
+                } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(.red)
+                        .frame(width: 28, height: 28)
+                        .background(Color.red.opacity(0.10),
+                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Удалить стиль \(style.name)")
+            }
+        }
+        .padding(.vertical, 1)
+    }
+
+    /// "2026-12-23T22:10:05+0300" → "23.12 · 22:10".
+    private static func shortStamp(_ iso: String) -> String {
+        let parts = iso.split(separator: "T")
+        guard parts.count == 2 else { return iso }
+        let d = parts[0].split(separator: "-")
+        let time = parts[1].prefix(5)
+        if d.count == 3 { return "\(d[2]).\(d[1]) · \(time)" }
+        return iso
+    }
+
+    private func remoteErrorText(_ error: Error) -> String {
+        NetworkErrorFilter.quietMessage(for: error) ?? error.localizedDescription
+    }
+
+    private func loadRemoteStyles() async {
+        remoteLoading = true
+        defer { remoteLoading = false }
+        do {
+            remoteStyles = try await V5LogStylesClient.shared.list()
+            remoteError = nil
+        } catch {
+            remoteError = remoteErrorText(error)
+        }
+    }
+
+    /// «Сохранить стиль как…»: обе темы (светлая + тёмная) → POST `log_styles`.
+    private func saveRemoteStyle() {
+        let name = newStyleName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !styleSaving else { return }
+        tapHaptic()
+        styleSaving = true
+        remoteError = nil
+        let light = store.light
+        let dark = store.dark
+        Task {
+            do {
+                let summary = try await V5LogStylesClient.shared.save(name: name,
+                                                                      light: light, dark: dark)
+                newStyleName = ""
+                remoteMessage = "Сохранено: «\(summary.name)»"
+                lastDeletedStyle = nil
+                if hapticOn { Haptics.success() }
+                await loadRemoteStyles()
+            } catch {
+                remoteError = remoteErrorText(error)
+                if hapticOn { Haptics.error() }
+            }
+            styleSaving = false
+        }
+    }
+
+    /// Загрузить стиль по названию: светлая и тёмная сразу (с шагом «Отмена»).
+    private func applyRemoteStyle(_ summary: V5LogStyleSummary) {
+        guard styleBusySlug == nil else { return }
+        tapHaptic()
+        styleBusySlug = summary.slug
+        remoteError = nil
+        Task {
+            do {
+                let payload = try await V5LogStylesClient.shared.get(slug: summary.slug)
+                store.applyRemoteStyle(light: payload.light, dark: payload.dark)
+                remoteMessage = "Загружен стиль «\(payload.name)» — вернуть прежний можно кнопкой «Отмена»"
+                if hapticOn { Haptics.select() }
+            } catch {
+                remoteError = remoteErrorText(error)
+                if hapticOn { Haptics.error() }
+            }
+            styleBusySlug = nil
+        }
+    }
+
+    /// Удалить стиль с SSD. Перед удалением сохраняем копию в памяти —
+    /// «Отменить» записывает его обратно тем же именем.
+    private func deleteRemoteStyle(_ summary: V5LogStyleSummary) {
+        guard styleBusySlug == nil else { return }
+        tapHaptic()
+        styleBusySlug = summary.slug
+        remoteError = nil
+        Task {
+            do {
+                if let payload = try? await V5LogStylesClient.shared.get(slug: summary.slug) {
+                    lastDeletedStyle = DeletedSsdStyle(name: payload.name,
+                                                       light: payload.light, dark: payload.dark)
+                }
+                try await V5LogStylesClient.shared.delete(slug: summary.slug)
+                remoteMessage = "Стиль «\(summary.name)» удалён"
+                if hapticOn { Haptics.warning() }
+                await loadRemoteStyles()
+            } catch {
+                remoteError = remoteErrorText(error)
+                if hapticOn { Haptics.error() }
+            }
+            styleBusySlug = nil
+        }
+    }
+
+    private func undoDeleteRemoteStyle() {
+        guard let deleted = lastDeletedStyle, !styleSaving else { return }
+        tapHaptic()
+        styleSaving = true
+        remoteError = nil
+        Task {
+            do {
+                let summary = try await V5LogStylesClient.shared.save(name: deleted.name,
+                                                                      light: deleted.light,
+                                                                      dark: deleted.dark)
+                lastDeletedStyle = nil
+                remoteMessage = "Стиль «\(summary.name)» восстановлен"
+                if hapticOn { Haptics.success() }
+                await loadRemoteStyles()
+            } catch {
+                remoteError = remoteErrorText(error)
+                if hapticOn { Haptics.error() }
+            }
+            styleSaving = false
+        }
     }
 }

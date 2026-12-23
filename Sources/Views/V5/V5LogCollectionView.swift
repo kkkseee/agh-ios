@@ -70,8 +70,6 @@ struct V5LogCollectionView: UIViewRepresentable {
     let onTopVisible: () -> Void
     let onTopHidden: () -> Void
     let onScrollPhaseChange: (Bool) -> Void
-    /// v6.24: «Сворачивать шапку при скролле вниз» — true = свернуть.
-    let onHeaderCollapse: (Bool) -> Void
     let onRefresh: () async -> Void
     let onPrefetchRoutes: ([String]) -> Void
 
@@ -122,12 +120,12 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
     private var tickModel: V5LogTickModel?
     private var tickCancellable: AnyCancellable?
 
-    // v6.24: подсветка свежих строк и сворачивание шапки.
+    // v6.24: подсветка свежих строк.
+    // v6.25: автоскрытие шапки при скролле убрано — шапка теперь ручная
+    // (кнопка «Свернуть / Показать» в плавающем стеке).
     private var highlightArmed = false
     private var highlightedItems = Set<V5LogItemID>()
     private var highlightTask: Task<Void, Never>?
-    private var lastContentY: CGFloat = 0
-    private var collapseSent = false
 
     // MARK: Регистрации ячеек (создаются один раз)
 
@@ -339,11 +337,6 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         let newMetrics = V5LogLayoutMetrics(appearance: appearance)
         layoutMetrics = newMetrics
         V5LogStyleRuntime.cardStyle = V5LogCardStyle(appearance: appearance)
-
-        if !appearance.collapseHeaderOnScroll && collapseSent {
-            collapseSent = false
-            notifyCollapse(false)
-        }
 
         var snap = snapshot
         var visible: [V5LogItemID] = []
@@ -647,10 +640,6 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         // v6.24: после тапа по «↑ N новых» лента уже считается «наверху» —
         // новый снимок со свежими строками сверху не удерживает старый якорь.
         atTop = true
-        if collapseSent {
-            collapseSent = false
-            notifyCollapse(false)
-        }
         guard collectionView.numberOfSections > 0,
               collectionView.numberOfItems(inSection: 0) > 0 else { return }
         collectionView.scrollToItem(at: IndexPath(item: 0, section: 0), at: .top, animated: animated)
@@ -667,23 +656,6 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
             atTop = true
             notifyTop(true)
         }
-        // v6.24: «Сворачивать шапку при скролле вниз» — только во время
-        // настоящего свайпа, с порогом 8 pt (шум и якорь не дёргают шапку).
-        if isScrolling && currentAppearance.collapseHeaderOnScroll && !atTop {
-            let delta = y - lastContentY
-            if delta > 8 && !collapseSent {
-                collapseSent = true
-                notifyCollapse(true)
-            } else if delta < -8 && collapseSent {
-                collapseSent = false
-                notifyCollapse(false)
-            }
-        }
-        if y <= 8 && collapseSent {
-            collapseSent = false
-            notifyCollapse(false)
-        }
-        lastContentY = y
     }
 
     private func notifyTop(_ visible: Bool) {
@@ -695,12 +667,6 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
             } else {
                 self.props?.onTopHidden()
             }
-        }
-    }
-
-    private func notifyCollapse(_ collapsed: Bool) {
-        DispatchQueue.main.async { [weak self] in
-            self?.props?.onHeaderCollapse(collapsed)
         }
     }
 

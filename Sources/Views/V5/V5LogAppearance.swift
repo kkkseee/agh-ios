@@ -351,7 +351,14 @@ struct V5LogAppearance: Codable, Equatable {
 
     // — Шапка дня и поведение —
     var showDayCounts: Bool = true
-    var collapseHeaderOnScroll: Bool = true
+    /// v6.24: устаревшее — автоскрытие шапки при скролле убрано в 6.25
+    /// (шапка сворачивается только кнопкой «Свернуть / Показать»). Поле
+    /// оставлено для обратной совместимости старых JSON.
+    var collapseHeaderOnScroll: Bool = false
+    /// v6.25 (идея 7.1): компактный кружок «•••» в правом плавающем стеке —
+    /// сворачивает три кнопки («↑ N новых», «Свернуть / Показать», «Дата»)
+    /// в маленький кружок с бейджем новых запросов.
+    var showFloatingStackToggle: Bool = true
     var hapticsEnabled: Bool = true
     var animationStyle: V5LogAnimationStyle = .smooth
 
@@ -550,6 +557,105 @@ struct V5LogAppearance: Codable, Equatable {
     }
 }
 
+// MARK: - v6.25: Codable с терпимостью к старым JSON
+
+/// Ручное кодирование/декодирование `V5LogAppearance` в расширении (memberwise/
+/// default init структуры при этом сохраняется). Каждое поле читается через
+/// `decodeIfPresent` — старые JSON из 6.24 (без `showFloatingStackToggle`)
+/// и будущие JSON с новыми полями декодируются без ошибок: отсутствующие поля
+/// берут значения по умолчанию.
+extension V5LogAppearance {
+    enum CodingKeys: String, CodingKey {
+        case isDarkTheme, fontDesign, domainFontSize, captionFontSize, domainLines
+        case wideDomainLayout, showChevron
+        case screenBackground, customBackground, cardOpacity, cardSideMargin
+        case cardCornerRadius, cardSpacing, rowSpacing, lineOpacity
+        case iconSize, iconShape, iconFillColor, allowedTextColor
+        case blockedAccent, blockedAccentCustom, blockedRowFill, favorites
+        case pingColorBySpeed, highlightNewRows
+        case capsuleStyle, capsuleFill, routeColors, showRouteFlags
+        case showDayCounts, collapseHeaderOnScroll, showFloatingStackToggle
+        case hapticsEnabled, animationStyle
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = V5LogAppearance.defaultAppearance(forDark: false)
+        isDarkTheme = try c.decodeIfPresent(Bool.self, forKey: .isDarkTheme) ?? d.isDarkTheme
+        fontDesign = try c.decodeIfPresent(V5LogFontDesign.self, forKey: .fontDesign) ?? d.fontDesign
+        domainFontSize = try c.decodeIfPresent(Double.self, forKey: .domainFontSize) ?? d.domainFontSize
+        captionFontSize = try c.decodeIfPresent(Double.self, forKey: .captionFontSize) ?? d.captionFontSize
+        domainLines = try c.decodeIfPresent(V5LogDomainLines.self, forKey: .domainLines) ?? d.domainLines
+        wideDomainLayout = try c.decodeIfPresent(Bool.self, forKey: .wideDomainLayout) ?? d.wideDomainLayout
+        showChevron = try c.decodeIfPresent(Bool.self, forKey: .showChevron) ?? d.showChevron
+        screenBackground = try c.decodeIfPresent(V5LogScreenBackground.self, forKey: .screenBackground) ?? d.screenBackground
+        customBackground = try c.decodeIfPresent(V5LogRGB.self, forKey: .customBackground) ?? d.customBackground
+        cardOpacity = try c.decodeIfPresent(Double.self, forKey: .cardOpacity) ?? d.cardOpacity
+        cardSideMargin = try c.decodeIfPresent(Double.self, forKey: .cardSideMargin) ?? d.cardSideMargin
+        cardCornerRadius = try c.decodeIfPresent(Double.self, forKey: .cardCornerRadius) ?? d.cardCornerRadius
+        cardSpacing = try c.decodeIfPresent(Double.self, forKey: .cardSpacing) ?? d.cardSpacing
+        rowSpacing = try c.decodeIfPresent(Double.self, forKey: .rowSpacing) ?? d.rowSpacing
+        lineOpacity = try c.decodeIfPresent(Double.self, forKey: .lineOpacity) ?? d.lineOpacity
+        iconSize = try c.decodeIfPresent(Double.self, forKey: .iconSize) ?? d.iconSize
+        iconShape = try c.decodeIfPresent(V5LogIconShape.self, forKey: .iconShape) ?? d.iconShape
+        iconFillColor = try c.decodeIfPresent(V5LogRGB.self, forKey: .iconFillColor)
+        allowedTextColor = try c.decodeIfPresent(V5LogRGB.self, forKey: .allowedTextColor)
+        blockedAccent = try c.decodeIfPresent(V5LogBlockedAccent.self, forKey: .blockedAccent) ?? d.blockedAccent
+        blockedAccentCustom = try c.decodeIfPresent(V5LogRGB.self, forKey: .blockedAccentCustom) ?? d.blockedAccentCustom
+        blockedRowFill = try c.decodeIfPresent(Double.self, forKey: .blockedRowFill) ?? d.blockedRowFill
+        favorites = try c.decodeIfPresent([V5LogFavorite].self, forKey: .favorites) ?? d.favorites
+        pingColorBySpeed = try c.decodeIfPresent(Bool.self, forKey: .pingColorBySpeed) ?? d.pingColorBySpeed
+        highlightNewRows = try c.decodeIfPresent(Bool.self, forKey: .highlightNewRows) ?? d.highlightNewRows
+        capsuleStyle = try c.decodeIfPresent(V5LogCapsuleStyle.self, forKey: .capsuleStyle) ?? d.capsuleStyle
+        capsuleFill = try c.decodeIfPresent(Double.self, forKey: .capsuleFill) ?? d.capsuleFill
+        routeColors = try c.decodeIfPresent([String: V5LogRGB].self, forKey: .routeColors) ?? d.routeColors
+        showRouteFlags = try c.decodeIfPresent(Bool.self, forKey: .showRouteFlags) ?? d.showRouteFlags
+        showDayCounts = try c.decodeIfPresent(Bool.self, forKey: .showDayCounts) ?? d.showDayCounts
+        collapseHeaderOnScroll = try c.decodeIfPresent(Bool.self, forKey: .collapseHeaderOnScroll) ?? d.collapseHeaderOnScroll
+        showFloatingStackToggle = try c.decodeIfPresent(Bool.self, forKey: .showFloatingStackToggle) ?? d.showFloatingStackToggle
+        hapticsEnabled = try c.decodeIfPresent(Bool.self, forKey: .hapticsEnabled) ?? d.hapticsEnabled
+        animationStyle = try c.decodeIfPresent(V5LogAnimationStyle.self, forKey: .animationStyle) ?? d.animationStyle
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(isDarkTheme, forKey: .isDarkTheme)
+        try c.encode(fontDesign, forKey: .fontDesign)
+        try c.encode(domainFontSize, forKey: .domainFontSize)
+        try c.encode(captionFontSize, forKey: .captionFontSize)
+        try c.encode(domainLines, forKey: .domainLines)
+        try c.encode(wideDomainLayout, forKey: .wideDomainLayout)
+        try c.encode(showChevron, forKey: .showChevron)
+        try c.encode(screenBackground, forKey: .screenBackground)
+        try c.encode(customBackground, forKey: .customBackground)
+        try c.encode(cardOpacity, forKey: .cardOpacity)
+        try c.encode(cardSideMargin, forKey: .cardSideMargin)
+        try c.encode(cardCornerRadius, forKey: .cardCornerRadius)
+        try c.encode(cardSpacing, forKey: .cardSpacing)
+        try c.encode(rowSpacing, forKey: .rowSpacing)
+        try c.encode(lineOpacity, forKey: .lineOpacity)
+        try c.encode(iconSize, forKey: .iconSize)
+        try c.encode(iconShape, forKey: .iconShape)
+        try c.encodeIfPresent(iconFillColor, forKey: .iconFillColor)
+        try c.encodeIfPresent(allowedTextColor, forKey: .allowedTextColor)
+        try c.encode(blockedAccent, forKey: .blockedAccent)
+        try c.encode(blockedAccentCustom, forKey: .blockedAccentCustom)
+        try c.encode(blockedRowFill, forKey: .blockedRowFill)
+        try c.encode(favorites, forKey: .favorites)
+        try c.encode(pingColorBySpeed, forKey: .pingColorBySpeed)
+        try c.encode(highlightNewRows, forKey: .highlightNewRows)
+        try c.encode(capsuleStyle, forKey: .capsuleStyle)
+        try c.encode(capsuleFill, forKey: .capsuleFill)
+        try c.encode(routeColors, forKey: .routeColors)
+        try c.encode(showRouteFlags, forKey: .showRouteFlags)
+        try c.encode(showDayCounts, forKey: .showDayCounts)
+        try c.encode(collapseHeaderOnScroll, forKey: .collapseHeaderOnScroll)
+        try c.encode(showFloatingStackToggle, forKey: .showFloatingStackToggle)
+        try c.encode(hapticsEnabled, forKey: .hapticsEnabled)
+        try c.encode(animationStyle, forKey: .animationStyle)
+    }
+}
+
 // MARK: - Стиль карточки дня (runtime для decoration-вью)
 
 struct V5LogCardStyle: Equatable {
@@ -709,6 +815,20 @@ final class V5LogAppearanceStore: ObservableObject {
         var copy = saved
         copy.isDarkTheme = target == .dark
         assign(copy.clamped(), to: target)
+        revision += 1
+        persist()
+    }
+
+    /// v6.25: применить именованный стиль с SSD (обе темы сразу: светлая и
+    /// тёмная) с шагом `Отмена` — лист «Вид Журнала» обновляется на месте.
+    func applyRemoteStyle(light remoteLight: V5LogAppearance, dark remoteDark: V5LogAppearance) {
+        pushUndo()
+        var l = remoteLight
+        l.isDarkTheme = false
+        var d = remoteDark
+        d.isDarkTheme = true
+        light = l.clamped()
+        dark = d.clamped()
         revision += 1
         persist()
     }

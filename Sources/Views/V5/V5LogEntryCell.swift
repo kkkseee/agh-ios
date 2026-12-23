@@ -20,6 +20,34 @@ import UIKit
 // Текст и иконки в капсулах выровнены строго по центру (UILabel `drawText`
 // центрирует строку по вертикали, устройство — своя `UIControl`-пилюля).
 
+/// v6.25: оптическое центрирование текста в капсулах.
+enum V5LogOptical {
+    /// Сдвиг вниз, компенсирующий разницу между центром строки (lineHeight)
+    /// и визуальной серединой заглавных букв (capHeight): ascender шрифта
+    /// закладывает место под акценты/выносные элементы, из-за чего текст
+    /// в капсуле казался выше центра на ~1 pt.
+    static func capCenterShift(for font: UIFont) -> CGFloat {
+        let lineHeight = font.lineHeight > 0 ? font.lineHeight : (font.ascender - font.descender)
+        return lineHeight / 2 - font.ascender + font.capHeight / 2
+    }
+}
+
+/// v6.25: UILabel, рисующий текст с оптическим центрированием по capHeight
+/// (без полей и фона) — текст внутри стека капсулы устройства и маршрута.
+@MainActor
+class V5LogOpticalLabel: UILabel {
+    override func textRect(forBounds bounds: CGRect, limitedToNumberOfLines numberOfLines: Int) -> CGRect {
+        var rect = super.textRect(forBounds: bounds, limitedToNumberOfLines: numberOfLines)
+        let f = font ?? UIFont.systemFont(ofSize: 10.5, weight: .semibold)
+        rect.origin.y = bounds.midY - rect.height / 2 + V5LogOptical.capCenterShift(for: f)
+        return rect
+    }
+
+    override func drawText(in rect: CGRect) {
+        super.drawText(in: textRect(forBounds: rect, limitedToNumberOfLines: numberOfLines))
+    }
+}
+
 /// Капсульная плашка с текстом («Flint 4» / «NextDNS» / метка маршрута):
 /// скругление строго по высоте (cornerCurve = .continuous), единая высота,
 /// текст по центру и по вертикали, и по горизонтали.
@@ -45,8 +73,12 @@ final class V5LogPillLabel: UILabel {
     override func textRect(forBounds bounds: CGRect, limitedToNumberOfLines numberOfLines: Int) -> CGRect {
         let insetBounds = bounds.inset(by: insets)
         var rect = super.textRect(forBounds: insetBounds, limitedToNumberOfLines: numberOfLines)
-        // Строго по центру по вертикали (а не «как получится» с insets).
-        rect.origin.y = bounds.midY - rect.height / 2
+        // v6.25: строго по горизонтальному центру капсулы (раньше `origin.x`
+        // оставался левым краем insetBounds — текст прижимался влево) и по
+        // оптическому центру заглавных букв по вертикали.
+        rect.origin.x = bounds.midX - rect.width / 2
+        let f = font ?? UIFont.systemFont(ofSize: 10.5, weight: .semibold)
+        rect.origin.y = bounds.midY - rect.height / 2 + V5LogOptical.capCenterShift(for: f)
         return rect
     }
 
@@ -71,7 +103,7 @@ final class V5LogPillLabel: UILabel {
 /// выровнены строго по центру капсулы (IMG_1715: текст был смещён).
 @MainActor
 final class V5LogDevicePill: UIControl {
-    let label = UILabel()
+    let label = V5LogOpticalLabel()
     let chevron = UIImageView()
     private let stack = UIStackView()
     var onTap: (() -> Void)?
@@ -137,6 +169,121 @@ final class V5LogDevicePill: UIControl {
     }
 }
 
+// MARK: - v6.25: капсула метки маршрута (флаг отдельным UILabel)
+
+/// Капсула метки маршрута: флаг-эмодзи (🇸🇪/🇫🇮/🇷🇺…) — отдельным компактным
+/// UILabel рядом с текстом в UIStackView (`.center`), а не одной строкой:
+/// эмодзи имеет другую высоту и baseline и ломал вертикальное центрирование
+/// обычного текста («DIRECT», «SE #1»).
+@MainActor
+final class V5LogRouteBadgePill: UIView {
+    private let stack = UIStackView()
+    private let flagLabel = UILabel()
+    private let textLabel = V5LogOpticalLabel()
+    private let insetX: CGFloat = 7
+    static let height: CGFloat = 20
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        layer.cornerCurve = .continuous
+        layer.masksToBounds = true
+        clipsToBounds = true
+        isUserInteractionEnabled = false
+
+        flagLabel.font = UIFont.systemFont(ofSize: 10, weight: .semibold)
+        flagLabel.textColor = .secondaryLabel
+        flagLabel.textAlignment = .center
+        flagLabel.setContentHuggingPriority(.required, for: .horizontal)
+        flagLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        flagLabel.isHidden = true
+
+        textLabel.font = UIFont.systemFont(ofSize: 10.5, weight: .semibold)
+        textLabel.textColor = .secondaryLabel
+        textLabel.lineBreakMode = .byTruncatingTail
+        textLabel.baselineAdjustment = .alignCenters
+        textLabel.setContentHuggingPriority(.required, for: .horizontal)
+        textLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        stack.axis = .horizontal
+        stack.alignment = .center
+        stack.spacing = 3
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        [flagLabel, textLabel].forEach { stack.addArrangedSubview($0) }
+        addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: insetX),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -insetX),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            stack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 0),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: 0),
+        ])
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.cornerRadius = bounds.height / 2
+    }
+
+    override var intrinsicContentSize: CGSize {
+        let fit = stack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        return CGSize(width: ceil(fit.width) + insetX * 2, height: Self.height)
+    }
+
+    /// Отделяет ведущий флаг-эмодзи (два regional indicator) от текста.
+    static func splitFlag(_ raw: String) -> (flag: String?, rest: String) {
+        let scalars = raw.unicodeScalars
+        var idx = scalars.startIndex
+        var count = 0
+        while idx < scalars.endIndex, count < 2 {
+            let v = scalars[idx].value
+            guard (0x1F1E6...0x1F1FF).contains(v) else { return (nil, raw) }
+            idx = scalars.index(after: idx)
+            count += 1
+        }
+        if count == 2, idx < scalars.endIndex {
+            let flag = String(raw[..<idx])
+            let rest = String(raw[idx...]).trimmingCharacters(in: .whitespaces)
+            if !rest.isEmpty { return (flag, rest) }
+        }
+        return (nil, raw)
+    }
+
+    func apply(text: String?, tint: UIColor, appearance: V5LogAppearance) {
+        guard let text, !text.isEmpty else {
+            isHidden = true
+            flagLabel.isHidden = true
+            flagLabel.text = nil
+            textLabel.text = nil
+            return
+        }
+        isHidden = false
+        let parts = Self.splitFlag(text)
+        let font = appearance.capsuleFont
+        textLabel.font = font
+        flagLabel.font = UIFont.systemFont(ofSize: max(9, font.pointSize - 0.5), weight: .semibold)
+        flagLabel.text = parts.flag
+        flagLabel.isHidden = parts.flag == nil
+        textLabel.text = parts.rest
+        flagLabel.textColor = tint
+        textLabel.textColor = tint
+        backgroundColor = appearance.capsuleFillColor(tint: tint)
+        if let border = appearance.capsuleBorderColor(tint: tint) {
+            layer.borderWidth = 0.8
+            layer.borderColor = border.cgColor
+        } else {
+            layer.borderWidth = 0
+            layer.borderColor = nil
+        }
+        invalidateIntrinsicContentSize()
+        setNeedsLayout()
+    }
+}
+
 // MARK: - Ячейка строки
 
 /// Одна строка ленты: иконка домена, имя, капсулы источника / устройства /
@@ -152,7 +299,7 @@ final class V5LogEntryCell: UICollectionViewListCell {
     private let domainLabel = UILabel()
     private let sourceLabel = V5LogPillLabel()
     private let devicePill = V5LogDevicePill()
-    private let badgeLabel = V5LogPillLabel()
+    private let badgePill = V5LogRouteBadgePill()
     private let metaRow = UIStackView()
     private let ruleIcon = UIImageView()
     private let ruleLabel = UILabel()
@@ -266,10 +413,8 @@ final class V5LogEntryCell: UICollectionViewListCell {
         sourceLabel.setContentHuggingPriority(.required, for: .horizontal)
         sourceLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        badgeLabel.font = UIFont.systemFont(ofSize: 10.5, weight: .semibold)
-        badgeLabel.insets = UIEdgeInsets(top: 0, left: 7, bottom: 0, right: 7)
-        badgeLabel.setContentHuggingPriority(.required, for: .horizontal)
-        badgeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        badgePill.setContentHuggingPriority(.required, for: .horizontal)
+        badgePill.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         devicePill.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         devicePill.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -278,10 +423,10 @@ final class V5LogEntryCell: UICollectionViewListCell {
         metaRow.axis = .horizontal
         metaRow.alignment = .center
         metaRow.spacing = 5
-        [sourceLabel, devicePill, badgeLabel].forEach { metaRow.addArrangedSubview($0) }
+        [sourceLabel, devicePill, badgePill].forEach { metaRow.addArrangedSubview($0) }
         NSLayoutConstraint.activate([
             sourceLabel.heightAnchor.constraint(equalToConstant: Self.pillHeight),
-            badgeLabel.heightAnchor.constraint(equalToConstant: Self.pillHeight),
+            badgePill.heightAnchor.constraint(equalToConstant: Self.pillHeight),
         ])
 
         ruleIcon.image = UIImage(systemName: "hand.raised.fill",
@@ -460,13 +605,8 @@ final class V5LogEntryCell: UICollectionViewListCell {
         }
         devicePill.accessibilityLabel = "Устройство \(row.device), открыть карточку"
 
-        if let badgeText {
-            badgeLabel.isHidden = false
-            style(pill: badgeLabel, text: badgeText, tint: badgeTint ?? accent, appearance: appearance)
-        } else {
-            badgeLabel.isHidden = true
-            badgeLabel.text = nil
-        }
+        // v6.25: флаг-эмодзи и текст метки маршрута — отдельными UILabel в капсуле.
+        badgePill.apply(text: badgeText, tint: badgeTint ?? accent, appearance: appearance)
 
         // Правило блокировки.
         ruleIcon.tintColor = blockedColor
