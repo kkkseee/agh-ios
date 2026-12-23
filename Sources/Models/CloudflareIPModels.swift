@@ -2,8 +2,10 @@ import Foundation
 
 /// Один адрес края Cloudflare из `/cgi-bin/cf_ips`.
 ///
-/// `vless` уже собран на роутере: UUID и путь XHTTP берутся из боевого конфига
-/// `xray_sr`, поэтому в исходниках приложения (и в публичном GitHub) их нет.
+/// `vless` уже собран на роутере: UUID и путь туннеля берутся из боевого
+/// конфига `xray_sr`, поэтому в исходниках приложения (и в публичном GitHub)
+/// их нет. v6.22: `?transport=ws` отдаёт ссылки `Flint4-WS-…`, без параметра —
+/// прежние `Flint4-XHTTP-…`.
 struct CloudflareEdge: Decodable, Identifiable, Hashable {
     let ip: String
     let label: String?
@@ -12,15 +14,16 @@ struct CloudflareEdge: Decodable, Identifiable, Hashable {
 
     var id: String { ip }
 
-    /// Подпись как в Shadowrocket: «Flint4-XHTTP-172.64.155.209».
-    var shownLabel: String { label ?? "Flint4-XHTTP-\(ip)" }
+    /// Подпись как в Shadowrocket: «Flint4-WS-172.64.155.209».
+    var shownLabel: String { label ?? "Flint4-\(ip)" }
 }
 
-/// Ответ `GET /cgi-bin/cf_ips`.
+/// Ответ `GET /cgi-bin/cf_ips` (v6.22: `?transport=ws|xhttp`).
 struct CloudflareIPsResponse: Decodable {
     var ok: Bool?
     var error: String?
     var ts: String?
+    var transport: String?
     var host: String?
     var sni: String?
     var port: Int?
@@ -194,13 +197,14 @@ enum CloudflareIPPool {
 
 // MARK: - v6.21: ссылка vless:// для произвольного адреса Cloudflare
 
-/// UUID и путь XHTTP живут только на роутере (`/cgi-bin/cf_ips`): здесь мы
+/// UUID и путь туннеля живут только на роутере (`/cgi-bin/cf_ips`): здесь мы
 /// подставляем новый адрес в шаблон с роутера, не храня секретов в приложении.
 enum CloudflareLinkBuilder {
-    /// UUID основного устройства или из готовой ссылки с роутера.
+    /// UUID из готовой ссылки профиля с роутера (у WS и XHTTP свои UUID),
+    /// а если ссылок нет — из основного устройства `vless_gen`.
     static func uuid(response: CloudflareIPsResponse?, primary: VLESSDevice?) -> String? {
-        if let uuid = primary?.uuid, !uuid.isEmpty { return uuid }
         if let link = response?.ips?.first?.vless, let id = uuid(fromLink: link) { return id }
+        if let uuid = primary?.uuid, !uuid.isEmpty { return uuid }
         return nil
     }
 

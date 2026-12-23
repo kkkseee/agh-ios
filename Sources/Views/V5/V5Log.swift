@@ -903,36 +903,37 @@ struct LogV5View: View {
         }
     }
 
-    /// Компактная пилюля «↑ N новых» над списком — только пока пользователь
+    /// Компактная пилюля «↑ N новых» над лентой — только пока пользователь
     /// не наверху и в снимке накопились новые события.
     /// v6.19: компактный размер и мягкая тень.
-    /// v6.20: снова по центру сверху (решение пользователя 23-12 15:11):
-    /// `.overlay(alignment: .top)` без `trailing`-отступа.
+    /// v6.20: по центру сверху.
+    /// v6.22: плавающая капсула в правом верхнем углу ленты (iOS 27):
+    /// заголовок дня теперь слева («Сегодня · 23 декабря 2026»), а пилюля
+    /// справа от него — дата больше не перекрывается.
     private var newItemsPill: some View {
         Button {
             Haptics.tap()
             unfreezeLive(scrollToTop: true)
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
                 Image(systemName: "arrow.up")
-                    .font(.system(size: 9.5, weight: .bold))
+                    .font(.system(size: 10, weight: .bold))
                 Text(verbatim: "\(pendingNewCount) новых")
-                    .font(.system(size: 10.5, weight: .semibold))
+                    .font(.system(size: 11.5, weight: .semibold))
                     .monospacedDigit()
             }
             .foregroundStyle(.white)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
             .background(accent, in: Capsule())
             .overlay {
                 Capsule()
-                    .strokeBorder(Color.white.opacity(0.28), lineWidth: 0.6)
+                    .strokeBorder(Color.white.opacity(0.30), lineWidth: 0.7)
             }
-            .shadow(color: .black.opacity(0.16), radius: 4, y: 1.5)
+            .shadow(color: .black.opacity(0.18), radius: 6, y: 2)
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
-        .padding(.top, 8)
         .accessibilityLabel("Показать новые события: \(pendingNewCount)")
     }
 
@@ -1445,11 +1446,14 @@ struct LogV5View: View {
                 feedContent
                 // v6.17: пилюля «↑ N новых» поверх верха ленты (не меняет
                 // геометрию списка, пока пользователь пролистан вниз).
-                // v6.20: по центру сверху (решение пользователя 23-12 15:11).
-                .overlay(alignment: .top) {
+                // v6.22: справа в зоне заголовка дня (iOS 27: заголовок слева,
+                // пилюля справа) — дата «Сегодня · 23 декабря 2026» свободно читается.
+                .overlay(alignment: .topTrailing) {
                     if !isAtTop && pendingNewCount > 0 {
                         newItemsPill
-                            .transition(.opacity)
+                            .padding(.top, 18)
+                            .padding(.trailing, 22)
+                            .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .trailing)))
                     }
                 }
                 .miniPlayerInset()

@@ -130,6 +130,8 @@ final class ToolsClient: ObservableObject {
     @Published var isLoadingTailscale = false
     /// v4.2.3: адреса Cloudflare для входа «с улицы» (`/cgi-bin/cf_ips`).
     @Published var cfIPs: CloudflareIPsResponse?
+    /// v6.22: профиль WS (`/cgi-bin/cf_ips?transport=ws`, inbound in_ws_sr).
+    @Published var cfIPsWS: CloudflareIPsResponse?
     @Published var isLoadingCfIPs = false
 
     // v4.2.4: «С улицы» (устройства и ссылки), режим отъезда, авто-доктор,

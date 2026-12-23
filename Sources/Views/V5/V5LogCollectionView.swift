@@ -2,13 +2,16 @@ import SwiftUI
 import UIKit
 import Combine
 
-// MARK: - v6.20: лента Журнала на чистом UIKit (NetNewsWire 7-подход)
+// MARK: - v6.20–6.22: лента Журнала на чистом UIKit (NetNewsWire 7-подход)
 //
 // `UICollectionView` + `UICollectionViewCompositionalLayout.list(using:)` +
 // `UICollectionViewDiffableDataSource` + `UICollectionViewDataSourcePrefetching`.
 // Никакого SwiftUI в ячейках и `reloadData`: обновления меток маршрута —
 // `reconfigureItems` с `animatingDifferences: false`. Старый SwiftUI
 // `V5LogFeedList` остаётся под флагом `v5_log_uikit_feed` для отката.
+// v6.22: дизайн iOS 27 — секция дня = мягкая скруглённая карточка
+// (`V5LogDayCardView` decoration, cornerCurve .continuous, radius 21, контур
+// 0.5 pt) с боковыми полями 16 pt, шапка дня — чистый заголовок слева
 
 enum V5LogSectionKind: Hashable {
     case top
@@ -81,6 +84,8 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
     private var props: V5LogCollectionView?
     private var rowMap: [V5LogItemID: V5MergedRow] = [:]
     private var currentItemSet = Set<V5LogItemID>()
+    /// Последняя строка каждой секции дня — у неё скрыт hairline-разделитель.
+    private var lastRowItems = Set<V5LogItemID>()
     private var sectionKinds: [V5LogSectionKind] = []
     private var dayTitles: [String: String] = [:]
 
@@ -130,20 +135,40 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
 
         let layout = UICollectionViewCompositionalLayout { [weak self] sectionIndex, environment in
             let kind = self?.sectionKind(at: sectionIndex) ?? .top
+            // v6.22: .plain — проверенная база 6.21 (без лишних отступов grouped),
+            // но с отключённым pin-ом шапки: в .plain списки по умолчанию
+            // прилипают шапки — выключаем, чтобы заголовок дня не висел над строками.
             var config = UICollectionLayoutListConfiguration(appearance: .plain)
+            config.headerTopPadding = 0
+            config.showsSeparators = false
             switch kind {
             case .day:
                 config.headerMode = .supplementary
-                config.showsSeparators = true
                 config.trailingSwipeActionsConfigurationProvider = { [weak self] indexPath in
                     self?.swipeConfiguration(for: indexPath)
                 }
             case .top, .footer:
                 config.headerMode = .none
-                config.showsSeparators = false
             }
-            return NSCollectionLayoutSection.list(using: config, layoutEnvironment: environment)
+            let section = NSCollectionLayoutSection.list(using: config, layoutEnvironment: environment)
+            switch kind {
+            case .day:
+                section.boundarySupplementaryItems.forEach { $0.pinToVisibleBounds = false }
+                // Ячейки — внутри карточки; карточка — decoration на всю секцию
+                // (включая место шапки), поэтому её верхний отступ = высоте шапки.
+                section.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16)
+                let card = NSCollectionLayoutDecorationItem.background(elementKind: V5LogDayCardView.elementKind)
+                card.contentInsets = NSDirectionalEdgeInsets(top: V5LogDayHeaderView.preferredHeight,
+                                                            leading: 16, bottom: 6, trailing: 16)
+                section.decorationItems = [card]
+            case .top:
+                section.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
+            case .footer:
+                section.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 12, trailing: 0)
+            }
+            return section
         }
+        layout.register(V5LogDayCardView.self, forDecorationViewOfKind: V5LogDayCardView.elementKind)
 
         let cv = UICollectionView(frame: .zero, collectionViewLayout: layout)
         cv.backgroundColor = .clear
@@ -268,6 +293,7 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         var rows: [V5LogItemID: V5MergedRow] = [:]
         var titles: [String: String] = [:]
         var kinds: [V5LogSectionKind] = []
+        var lastItems = Set<V5LogItemID>()
 
         snap.appendSections([.top])
         kinds.append(.top)
@@ -295,6 +321,7 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
                 rows[item] = row
             }
             snap.appendItems(items, toSection: kind)
+            if let last = items.last { lastItems.insert(last) }
         }
 
         if !props.loadMore.isEmpty {
@@ -308,6 +335,7 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         sectionKinds = kinds
         dayTitles = titles
         rowMap = rows
+        lastRowItems = lastItems
         currentItemSet = Set(snap.itemIdentifiers)
         snapshot = snap
         dataSource.apply(snap, animatingDifferences: false)
@@ -351,7 +379,8 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         guard let props, let row = rowMap[item] else { return }
         let badge = props.badgeFor(row)
         let tint: UIColor? = badge.text == nil ? nil : UIColor(badge.tint)
-        cell.apply(row: row, badgeText: badge.text, badgeTint: tint, accent: UIColor(props.accent))
+        cell.apply(row: row, badgeText: badge.text, badgeTint: tint, accent: UIColor(props.accent),
+                   showsSeparator: !lastRowItems.contains(item))
         cell.onDevice = { [weak self] in
             self?.props?.onDevice(row)
         }

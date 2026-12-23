@@ -213,14 +213,18 @@ extension ToolsClient {
 
     // MARK: Cloudflare IP «с улицы»
 
-    /// Список адресов Cloudflare и готовые `vless://` ссылки для входа XHTTP.
+    /// Список адресов Cloudflare и готовые `vless://` ссылки для входа «с улицы».
     /// UUID, путь и хост живут в конфиге на роутере — приложение их только получает.
-    func loadCloudflareIPs() async {
+    /// v6.22: `transport` = "ws" → `/cgi-bin/cf_ips?transport=ws` (inbound in_ws_sr,
+    /// ссылки `Flint4-WS-…`); "xhttp" (по умолчанию) — прежний ответ роутера.
+    func loadCloudflareIPs(transport: String = "xhttp") async {
         isLoadingCfIPs = true
         defer { isLoadingCfIPs = false }
+        let isWS = transport.lowercased() == "ws"
+        let path = isWS ? "/cgi-bin/cf_ips?transport=ws" : "/cgi-bin/cf_ips"
         do {
-            let res = try await get(CloudflareIPsResponse.self, "/cgi-bin/cf_ips", timeout: 20)
-            cfIPs = res
+            let res = try await get(CloudflareIPsResponse.self, path, timeout: 20)
+            if isWS { cfIPsWS = res } else { cfIPs = res }
             if res.ok == false {
                 lastError = res.error ?? "Роутер не отдал список адресов"
             } else {

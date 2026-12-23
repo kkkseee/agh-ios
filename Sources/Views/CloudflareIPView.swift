@@ -2,16 +2,21 @@ import SwiftUI
 import UIKit
 import Network
 
-// MARK: - v4.2.3 / v6.21: проверка адресов Cloudflare с iPhone
+// MARK: - v4.2.3 / v6.22: проверка адресов Cloudflare с iPhone (WS / XHTTP)
 //
 // Список базовых адресов и готовые `vless://` ссылки приходят с роутера
-// (`/cgi-bin/cf_ips`). v6.21: полный пул подсетей Cloudflare — 5 приоритетных
-// с форумов (141.101.183.0/24, 8.6.112.0/24, 8.47.69.0/24, 162.159.192.0/24,
-// 162.159.195.0/24) и все 15 официальных IPv4 CIDR, случайная выборка в двух
-// режимах (быстрый 50 / глубокий до 250 с автостопом на 5 живых) и реальная
-// двухэтапная проверка: TCP :443 (2 с) → настоящий TLS с SNI нашего туннеля +
-// HTTP-запрос → передача ≥ 32 КБ с того же IP (отсекает ТСПУ-заморозку ~16 КБ).
-// Найденный адрес применяется в 1 тап: «Скопировать vless://» / «В Shadowrocket».
+// (`/cgi-bin/cf_ips`, v6.22: `?transport=ws` — inbound in_ws_sr, без
+// параметра — прежний XHTTP). v6.21: полный пул подсетей Cloudflare — 5
+// приоритетных с форумов (141.101.183.0/24, 8.6.112.0/24, 8.47.69.0/24,
+// 162.159.192.0/24, 162.159.195.0/24) и все 15 официальных IPv4 CIDR,
+// случайная выборка в двух режимах (быстрый 50 / глубокий до 250).
+// v6.22: переключатель транспорта WS (по умолчанию) / XHTTP и честная
+// 4-этапная проверка (TCP :443 → TLS + /cdn-cgi/trace с colo → WS Upgrade 101
+// или HTTP-проба xh-… → 256 КБ с того же IP + скорость КБ/с).
+import SwiftUI
+import UIKit
+import Network
+
 /// Пара «устройство + адрес» для листа с готовой ссылкой.
 struct LinkTarget: Identifiable {
     let device: VLESSDevice
@@ -26,22 +31,26 @@ struct CloudflareIPView: View {
 
     @StateObject private var scan = CloudflareScanModel()
     @State private var mode: CloudflareScanMode = .fast
+    @State private var transport: CloudflareTransport = .ws
     @State private var copied = false
     @State private var linkSheet: LinkTarget?
     @State private var onWiFi = false
     @State private var pathMonitor: NWPathMonitor?
 
     private var accent: Color { theme.accent ?? Color(red: 0.16, green: 0.60, blue: 0.96) }
-    private var response: CloudflareIPsResponse? { tools.cfIPs }
+    /// Профиль выбранного транспорта с роутера (WS по умолчанию).
+    private var response: CloudflareIPsResponse? {
+        transport == .ws ? tools.cfIPsWS : tools.cfIPs
+    }
     private var edges: [CloudflareEdge] { response?.ips ?? [] }
     private var sniHost: String { response?.sni ?? response?.host ?? "" }
     private var sniPhrase: String { sniHost.isEmpty ? "туннеля" : "«\(sniHost)»" }
     private var sniLabel: String { sniHost.isEmpty ? "туннеля" : sniHost }
 
-    /// Ключ синхронизации с роутером: адреса базового списка и параметры SNI/пути.
+    /// Ключ синхронизации с роутером: транспорт, адреса базового списка и SNI/путь.
     private var syncKey: String {
-        [response?.host ?? "", response?.sni ?? "", response?.path ?? "", response?.ts ?? "",
-         edges.map(\.ip).joined(separator: ",")].joined(separator: "|")
+        [transport.rawValue, response?.host ?? "", response?.sni ?? "", response?.path ?? "",
+         response?.ts ?? "", edges.map(\.ip).joined(separator: ",")].joined(separator: "|")
     }
 
     var body: some View {
@@ -81,8 +90,8 @@ struct CloudflareIPView: View {
                     .disabled(tools.isLoadingCfIPs || scan.isScanning)
                 }
             }
-            .task {
-                if response == nil { await tools.loadCloudflareIPs() }
+            .task(id: transport) {
+                if response == nil { await tools.loadCloudflareIPs(transport: transport.rawValue) }
                 if tools.vlessGen == nil { await tools.loadVlessDevices() }
             }
             .onAppear { startPathMonitor() }
@@ -90,6 +99,9 @@ struct CloudflareIPView: View {
                 pathMonitor?.cancel()
                 pathMonitor = nil
                 scan.stop()
+            }
+            .onChange(of: transport) { _, next in
+                scan.setTransport(next)
             }
             .onChange(of: syncKey, initial: true) { _, _ in syncFromRouter() }
             .sheet(item: $linkSheet) { target in
@@ -157,7 +169,7 @@ struct CloudflareIPView: View {
     private var titleText: String {
         if response?.ok == false { return "Роутер не ответил" }
         if response == nil { return "Читаю адреса с роутера…" }
-        return "Туннель Flint 4 · XHTTP"
+        return "Туннель Flint 4 · \(transport.title)"
     }
 
     private var subtitleText: String {
@@ -183,15 +195,19 @@ struct CloudflareIPView: View {
                     .font(.system(size: 11.5, weight: .semibold))
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text("Тест идёт напрямую с этого iPhone на выбранный IP Cloudflare. Этап 1 — TCP :443 за 2 с. Этап 2 — настоящий TLS с SNI \(sniPhrase) + HTTP-запрос, затем передача ≥ 32 КБ с того же IP: ТСПУ пропускает TCP, но замораживает поток после ~16 КБ — такие адреса получат статус «Заморозка ТСПУ».")
+            Text("4 этапа на каждый IP, напрямую с этого iPhone: 1) TCP :443 за 2 с; 2) настоящий TLS с SNI \(sniPhrase) + GET /cdn-cgi/trace — нужен HTTP 200 и colo (FRA, ARN, DME…); 3) \(transport == .ws ? "WebSocket Upgrade на путь WS — нужен HTTP 101 от xray_sr (\(sniHost))" : "HTTP-проба на путь xh-… — живой ответ xray без сброса/заморозки"); 4) скачивание 256 КБ с того же IP — отсекает заморозку ТСПУ на ~16–100 КБ и даёт реальную скорость КБ/с.")
                 .font(.system(size: 9.5))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if onWiFi {
-                Text("Сейчас активен Wi‑Fi: результат покажет путь через Wi‑Fi, а не через LTE.")
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 5) {
+                    Image(systemName: "wifi.exclamationmark")
+                        .font(.system(size: 10, weight: .bold))
+                    Text("Не LTE — активен Wi‑Fi: результат покажет путь через Wi‑Fi, а не через LTE.")
+                        .font(.system(size: 9.5, weight: .bold))
+                }
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -203,6 +219,7 @@ struct CloudflareIPView: View {
 
     private var scanCard: some View {
         VStack(spacing: 10) {
+            transportSwitch
             HStack(spacing: 8) {
                 ForEach(CloudflareScanMode.allCases) { item in
                     modeButton(item)
@@ -238,6 +255,43 @@ struct CloudflareIPView: View {
         }
         .padding(12)
         .glassCard(corner: 18, tint: accent, padding: 0)
+    }
+
+    /// v6.22: переключатель транспорта вверху сканера — WS (по умолчанию) / XHTTP.
+    private var transportSwitch: some View {
+        HStack(spacing: 8) {
+            ForEach(CloudflareTransport.allCases) { item in
+                let active = transport == item
+                Button {
+                    guard transport != item else { return }
+                    Haptics.select()
+                    transport = item
+                } label: {
+                    VStack(spacing: 1) {
+                        Text(item.title)
+                            .font(.system(size: 13, weight: .semibold))
+                        Text(item.subtitle)
+                            .font(.system(size: 8.5))
+                            .opacity(0.85)
+                    }
+                    .foregroundStyle(active ? Color.white : Color.primary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 7)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(active ? AnyShapeStyle(accent.gradient) : AnyShapeStyle(Color.secondary.opacity(0.10)))
+                    )
+                }
+                .buttonStyle(.plain)
+                .disabled(scan.isScanning)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color.primary.opacity(0.06))
+                .frame(height: 0.5)
+                .offset(y: 5)
+        }
     }
 
     private func modeButton(_ item: CloudflareScanMode) -> some View {
@@ -360,11 +414,14 @@ struct CloudflareIPView: View {
     }
 
     private var scanInfoText: String {
+        let stages = transport == .ws
+            ? "Проверка: TCP :443 → TLS + /cdn-cgi/trace (colo) → WebSocket Upgrade 101 → 256 КБ."
+            : "Проверка: TCP :443 → TLS + /cdn-cgi/trace (colo) → HTTP-проба xh-… → 256 КБ."
         switch mode {
         case .fast:
-            return "Быстрый скан: 50 случайных IP. 5 приоритетных подсетей с форумов (141.101.183.0/24, 8.6.112.0/24, 8.47.69.0/24, 162.159.192.0/24, 162.159.195.0/24) идут первыми, остальные — равномерно по всем 15 официальным блокам Cloudflare."
+            return "\(stages) Быстрый скан: 50 случайных IP. 5 приоритетных подсетей с форумов (141.101.183.0/24, 8.6.112.0/24, 8.47.69.0/24, 162.159.192.0/24, 162.159.195.0/24) идут первыми, остальные — равномерно по всем 15 официальным блокам Cloudflare."
         case .deep:
-            return "Глубокий скан: до 250 случайных IP по всем подсетям Cloudflare. Автостоп — как только найдено 5 реально живых адресов (TLS + ≥ 32 КБ). Кнопка «Стоп» работает в любой момент."
+            return "\(stages) Глубокий скан: до 250 случайных IP по всем подсетям Cloudflare. Автостоп — как только найдено 5 реально живых адресов. Кнопка «Стоп» работает в любой момент."
         }
     }
 
@@ -377,6 +434,18 @@ struct CloudflareIPView: View {
                 Text("Адреса")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.secondary)
+                if onWiFi {
+                    HStack(spacing: 3) {
+                        Image(systemName: "wifi.exclamationmark")
+                            .font(.system(size: 8.5, weight: .bold))
+                        Text("Не LTE — активен Wi‑Fi")
+                            .font(.system(size: 9.5, weight: .bold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color.orange, in: Capsule())
+                }
                 Spacer()
                 Text("живых \(scan.aliveCount) · проверено \(scan.checkedCount)/\(scan.totalCount)")
                     .font(.system(size: 9.5).monospacedDigit())
@@ -458,12 +527,20 @@ struct CloudflareIPView: View {
             parts.append(entry.subnet)
             if let note = entry.note { parts.append(note) }
         }
-        if let code = entry.httpCode { parts.append("HTTP \(code)") }
+        if let colo = entry.colo { parts.append("colo \(colo)") }
+        if let code = entry.tunnelCode {
+            parts.append(transport == .ws ? "WS \(code)" : "xh HTTP \(code)")
+        } else if let code = entry.httpCode, code != 200 {
+            parts.append("trace HTTP \(code)")
+        }
         if entry.bytes > 0 {
             parts.append(entry.bytes >= 1024 ? "\(entry.bytes / 1024) КБ" : "\(entry.bytes) Б")
         }
+        if let speed = entry.speedKBps, speed > 0 {
+            parts.append(String(format: "%.0f КБ/с", speed))
+        }
         if let detail = entry.errorDetail,
-           entry.status == .tlsOnly || entry.status == .frozen || entry.status == .tlsError {
+           entry.status == .tlsOnly || entry.status == .frozen || entry.status == .tlsError || entry.status == .wsError {
             parts.append(detail)
         }
         return parts.joined(separator: " · ")
@@ -478,13 +555,15 @@ struct CloudflareIPView: View {
                     .foregroundStyle(.tertiary)
             case .checking:
                 ProgressView().controlSize(.mini)
-            case .alive:
+            case .aliveWS, .alive:
                 if let ms = entry.tcpMs {
                     msBadge(ms, fastest: entry.ip == scan.bestAliveIP, tint: .green)
                 }
                 Text(entry.status.label)
                     .font(.system(size: 8.5, weight: .semibold))
                     .foregroundStyle(.green)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             case .tlsOnly:
                 if let ms = entry.tcpMs {
                     msBadge(ms, fastest: false, tint: .orange)
@@ -492,7 +571,13 @@ struct CloudflareIPView: View {
                 Text(entry.status.label)
                     .font(.system(size: 8.5, weight: .semibold))
                     .foregroundStyle(.orange)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
             case .frozen:
+                Text(entry.status.label)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.red)
+            case .wsError:
                 Text(entry.status.label)
                     .font(.system(size: 10, weight: .semibold))
                     .foregroundStyle(.red)
@@ -635,7 +720,7 @@ struct CloudflareIPView: View {
                     .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if let ip = entry?.ip, let edge = edges.first(where: { $0.ip == ip }), let device = primaryDevice {
+            if transport == .xhttp, let ip = entry?.ip, let edge = edges.first(where: { $0.ip == ip }), let device = primaryDevice {
                 Button {
                     Haptics.tap()
                     linkSheet = LinkTarget(device: device, ip: edge.ip)
@@ -658,7 +743,7 @@ struct CloudflareIPView: View {
     // MARK: - примечание
 
     private var noteText: some View {
-        Text("Проверка идёт напрямую с этого iPhone к выбранному IP (без роутера). Этап 1 — TCP :443 (2 с). Этап 2 — TLS с SNI \(sniLabel) + HTTP-запрос к твоему туннелю, затем передача ≥ 32 КБ с того же IP. Ссылка vless:// собирается из шаблона с роутера — UUID и путь в приложении не хранятся.")
+        Text("Проверка идёт напрямую с этого iPhone к выбранному IP (без роутера). Этап 1 — TCP :443 (2 с). Этап 2 — TLS с SNI \(sniLabel) + GET /cdn-cgi/trace (нужен HTTP 200 и colo). Этап 3 — \(transport == .ws ? "WebSocket Upgrade на путь WS (ждём HTTP 101 от xray_sr)" : "HTTP-проба на путь xh-… (ответ xray без заморозки)"). Этап 4 — 256 КБ с того же IP и скорость КБ/с. Ссылка vless:// собирается из шаблона с роутера — UUID и путь в приложении не хранятся.")
             .font(.system(size: 10))
             .foregroundStyle(.tertiary)
             .multilineTextAlignment(.leading)
@@ -701,15 +786,15 @@ struct CloudflareIPView: View {
 
     private func reload() async {
         if scan.isScanning { scan.stop() }
-        await tools.loadCloudflareIPs()
+        await tools.loadCloudflareIPs(transport: transport.rawValue)
+        if tools.vlessGen == nil { await tools.loadVlessDevices() }
     }
 
     private func syncFromRouter() {
-        if let r = response {
-            let sni = r.sni ?? r.host ?? ""
-            let host = r.host ?? sni
-            scan.configure(sni: sni, host: host, path: r.path ?? "/")
-        }
+        guard let r = response else { return }
+        let sni = r.sni ?? r.host ?? ""
+        let host = r.host ?? sni
+        scan.configure(transport: transport, sni: sni, host: host, path: r.path ?? "/")
         scan.setBase(edges)
     }
 

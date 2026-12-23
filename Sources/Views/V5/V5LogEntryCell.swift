@@ -1,22 +1,93 @@
 import UIKit
 
-// MARK: - v6.20: UIKit-ячейки ленты Журнала
+// MARK: - v6.20–6.22: UIKit-ячейки ленты Журнала в стиле iOS 27
 //
 // Чистый UIKit без SwiftUI внутри ячеек (NetNewsWire 7 / Jar): все подвью
 // создаются один раз в `init`, `apply` только присваивает текст/цвета/готовый
 // UIImage, `prepareForReuse` сбрасывает картинку. Никаких hosting-view,
 // распознавателей жестов SwiftUI и пересборки строк на каждом тике.
+//
+// v6.22: возвращён красивый вид строк 6.19 и поднят до эстетики iOS 27 —
+// squircle-карточки дней (cornerCurve = .continuous, radius 21) рисует
+// decoration-вью секции (`V5LogDayCardView`, без blur и теней на ячейках),
+// скруглённая иконка домена 30×30 с тонкой рамкой, домен 15.5 pt semibold,
+// время 12 pt monospacedDigit, аккуратные капсулы-пилюли высотой 20 pt,
+// неполные hairline-разделители от края текста домена (54 pt), чистые шапки
+// дней слева. Всё, что дорого (blur/shadowPath/onAppear/reloadData), — нет.
 
-/// Капсульная плашка с текстом («Flint 4» / «NextDNS» / «С улицы», метка
-/// маршрута): маленькие отступы внутри, скругление по высоте.
+/// Палитра ленты Журнала: плотные адаптивные цвета без blur и полупрозрачных
+/// слоёв на GPU (одна подложка на карточку дня — decoration-вью секции).
+enum V5LogStyle {
+    /// Плотная скруглённая карточка дня: почти белая в светлой теме,
+    /// глубокий графит — в тёмной.
+    static let cardFill = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor(red: 0.118, green: 0.125, blue: 0.157, alpha: 0.94)
+            : UIColor(red: 1.0, green: 1.0, blue: 1.0, alpha: 0.90)
+    }
+    /// Тонкий внешний контур карточки 0.5 pt с низкой непрозрачностью.
+    static let cardStroke = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor.white.withAlphaComponent(0.09)
+            : UIColor.black.withAlphaComponent(0.055)
+    }
+    /// Нейтральная мягкая заливка капсулы (устройство).
+    static let pillNeutralFill = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor.white.withAlphaComponent(0.10)
+            : UIColor.black.withAlphaComponent(0.055)
+    }
+    /// Мягкая подложка и рамка иконки домена.
+    static let iconFill = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor.white.withAlphaComponent(0.075)
+            : UIColor.black.withAlphaComponent(0.045)
+    }
+    static let iconStroke = UIColor { traits in
+        traits.userInterfaceStyle == .dark
+            ? UIColor.white.withAlphaComponent(0.12)
+            : UIColor.black.withAlphaComponent(0.07)
+    }
+    /// Неполный hairline-разделитель внутри карточки.
+    static let hairline = UIColor { traits in
+        UIColor.label.resolvedColor(with: traits).withAlphaComponent(0.09)
+    }
+    /// 1 / displayScale: 0.5 pt на 2x, 0.33 pt на 3x.
+    static let hairlineHeight: CGFloat = {
+        let scale = UITraitCollection.current.displayScale
+        return 1.0 / max(2.0, scale > 0 ? scale : 3.0)
+    }()
+
+    /// Плотный оттенок капсулы: цвет акцента/маршрута (10–12 %), заранее
+    /// смешанный с подложкой карточки — один непрозрачный слой без альфы.
+    static func pillFill(_ tint: UIColor) -> UIColor {
+        UIColor { traits in
+            let base = cardFill.resolvedColor(with: traits)
+            let top = tint.resolvedColor(with: traits)
+            var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0
+            var r2: CGFloat = 0, g2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 0
+            guard top.getRed(&r1, green: &g1, blue: &b1, alpha: &a1),
+                  base.getRed(&r2, green: &g2, blue: &b2, alpha: &a2) else { return base }
+            let f: CGFloat = 0.12
+            return UIColor(red: r1 * f + r2 * (1 - f),
+                           green: g1 * f + g2 * (1 - f),
+                           blue: b1 * f + b2 * (1 - f),
+                           alpha: 1)
+        }
+    }
+}
+
+/// Капсульная плашка с текстом («Flint 4» / «NextDNS» / метка маршрута):
+/// скругление строго по высоте (cornerCurve = .continuous), единая высота.
 @MainActor
 final class V5LogPillLabel: UILabel {
-    var insets = UIEdgeInsets(top: 1, left: 4, bottom: 1, right: 4)
+    var insets = UIEdgeInsets(top: 2, left: 7, bottom: 2, right: 7)
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         clipsToBounds = true
         layer.masksToBounds = true
+        layer.cornerCurve = .continuous
     }
 
     required init?(coder: NSCoder) {
@@ -40,17 +111,18 @@ final class V5LogPillLabel: UILabel {
     }
 }
 
-/// Одна строка ленты: иконка домена, имя, капсула источника, устройство
-/// (кнопка), метка маршрута, правило/статус блокировки, время с датой,
-/// тип/пинг. Паритет с прежней SwiftUI-строкой `V5LogRowContent`.
+/// Одна строка ленты: иконка домена, имя, капсулы источника / устройства /
+/// маршрута, правило/статус блокировки, время с датой, тип/пинг и неполный
+/// hairline-разделитель снизу (скрыт у последней строки дня).
 @MainActor
 final class V5LogEntryCell: UICollectionViewListCell {
     private let iconBackground = UIView()
+    private let iconFill = UIView()
     private let iconView = UIImageView()
     private let globeView = UIImageView()
     private let domainLabel = UILabel()
     private let sourceLabel = V5LogPillLabel()
-    private let deviceButton = UIButton(type: .system)
+    private let deviceButton = UIButton(type: .custom)
     private let badgeLabel = V5LogPillLabel()
     private let metaRow = UIStackView()
     private let ruleIcon = UIImageView()
@@ -65,21 +137,39 @@ final class V5LogEntryCell: UICollectionViewListCell {
     private let trailingStack = UIStackView()
     private let spacer = UIView()
     private let mainRow = UIStackView()
+    private let separator = UIView()
 
     private var iconTask: Task<Void, Never>?
     private var iconRoot = ""
     /// Тап по имени устройства — открыть карточку устройства.
     var onDevice: (() -> Void)?
 
-    static let domainFont = UIFont.systemFont(ofSize: 13, weight: .regular)
-    static let domainBlockedFont = UIFont.systemFont(ofSize: 13, weight: .semibold)
-    static let sourceFont = UIFont.systemFont(ofSize: 8.5, weight: .bold)
-    static let deviceFont = UIFont.systemFont(ofSize: 10, weight: .regular)
-    static let badgeFont = UIFont.systemFont(ofSize: 8, weight: .bold)
-    static let ruleFont = UIFont.systemFont(ofSize: 9, weight: .regular)
-    static let timeFont = UIFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
-    static let smallMonoFont = UIFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .semibold)
-    static let dotFont = UIFont.systemFont(ofSize: 8.5, weight: .semibold)
+    // Размеры и типографика v6.22 (iOS 27: чётко, воздушно, единая сетка).
+    static let domainFont = UIFont.systemFont(ofSize: 15.5, weight: .semibold)
+    static let domainBlockedFont = UIFont.systemFont(ofSize: 15.5, weight: .bold)
+    static let sourceFont = UIFont.systemFont(ofSize: 10.5, weight: .semibold)
+    static let deviceFont = UIFont.systemFont(ofSize: 10.5, weight: .semibold)
+    static let badgeFont = UIFont.systemFont(ofSize: 10.5, weight: .semibold)
+    static let ruleFont = UIFont.systemFont(ofSize: 11.5, weight: .medium)
+    static let timeFont = UIFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
+    static let detailFont = UIFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+    static let dotFont = UIFont.systemFont(ofSize: 11.5, weight: .semibold)
+
+    static let pillHeight: CGFloat = 20
+    static let iconSize: CGFloat = 30
+    static let iconRadius: CGFloat = 9.5
+    static let horizontalInset: CGFloat = 14
+    static let verticalInset: CGFloat = 12
+    static let iconTextGap: CGFloat = 10
+    /// Левый край текста домена внутри карточки: 14 + 30 + 10 = 54 pt.
+    static let separatorInset: CGFloat = horizontalInset + iconSize + iconTextGap
+
+    private static let domainParagraph: NSParagraphStyle = {
+        let style = NSMutableParagraphStyle()
+        style.lineBreakMode = .byTruncatingTail
+        style.alignment = .natural
+        return style
+    }()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -91,61 +181,83 @@ final class V5LogEntryCell: UICollectionViewListCell {
     }
 
     private func configureViews() {
-        var bg = UIBackgroundConfiguration.listPlainCell()
-        bg.backgroundColor = .secondarySystemGroupedBackground
-        backgroundConfiguration = bg
+        // Подложку карточки дня рисует decoration-вью секции — ячейка прозрачна.
+        backgroundConfiguration = UIBackgroundConfiguration.clear()
 
         iconBackground.translatesAutoresizingMaskIntoConstraints = false
-        iconBackground.backgroundColor = UIColor.secondaryLabel.withAlphaComponent(0.12)
-        iconBackground.layer.cornerRadius = 24 * 0.24
+        // Двойной слой без CGColor: внешний = тонкий контур 0.5 pt, внутренний =
+        // мягкая подложка. Оба цвета динамические — меняют тему сами.
+        iconBackground.backgroundColor = V5LogStyle.iconStroke
+        iconBackground.layer.cornerRadius = Self.iconRadius
         iconBackground.layer.cornerCurve = .continuous
         iconBackground.clipsToBounds = true
+        iconBackground.layer.masksToBounds = true
+
+        iconFill.translatesAutoresizingMaskIntoConstraints = false
+        iconFill.isUserInteractionEnabled = false
+        iconFill.backgroundColor = V5LogStyle.iconFill
+        iconFill.layer.cornerRadius = Self.iconRadius - 0.5
+        iconFill.layer.cornerCurve = .continuous
+        iconFill.layer.masksToBounds = true
+        iconBackground.addSubview(iconFill)
 
         iconView.translatesAutoresizingMaskIntoConstraints = false
         iconView.contentMode = .scaleAspectFit
-        iconBackground.addSubview(iconView)
+        iconFill.addSubview(iconView)
 
         globeView.translatesAutoresizingMaskIntoConstraints = false
         globeView.image = UIImage(systemName: "globe",
-                                  withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .regular))
+                                  withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium))
         globeView.tintColor = .secondaryLabel
         globeView.contentMode = .scaleAspectFit
-        iconBackground.addSubview(globeView)
+        iconFill.addSubview(globeView)
 
         NSLayoutConstraint.activate([
-            iconBackground.widthAnchor.constraint(equalToConstant: 24),
-            iconBackground.heightAnchor.constraint(equalToConstant: 24),
-            iconView.leadingAnchor.constraint(equalTo: iconBackground.leadingAnchor, constant: 3),
-            iconView.trailingAnchor.constraint(equalTo: iconBackground.trailingAnchor, constant: -3),
-            iconView.topAnchor.constraint(equalTo: iconBackground.topAnchor, constant: 3),
-            iconView.bottomAnchor.constraint(equalTo: iconBackground.bottomAnchor, constant: -3),
-            globeView.centerXAnchor.constraint(equalTo: iconBackground.centerXAnchor),
-            globeView.centerYAnchor.constraint(equalTo: iconBackground.centerYAnchor),
-            globeView.widthAnchor.constraint(equalToConstant: 14),
-            globeView.heightAnchor.constraint(equalToConstant: 14),
+            iconBackground.widthAnchor.constraint(equalToConstant: Self.iconSize),
+            iconBackground.heightAnchor.constraint(equalToConstant: Self.iconSize),
+            iconFill.leadingAnchor.constraint(equalTo: iconBackground.leadingAnchor, constant: 0.5),
+            iconFill.trailingAnchor.constraint(equalTo: iconBackground.trailingAnchor, constant: -0.5),
+            iconFill.topAnchor.constraint(equalTo: iconBackground.topAnchor, constant: 0.5),
+            iconFill.bottomAnchor.constraint(equalTo: iconBackground.bottomAnchor, constant: -0.5),
+            iconView.leadingAnchor.constraint(equalTo: iconFill.leadingAnchor, constant: 4),
+            iconView.trailingAnchor.constraint(equalTo: iconFill.trailingAnchor, constant: -4),
+            iconView.topAnchor.constraint(equalTo: iconFill.topAnchor, constant: 4),
+            iconView.bottomAnchor.constraint(equalTo: iconFill.bottomAnchor, constant: -4),
+            globeView.centerXAnchor.constraint(equalTo: iconFill.centerXAnchor),
+            globeView.centerYAnchor.constraint(equalTo: iconFill.centerYAnchor),
+            globeView.widthAnchor.constraint(equalToConstant: 15),
+            globeView.heightAnchor.constraint(equalToConstant: 15),
         ])
 
-        domainLabel.font = V5LogEntryCell.domainFont
+        domainLabel.font = Self.domainFont
         domainLabel.textColor = .label
         domainLabel.lineBreakMode = .byTruncatingTail
         domainLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        sourceLabel.font = V5LogEntryCell.sourceFont
+        sourceLabel.font = Self.sourceFont
+        sourceLabel.insets = UIEdgeInsets(top: 2, left: 7, bottom: 2, right: 7)
         sourceLabel.setContentHuggingPriority(.required, for: .horizontal)
         sourceLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        deviceButton.addTarget(self, action: #selector(deviceTapped), for: .touchUpInside)
-        deviceButton.setImage(UIImage(systemName: "chevron.right",
-                                      withConfiguration: UIImage.SymbolConfiguration(pointSize: 7, weight: .bold)),
-                              for: .normal)
-        deviceButton.semanticContentAttribute = .forceRightToLeft
+        // Устройство — мягкая нейтральная капсула с шевроном (открывает карточку).
+        var deviceConfig = UIButton.Configuration.plain()
+        deviceConfig.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 7, bottom: 0, trailing: 6)
+        deviceConfig.imagePadding = 2
+        deviceConfig.imagePlacement = .trailing
+        deviceConfig.image = UIImage(systemName: "chevron.right",
+                                     withConfiguration: UIImage.SymbolConfiguration(pointSize: 6.5, weight: .bold))
+        deviceConfig.titleLineBreakMode = .byTruncatingTail
+        deviceConfig.baseForegroundColor = .secondaryLabel
+        deviceConfig.background.backgroundColor = V5LogStyle.pillNeutralFill
+        deviceConfig.background.cornerRadius = Self.pillHeight / 2
+        deviceButton.configuration = deviceConfig
         deviceButton.tintColor = .secondaryLabel
-        deviceButton.setTitleColor(.secondaryLabel, for: .normal)
-        deviceButton.titleLabel?.lineBreakMode = .byTruncatingTail
+        deviceButton.addTarget(self, action: #selector(deviceTapped), for: .touchUpInside)
         deviceButton.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         deviceButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        badgeLabel.font = V5LogEntryCell.badgeFont
+        badgeLabel.font = Self.badgeFont
+        badgeLabel.insets = UIEdgeInsets(top: 2, left: 7, bottom: 2, right: 7)
         badgeLabel.setContentHuggingPriority(.required, for: .horizontal)
         badgeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
@@ -153,19 +265,24 @@ final class V5LogEntryCell: UICollectionViewListCell {
         metaRow.alignment = .center
         metaRow.spacing = 5
         [sourceLabel, deviceButton, badgeLabel].forEach { metaRow.addArrangedSubview($0) }
+        NSLayoutConstraint.activate([
+            sourceLabel.heightAnchor.constraint(equalToConstant: Self.pillHeight),
+            deviceButton.heightAnchor.constraint(equalToConstant: Self.pillHeight),
+            badgeLabel.heightAnchor.constraint(equalToConstant: Self.pillHeight),
+        ])
 
         ruleIcon.image = UIImage(systemName: "hand.raised.fill",
-                                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 7.5, weight: .bold))
+                                 withConfiguration: UIImage.SymbolConfiguration(pointSize: 9, weight: .bold))
         ruleIcon.tintColor = .systemRed
         ruleIcon.contentMode = .scaleAspectFit
         ruleIcon.setContentHuggingPriority(.required, for: .horizontal)
-        ruleLabel.font = V5LogEntryCell.ruleFont
+        ruleLabel.font = Self.ruleFont
         ruleLabel.textColor = .systemRed
         ruleLabel.lineBreakMode = .byTruncatingTail
         ruleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         ruleRow.axis = .horizontal
         ruleRow.alignment = .center
-        ruleRow.spacing = 3
+        ruleRow.spacing = 4
         [ruleIcon, ruleLabel].forEach { ruleRow.addArrangedSubview($0) }
 
         textStack.axis = .vertical
@@ -173,19 +290,20 @@ final class V5LogEntryCell: UICollectionViewListCell {
         textStack.spacing = 2
         [domainLabel, metaRow, ruleRow].forEach { textStack.addArrangedSubview($0) }
 
-        timeLabel.font = V5LogEntryCell.timeFont
+        timeLabel.font = Self.timeFont
         timeLabel.textColor = .secondaryLabel
         timeLabel.textAlignment = .right
         timeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        timeLabel.setContentHuggingPriority(.required, for: .horizontal)
 
-        detailLabel.font = V5LogEntryCell.smallMonoFont
+        detailLabel.font = Self.detailFont
         detailLabel.textColor = .tertiaryLabel
         detailLabel.textAlignment = .right
         detailLabel.lineBreakMode = .byTruncatingTail
-        dotLabel.font = V5LogEntryCell.dotFont
+        dotLabel.font = Self.dotFont
         dotLabel.textColor = .quaternaryLabel
         dotLabel.text = "·"
-        pingLabel.font = V5LogEntryCell.smallMonoFont
+        pingLabel.font = Self.detailFont
         pingLabel.textAlignment = .right
         pingLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         detailRow.axis = .horizontal
@@ -197,7 +315,7 @@ final class V5LogEntryCell: UICollectionViewListCell {
 
         trailingStack.axis = .vertical
         trailingStack.alignment = .trailing
-        trailingStack.spacing = 2
+        trailingStack.spacing = 1.5
         trailingStack.setContentHuggingPriority(.required, for: .horizontal)
         trailingStack.setContentCompressionResistancePriority(.required, for: .horizontal)
         [timeLabel, detailRow].forEach { trailingStack.addArrangedSubview($0) }
@@ -207,41 +325,62 @@ final class V5LogEntryCell: UICollectionViewListCell {
 
         mainRow.axis = .horizontal
         mainRow.alignment = .center
-        mainRow.spacing = 9
+        mainRow.spacing = Self.iconTextGap
         [iconBackground, textStack, spacer, trailingStack].forEach { mainRow.addArrangedSubview($0) }
 
+        // Неполный hairline-разделитель: от левого края текста домена (54 pt)
+        // до правого края ячейки; у последней строки дня hidden = true.
+        separator.translatesAutoresizingMaskIntoConstraints = false
+        separator.backgroundColor = V5LogStyle.hairline
+
         contentView.addSubview(mainRow)
+        contentView.addSubview(separator)
         mainRow.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            mainRow.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
-            mainRow.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
-            mainRow.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 5),
-            mainRow.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -5),
-            mainRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 34),
+            mainRow.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: Self.horizontalInset),
+            mainRow.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -Self.horizontalInset),
+            mainRow.topAnchor.constraint(equalTo: contentView.topAnchor, constant: Self.verticalInset),
+            mainRow.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -Self.verticalInset),
+            mainRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 36),
+            separator.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: Self.separatorInset),
+            separator.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -Self.horizontalInset),
+            separator.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+            separator.heightAnchor.constraint(equalToConstant: V5LogStyle.hairlineHeight),
         ])
     }
 
     // MARK: Применение модели
 
-    func apply(row: V5MergedRow, badgeText: String?, badgeTint: UIColor?, accent: UIColor) {
-        domainLabel.text = row.domain
-        domainLabel.font = row.blocked ? V5LogEntryCell.domainBlockedFont : V5LogEntryCell.domainFont
-        domainLabel.textColor = row.blocked ? .systemRed : .label
+    func apply(row: V5MergedRow, badgeText: String?, badgeTint: UIColor?, accent: UIColor, showsSeparator: Bool) {
+        let font = row.blocked ? Self.domainBlockedFont : Self.domainFont
+        let color: UIColor = row.blocked ? .systemRed : .label
+        domainLabel.attributedText = NSAttributedString(string: row.domain, attributes: [
+            .font: font,
+            .foregroundColor: color,
+            .kern: -0.2,
+            .paragraphStyle: Self.domainParagraph,
+        ])
 
-        let sourceTint = V5LogEntryCell.sourceTint(row.source, accent: accent)
+        let sourceTint = Self.sourceTint(row.source, accent: accent)
         sourceLabel.text = row.source
         sourceLabel.textColor = sourceTint
-        sourceLabel.backgroundColor = V5LogEntryCell.badgeFill(sourceTint)
+        sourceLabel.backgroundColor = V5LogStyle.pillFill(sourceTint)
 
-        deviceButton.setTitle(row.device, for: .normal)
-        deviceButton.titleLabel?.font = V5LogEntryCell.deviceFont
+        var deviceTitle = AttributedString(row.device)
+        deviceTitle.font = Self.deviceFont
+        deviceTitle.foregroundColor = .secondaryLabel
+        if var config = deviceButton.configuration {
+            config.attributedTitle = deviceTitle
+            deviceButton.configuration = config
+        }
+        deviceButton.accessibilityLabel = "Устройство \(row.device), открыть карточку"
 
         if let badgeText {
             badgeLabel.isHidden = false
             badgeLabel.text = badgeText
             let tint = badgeTint ?? accent
             badgeLabel.textColor = tint
-            badgeLabel.backgroundColor = V5LogEntryCell.badgeFill(tint)
+            badgeLabel.backgroundColor = V5LogStyle.pillFill(tint)
         } else {
             badgeLabel.isHidden = true
             badgeLabel.text = nil
@@ -263,8 +402,10 @@ final class V5LogEntryCell: UICollectionViewListCell {
         let ping = row.elapsedLabel
         pingLabel.text = ping
         pingLabel.isHidden = ping == nil
-        pingLabel.textColor = V5LogEntryCell.elapsedTint(row.elapsedValue)
+        pingLabel.textColor = Self.elapsedTint(row.elapsedValue)
         dotLabel.isHidden = (detail == nil || ping == nil)
+
+        separator.isHidden = !showsSeparator
 
         applyIcon(root: row.iconRoot)
     }
@@ -307,6 +448,7 @@ final class V5LogEntryCell: UICollectionViewListCell {
         iconView.image = nil
         globeView.isHidden = false
         onDevice = nil
+        separator.isHidden = false
     }
 
     @objc private func deviceTapped() {
@@ -323,30 +465,55 @@ final class V5LogEntryCell: UICollectionViewListCell {
         }
     }
 
-    /// Плотный оттенок плашки (цвет, заранее смешанный с фоном строки) —
-    /// непрозрачный слой без полупрозрачного смешивания на GPU.
-    static func badgeFill(_ tint: UIColor) -> UIColor {
-        UIColor { traits in
-            let base = UIColor.secondarySystemGroupedBackground.resolvedColor(with: traits)
-            let top = tint.resolvedColor(with: traits)
-            var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0
-            var r2: CGFloat = 0, g2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 0
-            guard top.getRed(&r1, green: &g1, blue: &b1, alpha: &a1),
-                  base.getRed(&r2, green: &g2, blue: &b2, alpha: &a2) else { return base }
-            let f: CGFloat = 0.14
-            return UIColor(red: r1 * f + r2 * (1 - f),
-                           green: g1 * f + g2 * (1 - f),
-                           blue: b1 * f + b2 * (1 - f),
-                           alpha: 1)
-        }
-    }
-
     static func elapsedTint(_ value: Double?) -> UIColor {
         guard let value else { return .secondaryLabel }
         if value < 1 { return .secondaryLabel }
         if value < 50 { return .systemGreen }
         if value < 150 { return .systemOrange }
         return .systemRed
+    }
+}
+
+// MARK: - Карточка дня (decoration-вью секции)
+
+/// Мягкая скруглённая карточка дня: одна на секцию, рисуется за ячейками
+/// (cornerCurve = .continuous, radius 21, тонкий контур 0.5 pt, лёгкая
+/// полупрозрачная подложка). Без blur и теней — 120 Гц не страдают.
+@MainActor
+final class V5LogDayCardView: UICollectionReusableView {
+    static let elementKind = "V5LogDayCardView"
+    static let cornerRadius: CGFloat = 21
+    static let borderWidth: CGFloat = 0.5
+
+    private let fillView = UIView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        // Внешний слой — динамический контур 0.5 pt, внутренний — подложка
+        // карточки. Оба цвета динамические (без CGColor и без пересборки
+        // при смене темы); cornerCurve = .continuous выставляется один раз.
+        backgroundColor = V5LogStyle.cardStroke
+        layer.cornerRadius = Self.cornerRadius
+        layer.cornerCurve = .continuous
+        layer.masksToBounds = true
+
+        fillView.isUserInteractionEnabled = false
+        fillView.backgroundColor = V5LogStyle.cardFill
+        fillView.layer.cornerRadius = Self.cornerRadius - Self.borderWidth
+        fillView.layer.cornerCurve = .continuous
+        fillView.layer.masksToBounds = true
+        fillView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(fillView)
+        NSLayoutConstraint.activate([
+            fillView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.borderWidth),
+            fillView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.borderWidth),
+            fillView.topAnchor.constraint(equalTo: topAnchor, constant: Self.borderWidth),
+            fillView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -Self.borderWidth),
+        ])
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
     }
 }
 
@@ -374,10 +541,10 @@ final class V5LogCounterCell: UICollectionViewListCell {
             dot.heightAnchor.constraint(equalToConstant: 6),
         ])
 
-        counterLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+        counterLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
         counterLabel.textColor = .secondaryLabel
         counterLabel.lineBreakMode = .byTruncatingTail
-        tickLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .regular)
+        tickLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
         tickLabel.textColor = .tertiaryLabel
 
         textStack.axis = .vertical
@@ -385,7 +552,7 @@ final class V5LogCounterCell: UICollectionViewListCell {
         textStack.spacing = 0
         [counterLabel, tickLabel].forEach { textStack.addArrangedSubview($0) }
 
-        sourceLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 9, weight: .regular)
+        sourceLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
         sourceLabel.textColor = .tertiaryLabel
         sourceLabel.textAlignment = .right
         sourceLabel.lineBreakMode = .byTruncatingTail
@@ -395,15 +562,15 @@ final class V5LogCounterCell: UICollectionViewListCell {
 
         row.axis = .horizontal
         row.alignment = .center
-        row.spacing = 6
+        row.spacing = 7
         [dot, textStack, spacer, sourceLabel].forEach { row.addArrangedSubview($0) }
 
         contentView.addSubview(row)
         row.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
-            row.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
-            row.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 2),
+            row.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 22),
+            row.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -22),
+            row.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4),
             row.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4),
         ])
     }
@@ -446,12 +613,12 @@ final class V5LogEmptyCell: UICollectionViewListCell {
         super.init(frame: frame)
         backgroundConfiguration = UIBackgroundConfiguration.clear()
 
-        messageLabel.font = UIFont.systemFont(ofSize: 11)
+        messageLabel.font = UIFont.systemFont(ofSize: 12.5)
         messageLabel.textColor = .secondaryLabel
         messageLabel.numberOfLines = 0
 
         showAllButton.setTitle("Показать все устройства", for: .normal)
-        showAllButton.titleLabel?.font = UIFont.systemFont(ofSize: 11, weight: .semibold)
+        showAllButton.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
         showAllButton.contentHorizontalAlignment = .leading
         showAllButton.addTarget(self, action: #selector(showAllTapped), for: .touchUpInside)
 
@@ -463,9 +630,9 @@ final class V5LogEmptyCell: UICollectionViewListCell {
         contentView.addSubview(stack)
         stack.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
-            stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
-            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 2),
+            stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 22),
+            stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -22),
+            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4),
             stack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4),
         ])
     }
@@ -511,8 +678,8 @@ final class V5LogFooterCell: UICollectionViewListCell {
         spinner.hidesWhenStopped = true
         spinner.transform = CGAffineTransform(scaleX: 0.7, y: 0.7)
 
-        titleLabel.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
-        captionLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
+        titleLabel.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+        captionLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
         captionLabel.textColor = .secondaryLabel
         captionLabel.textAlignment = .right
         captionLabel.setContentHuggingPriority(.required, for: .horizontal)
@@ -520,16 +687,16 @@ final class V5LogFooterCell: UICollectionViewListCell {
 
         row.axis = .horizontal
         row.alignment = .center
-        row.spacing = 6
+        row.spacing = 7
         [spinner, iconView, titleLabel, spacer, captionLabel].forEach { row.addArrangedSubview($0) }
 
         contentView.addSubview(row)
         row.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
-            row.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
-            row.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4),
-            row.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -6),
+            row.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 22),
+            row.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -22),
+            row.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 6),
+            row.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -10),
         ])
     }
 
@@ -547,7 +714,7 @@ final class V5LogFooterCell: UICollectionViewListCell {
                                      withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
             iconView.tintColor = .secondaryLabel
             titleLabel.text = "Вся история загружена"
-            titleLabel.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
+            titleLabel.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
             titleLabel.textColor = .secondaryLabel
         case .loading:
             spinner.isHidden = false
@@ -555,7 +722,7 @@ final class V5LogFooterCell: UICollectionViewListCell {
             iconView.isHidden = true
             iconView.image = nil
             titleLabel.text = "Подгружаю историю…"
-            titleLabel.font = UIFont.systemFont(ofSize: 11, weight: .semibold)
+            titleLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
             titleLabel.textColor = .secondaryLabel
         case .retry:
             spinner.stopAnimating()
@@ -565,7 +732,7 @@ final class V5LogFooterCell: UICollectionViewListCell {
                                      withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
             iconView.tintColor = accent
             titleLabel.text = "Повторить"
-            titleLabel.font = UIFont.systemFont(ofSize: 12, weight: .semibold)
+            titleLabel.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
             titleLabel.textColor = accent
         }
         captionLabel.text = loadMore.caption
@@ -603,49 +770,41 @@ final class V5LogSentinelCell: UICollectionViewListCell {
     }
 }
 
-// MARK: - Заголовок-разделитель дня
+// MARK: - Заголовок дня (iOS grouped header)
 
-/// «Сегодня · 22 декабря 2026» / «Вчера · 21 декабря 2026» / «20 декабря 2026»
-/// тонкими линиями по бокам — supplementary header дня в списке.
+/// «Сегодня · 23 декабря 2026» / «Вчера · 21 декабря 2026» / «20 декабря 2026» —
+/// чистый заголовок слева над скруглённой карточкой дня: 13 pt semibold,
+/// приглушённый цвет, 16 pt сверху и 7 pt до карточки (высота 39 pt).
 @MainActor
 final class V5LogDayHeaderView: UICollectionReusableView {
-    private let leftLine = UIView()
-    private let rightLine = UIView()
+    static let topPadding: CGFloat = 16
+    static let bottomPadding: CGFloat = 7
+    static let titleFont = UIFont.systemFont(ofSize: 13, weight: .semibold)
+    static let titleLineHeight: CGFloat = ceil(UIFont.systemFont(ofSize: 13, weight: .semibold).lineHeight)
+    /// Высота шапки — её же получает верхний отступ decoration-карточки.
+    static let preferredHeight: CGFloat = topPadding + titleLineHeight + bottomPadding
+
     private let titleLabel = UILabel()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
 
-        titleLabel.font = UIFont.systemFont(ofSize: 10.5, weight: .semibold)
+        titleLabel.font = Self.titleFont
         titleLabel.textColor = .secondaryLabel
-        titleLabel.textAlignment = .center
+        titleLabel.textAlignment = .natural
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.setContentHuggingPriority(.required, for: .horizontal)
-        titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        leftLine.backgroundColor = UIColor.label.withAlphaComponent(0.10)
-        rightLine.backgroundColor = UIColor.label.withAlphaComponent(0.10)
-
-        [leftLine, rightLine, titleLabel].forEach {
-            $0.translatesAutoresizingMaskIntoConstraints = false
-            addSubview($0)
-        }
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(titleLabel)
 
         NSLayoutConstraint.activate([
-            titleLabel.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-            titleLabel.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -2),
-            titleLabel.centerXAnchor.constraint(equalTo: centerXAnchor),
-
-            leftLine.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-            leftLine.trailingAnchor.constraint(equalTo: titleLabel.leadingAnchor, constant: -8),
-            leftLine.heightAnchor.constraint(equalToConstant: 0.7),
-            leftLine.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
-
-            rightLine.leadingAnchor.constraint(equalTo: titleLabel.trailingAnchor, constant: 8),
-            rightLine.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
-            rightLine.heightAnchor.constraint(equalToConstant: 0.7),
-            rightLine.centerYAnchor.constraint(equalTo: titleLabel.centerYAnchor),
+            heightAnchor.constraint(equalToConstant: Self.preferredHeight),
+            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -6),
+            titleLabel.centerYAnchor.constraint(equalTo: topAnchor, constant: Self.topPadding + Self.titleLineHeight / 2),
         ])
     }
 
