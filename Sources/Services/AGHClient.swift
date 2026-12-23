@@ -50,6 +50,9 @@ final class AGHClient: ObservableObject {
     @Published var stats: AGHStats?
     @Published var queryLog: [QueryLogItem] = []
     @Published var queryLogOldest: String?
+    /// v6.20: поколение журнала — слияние в фоне не перезапишет его, если
+    /// за это время журнал обновил другой ответ.
+    private var queryLogGeneration = 0
     @Published var isLoadingMoreLog = false
     // MARK: v6.15: история выбранного устройства (серверный фильтр `client=<ip>`)
     /// Для какого IP загружена история устройства.
@@ -384,19 +387,51 @@ final class AGHClient: ObservableObject {
             let newIDs = decoded.data.map { $0.id }
             let oldIDs = self.queryLog.map { $0.id }
             if newIDs != oldIDs {
+                queryLogGeneration += 1
                 self.queryLog = decoded.data
             }
             if self.queryLogOldest != decoded.oldest {
                 self.queryLogOldest = decoded.oldest
             }
-        } else {
-            let freshIDs = Set(decoded.data.map { $0.id })
-            let tail = self.queryLog.filter { !freshIDs.contains($0.id) }
-            let merged = decoded.data + tail
-            if merged.count != self.queryLog.count
-                || merged.first?.id != self.queryLog.first?.id {
-                self.queryLog = merged
+            return
+        }
+        // v6.20: быстрый путь для длинного журнала (16 000+ записей).
+        // Сервер отдаёт свежие записи от новых к старым: если первые N ID
+        // совпадают, голова не менялась — 16k-фильтр не запускаем.
+        let old = self.queryLog
+        let fresh = decoded.data
+        let headCount = min(64, fresh.count, old.count)
+        var headSame = headCount > 0
+        if headSame {
+            for i in 0..<headCount where fresh[i].id != old[i].id {
+                headSame = false
+                break
             }
+        }
+        if headSame {
+            if self.queryLogOldest != decoded.oldest {
+                self.queryLogOldest = decoded.oldest
+            }
+            return
+        }
+        // v6.20: слияние 16k записей — вне главного актора (`Task.detached`).
+        let generation = queryLogGeneration
+        let merged = await Task.detached(priority: .userInitiated) { () -> [QueryLogItem]? in
+            let freshIDs = Set(fresh.map { $0.id })
+            var out: [QueryLogItem] = fresh
+            out.reserveCapacity(fresh.count + old.count)
+            for item in old where !freshIDs.contains(item.id) {
+                out.append(item)
+            }
+            return out
+        }.value
+        // Пока сливали, журнал мог обновить другой ответ — тогда не трогаем.
+        guard self.queryLogGeneration == generation, let merged else { return }
+        if merged.count != self.queryLog.count
+            || merged.first?.id != self.queryLog.first?.id
+            || merged.last?.id != self.queryLog.last?.id {
+            queryLogGeneration += 1
+            self.queryLog = merged
         }
     }
 
@@ -425,6 +460,7 @@ final class AGHClient: ObservableObject {
         }
         Self.withoutAnimation {
             if !older.isEmpty {
+                queryLogGeneration += 1
                 self.queryLog.append(contentsOf: older)
             }
             if let next = page.oldest, !next.isEmpty, next != queryLogOldest {
@@ -829,6 +865,7 @@ final class AGHClient: ObservableObject {
             }
             // v6.17: декод ответов — вне главного актора.
             let logResp = try await Self.decode(QueryLogResponse.self, from: try await logData)
+            queryLogGeneration += 1
             self.queryLog = logResp.data
             self.queryLogOldest = logResp.oldest
             self.filtering = try await Self.decode(FilteringStatus.self, from: try await filtData)

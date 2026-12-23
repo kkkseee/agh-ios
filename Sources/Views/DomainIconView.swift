@@ -155,9 +155,18 @@ final class DomainIconStore {
     private var misses: [String: Date] = [:]
     private let negativeTTL: TimeInterval = 18 * 60 * 60
     private let session: URLSession
+    /// v6.20: кэш `canonicalDomain(for:)` — `TrackerLookup.find` не дёргается
+    /// на каждый показ иконки (словари + join + URL — десятки аллокаций).
+    private var canonicalCache: [String: String] = [:]
+    /// v6.20: не больше 5 сетевых загрузок иконок одновременно — иначе
+    /// первое пролистывание Журнала создаёт сотни параллельных запросов.
+    private let maxConcurrentLoads = 5
+    private var activeLoads = 0
+    private var waitingLoads: [CheckedContinuation<Void, Never>] = []
 
     private init() {
-        cache.countLimit = 600
+        // v6.20: 600 → 1500 — прокрутка длинной ленты не перекачивает иконки заново.
+        cache.countLimit = 1500
         let cfg = URLSessionConfiguration.default
         cfg.timeoutIntervalForRequest = 8
         cfg.requestCachePolicy = .returnCacheDataElseLoad
@@ -182,8 +191,45 @@ final class DomainIconStore {
 
     func cachedImage(for root: String) -> UIImage? {
         guard !root.isEmpty else { return nil }
-        let key = DomainIconStore.canonicalDomain(for: root)
+        let key = canonicalKey(for: root)
         return cache.object(forKey: key as NSString)
+    }
+
+    /// v6.20: канонический домен с кэшем — один раз на корень.
+    func canonicalKey(for root: String) -> String {
+        if let cached = canonicalCache[root] { return cached }
+        let key = DomainIconStore.canonicalDomain(for: root)
+        canonicalCache[root] = key
+        return key
+    }
+
+    private func acquireSlot() async {
+        if activeLoads < maxConcurrentLoads {
+            activeLoads += 1
+            return
+        }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            waitingLoads.append(cont)
+        }
+    }
+
+    private func releaseSlot() {
+        if waitingLoads.isEmpty {
+            activeLoads = max(0, activeLoads - 1)
+        } else {
+            let next = waitingLoads.removeFirst()
+            next.resume()
+        }
+    }
+
+    /// v6.20: тёплая загрузка иконки из prefetch коллекции — без ожидания.
+    func prefetch(for root: String) {
+        guard !root.isEmpty else { return }
+        let key = canonicalKey(for: root)
+        if cache.object(forKey: key as NSString) != nil { return }
+        if isNegative(root: key) { return }
+        if inFlight[key] != nil { return }
+        Task { _ = await self.image(for: root) }
     }
 
     private func isNegative(root key: String) -> Bool {
@@ -199,17 +245,20 @@ final class DomainIconStore {
         cache.removeAllObjects()
         inFlight.removeAll()
         misses.removeAll()
+        canonicalCache.removeAll()
         session.configuration.urlCache?.removeAllCachedResponses()
     }
 
     func image(for root: String) async -> UIImage? {
         guard !root.isEmpty else { return nil }
-        let key = DomainIconStore.canonicalDomain(for: root)
+        let key = canonicalKey(for: root)
         if let hit = cache.object(forKey: key as NSString) { return hit }
         if isNegative(root: key) { return nil }
         if let running = inFlight[key] { return await running.value }
 
         let task = Task<UIImage?, Never> { [session] in
+            await self.acquireSlot()
+            defer { self.releaseSlot() }
             for candidate in DomainIconStore.sources(key) {
                 guard let url = URL(string: candidate) else { continue }
                 do {

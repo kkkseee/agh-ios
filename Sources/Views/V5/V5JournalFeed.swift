@@ -18,9 +18,125 @@ import SwiftUI
 // остаётся строка AGH (у неё есть правило, ответ и задержка), а соединение
 // без пары добавляется своей строкой.
 
+// MARK: - v6.20: снимок данных для фоновой сборки ленты
+
+/// Всё, что нужно `V5JournalFeed.build` — плоские значения, снятые с клиентов
+/// на главном акторе (копии массивов — COW, бесплатно). Дальше сборка ленты
+/// (16 000+ записей) идёт в фоне в `Task.detached`, не трогая `@MainActor`.
+struct V5JournalFeedSnapshot: @unchecked Sendable {
+    var flintItems: [QueryLogItem] = []
+    var nextdnsItems: [NextDNSLogItem] = []
+    /// Живой `queryLog` — по нему `StreetBlockCheck` сверяет блокировки «С улицы»
+    /// (как и раньше, независимо от выбранного дня/заморозки).
+    var liveQueryLog: [QueryLogItem] = []
+    var streetClients: [StreetClient] = []
+    var streetDomains: [StreetDomain] = []
+    var streetPausedIDs: Set<String> = []
+    var onlineDevices: [OnlineDevice] = []
+    var routerDevices: [RouterDevice] = []
+    var routerDeviceNames: [String: String] = [:]
+    var cachedDeviceNames: [String: String] = [:]
+    /// Ручные клиенты AdGuard Home: `id` клиента (IP) → имя.
+    var manualClientNames: [String: String] = [:]
+    /// Авто-клиенты AdGuard Home: IP → имя (первый в списке, как `first(where:)`).
+    var autoClientNames: [String: String] = [:]
+    /// Имена списков фильтров AGH: id → имя (0 — «Пользовательские правила»).
+    var filterNames: [Int: String] = [:]
+}
+
+extension V5JournalFeedSnapshot {
+    /// Имя устройства по IP — тот же порядок, что у `AGHClient.deviceName(for:)`:
+    /// роутер → ручные клиенты AGH → кэш прошлой сессии → авто-клиенты AGH.
+    func deviceName(for ip: String) -> String? {
+        if let name = routerDeviceNames[ip], !name.isEmpty, name != ip { return name }
+        if let name = manualClientNames[ip], !name.isEmpty, name != ip { return name }
+        if let name = cachedDeviceNames[ip], !name.isEmpty, name != ip { return name }
+        if let name = autoClientNames[ip], !name.isEmpty, name != ip { return name }
+        return nil
+    }
+
+    func displayName(for item: QueryLogItem) -> String {
+        if let name = deviceName(for: item.client), !name.isEmpty, name != item.client {
+            return name
+        }
+        if let n = item.client_info?.name, !n.isEmpty { return n }
+        return item.client
+    }
+
+    func onlineName(for dev: OnlineDevice) -> String {
+        if let d = dev.display?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !d.isEmpty, d != dev.ip {
+            return d
+        }
+        if let name = deviceName(for: dev.ip), !name.isEmpty, name != dev.ip {
+            return name
+        }
+        if !dev.host.isEmpty { return dev.host }
+        return dev.ip
+    }
+
+    /// «Имя списка · правило», которое закрыло домен (как `v5RuleLabel(for:)`).
+    func ruleLabel(for item: QueryLogItem) -> String? {
+        guard item.isBlocked else { return nil }
+        guard let rule = item.rules?.first else {
+            return item.reason == "FilteredBlackList" ? "Чёрный список" : nil
+        }
+        var parts: [String] = []
+        if let id = rule.filter_list_id, let name = filterNames[id] { parts.append(name) }
+        if let text = rule.text, !text.isEmpty { parts.append(text) }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// Домашние устройства: клиенты AdGuard Home и устройства роутера,
+    /// объединённые по IP (у роутера имя точнее) — та же сборка, что
+    /// `V5JournalDevices.homeDevices(client:tools:)`, но без актора.
+    func homeDevices() -> [V5JournalDevice] {
+        var routerByIP: [String: RouterDevice] = [:]
+        for device in routerDevices where !device.ip.isEmpty {
+            routerByIP[device.ip] = device
+        }
+
+        var out: [V5JournalDevice] = []
+        var usedIP = Set<String>()
+
+        for device in onlineDevices {
+            let router = routerByIP[device.ip]
+            let name = router?.shownName ?? onlineName(for: device)
+            out.append(V5JournalDevice(id: "home|\(device.ip)",
+                                       name: name,
+                                       kind: .home,
+                                       ip: device.ip,
+                                       mac: device.mac.isEmpty ? router?.mac : device.mac,
+                                       online: router?.online ?? true,
+                                       paused: router?.paused ?? false,
+                                       agh: device,
+                                       router: router))
+            usedIP.insert(device.ip)
+        }
+
+        for device in routerDevices where !device.ip.isEmpty && !usedIP.contains(device.ip) {
+            out.append(V5JournalDevice(id: "home|\(device.ip)",
+                                       name: device.shownName,
+                                       kind: .home,
+                                       ip: device.ip,
+                                       mac: device.mac,
+                                       online: device.online,
+                                       paused: device.paused,
+                                       router: device))
+            usedIP.insert(device.ip)
+        }
+
+        out.sort { lhs, rhs in
+            if lhs.online != rhs.online { return lhs.online && !rhs.online }
+            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
+        }
+        return out
+    }
+}
+
 @MainActor
 enum V5JournalFeed {
-    struct Result {
+    struct Result: @unchecked Sendable {
         var rows: [V5MergedRow] = []
         var devices: [V5JournalDevice] = []
         /// Кому достались запросы AGH с `localhost`.
@@ -32,18 +148,18 @@ enum V5JournalFeed {
     /// v6.17: кэш готовых строк ленты по ключу записи — AGH (`id`), NextDNS
     /// (`liveKey`) и «С улицы» (`id` + имя/блокировка). Живой тик по 2 с
     /// больше не пересобирает и не форматирует сотни старых строк.
-    struct RowCache {
+    struct RowCache: @unchecked Sendable {
         var flint: [String: V5MergedRow] = [:]
         var nextdns: [String: V5MergedRow] = [:]
         var street: [String: V5MergedRow] = [:]
     }
 
     /// Устройство для запросов с `127.0.0.1`, когда уличного клиента ещё нет.
-    static let localDeviceID = "local|flint4"
+    nonisolated static var localDeviceID: String { "local|flint4" }
 
-    static let localDeviceName = "Flint 4 · локальные"
+    nonisolated static var localDeviceName: String { "Flint 4 · локальные" }
 
-    static func isLoopback(_ ip: String?) -> Bool {
+    nonisolated static func isLoopback(_ ip: String?) -> Bool {
         guard let raw = ip?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             return false
         }
@@ -53,7 +169,7 @@ enum V5JournalFeed {
     }
 
     /// Имя устройства в журнале NextDNS: имя профиля → IP → заглушка.
-    static func nextdnsDeviceName(_ item: NextDNSLogItem) -> String {
+    nonisolated static func nextdnsDeviceName(_ item: NextDNSLogItem) -> String {
         if let name = item.displayDevice?.trimmingCharacters(in: .whitespacesAndNewlines),
            !name.isEmpty {
             return name
@@ -64,7 +180,7 @@ enum V5JournalFeed {
 
     /// Клиент с улицы, к которому относятся запросы AGH с `127.0.0.1`:
     /// сначала онлайн, иначе тот, кого видели последним.
-    static func activeStreetClient(_ clients: [StreetClient]) -> StreetClient? {
+    nonisolated static func activeStreetClient(_ clients: [StreetClient]) -> StreetClient? {
         if let online = clients.first(where: { $0.isOnline }) { return online }
         return clients
             .filter { ($0.last_seen_ts ?? 0) > 0 }
@@ -72,8 +188,8 @@ enum V5JournalFeed {
     }
 
     /// Устройство с улицы, которое открывало домен в те же пять секунд.
-    static func nearestStreetID(domain: String, at date: Date?,
-                                conns: [String: [(ts: Double, id: String)]]) -> String? {
+    nonisolated static func nearestStreetID(domain: String, at date: Date?,
+                                            conns: [String: [(ts: Double, id: String)]]) -> String? {
         guard let date, let list = conns[domain] else { return nil }
         let ts = date.timeIntervalSince1970
         var best: (delta: Double, id: String)? = nil
@@ -88,7 +204,7 @@ enum V5JournalFeed {
     /// v6.19: соединения xray_sr по домену — та же карта, что строит `build`,
     /// для привязки запросов AGH с localhost к клиенту с улицы (нужна и
     /// счётчику «↑ N новых» для новых записей).
-    static func streetConnsByDomain(_ items: [StreetDomain]) -> [String: [(ts: Double, id: String)]] {
+    nonisolated static func streetConnsByDomain(_ items: [StreetDomain]) -> [String: [(ts: Double, id: String)]] {
         var connsByDomain: [String: [(ts: Double, id: String)]] = [:]
         for item in items {
             guard let ts = item.ts else { continue }
@@ -119,6 +235,49 @@ enum V5JournalFeed {
         return (localDeviceID, localDeviceName, nil)
     }
 
+    // MARK: v6.20: снимок и фоновая сборка
+
+    /// Снять `Sendable`-снимок данных с клиентов — вызывается на главном акторе
+    /// (копии массивов COW, поэтому это дёшево).
+    static func makeSnapshot(client: AGHClient,
+                             tools: ToolsClient,
+                             nextdns: NextDNSClient,
+                             flint: [QueryLogItem],
+                             nextdnsLogs: [NextDNSLogItem]) -> V5JournalFeedSnapshot {
+        var manual: [String: String] = [:]
+        for item in client.clients?.clients ?? [] {
+            let name = item.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { continue }
+            for id in item.ids where !id.isEmpty {
+                if name != id, manual[id] == nil { manual[id] = name }
+            }
+        }
+        var auto: [String: String] = [:]
+        var autoSeen = Set<String>()
+        for item in client.clients?.auto_clients ?? [] {
+            guard autoSeen.insert(item.ip).inserted else { continue }
+            let raw = item.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if !raw.isEmpty, raw != item.ip { auto[item.ip] = raw }
+        }
+        var filters: [Int: String] = [0: "Пользовательские правила"]
+        for filter in client.filtering?.filters ?? [] {
+            filters[filter.id] = filter.name
+        }
+        return V5JournalFeedSnapshot(flintItems: flint,
+                                     nextdnsItems: nextdnsLogs,
+                                     liveQueryLog: client.queryLog,
+                                     streetClients: client.streetClients,
+                                     streetDomains: client.streetDomains,
+                                     streetPausedIDs: client.streetPausedIDs,
+                                     onlineDevices: client.onlineDevices,
+                                     routerDevices: tools.devices,
+                                     routerDeviceNames: client.routerDeviceNames,
+                                     cachedDeviceNames: client.cachedDeviceNames,
+                                     manualClientNames: manual,
+                                     autoClientNames: auto,
+                                     filterNames: filters)
+    }
+
     static func build(client: AGHClient,
                       tools: ToolsClient,
                       nextdns: NextDNSClient,
@@ -130,34 +289,43 @@ enum V5JournalFeed {
     }
 
     /// v6.14: тот же сбор ленты, но с кэшем уже собранных строк по ключу
-    /// записи. На живом тике (каждые 2 с) новые записи добавляются в начало —
-    /// без кэша приходилось бы заново разбирать ISO-дату и форматировать время
-    /// у всех тысяч старых строк, и каждый тик подвешивал прокрутку.
-    /// v6.17: кэш общий для AGH, NextDNS и «С улицы».
+    /// записи. v6.17: кэш общий для AGH, NextDNS и «С улицы».
+    /// v6.20: тонкая обёртка над фоновой сборкой по снимку — для экранов,
+    /// которые собирают ленту прямо на главном акторе (карточка устройства).
     static func build(client: AGHClient,
                       tools: ToolsClient,
                       nextdns: NextDNSClient,
                       flint: [QueryLogItem]? = nil,
                       nextdnsLogs: [NextDNSLogItem]? = nil,
                       rowCache: inout RowCache) -> Result {
+        let snapshot = makeSnapshot(client: client, tools: tools, nextdns: nextdns,
+                                    flint: flint ?? client.queryLog,
+                                    nextdnsLogs: nextdnsLogs ?? nextdns.logs)
+        return build(snapshot: snapshot, rowCache: &rowCache)
+    }
+
+    /// v6.20: чистая сборка ленты по снимку — без `@MainActor`, её можно
+    /// звать в `Task.detached` (16 000+ записей не блокируют прокрутку).
+    nonisolated static func build(snapshot: V5JournalFeedSnapshot,
+                                  rowCache: inout RowCache) -> Result {
         var result = Result()
-        let owner = activeStreetClient(client.streetClients)
+        let owner = activeStreetClient(snapshot.streetClients)
         result.streetOwner = owner
 
         // v5.2.3: для выбранного дня лента берёт догруженный журнал этого дня,
         // а не последние 500 записей живой ленты.
-        let flintItems = flint ?? client.queryLog
+        let flintItems = snapshot.flintItems
         // v6.17: при заморозке Live-вставки (пользователь пролистан вниз)
         // NextDNS тоже берётся из снимка, а не из живого nextdns.logs.
-        let ndItems = nextdnsLogs ?? nextdns.logs
+        let ndItems = snapshot.nextdnsItems
 
         var streetByID: [String: StreetClient] = [:]
-        for item in client.streetClients { streetByID[item.id] = item }
+        for item in snapshot.streetClients { streetByID[item.id] = item }
 
         // v5.2.5: соединения xray_sr по домену — чтобы запрос DNS с localhost
         // уходил тому устройству с улицы, которое в этот момент открывало
         // этот же домен, а не «первому попавшемуся» клиенту.
-        let connsByDomain = streetConnsByDomain(client.streetDomains)
+        let connsByDomain = streetConnsByDomain(snapshot.streetDomains)
 
         // --- 1. Flint 4 (AdGuard Home) -------------------------------------
         // Домены строк, привязанных к улице: по ним склеиваем соединения xray_sr.
@@ -170,7 +338,9 @@ enum V5JournalFeed {
             if let cached = rowCache.flint[itemKey] {
                 row = cached
             } else {
-                row = V5MergedRow.flint(item, client: client)
+                row = V5MergedRow.flint(item,
+                                        displayName: snapshot.displayName(for: item),
+                                        rule: snapshot.ruleLabel(for: item))
                 rowCache.flint[itemKey] = row
             }
             if isLoopback(item.client) {
@@ -213,10 +383,10 @@ enum V5JournalFeed {
         }
 
         // --- 3. Соединения с улицы -----------------------------------------
-        let blockedSet = StreetBlockCheck.blockedSet(client: client)
+        let blockedSet = StreetBlockCheck.blockedSet(from: snapshot.liveQueryLog)
         var usedDNS = Set<Int>()
 
-        for item in client.streetDomains {
+        for item in snapshot.streetDomains {
             let rawEmail = (item.email ?? "").trimmingCharacters(in: .whitespaces)
             let clientID = rawEmail.isEmpty ? (owner?.id ?? "") : rawEmail
             let info = streetByID[clientID]
@@ -284,7 +454,7 @@ enum V5JournalFeed {
         }
 
         // --- 5. Устройства для пикера --------------------------------------
-        for var device in V5JournalDevices.homeDevices(client: client, tools: tools)
+        for var device in snapshot.homeDevices()
         where !isLoopback(device.ip) {
             let count = result.counts[device.id] ?? (events: 0, blocked: 0)
             device.events = count.events
@@ -299,7 +469,7 @@ enum V5JournalFeed {
         let homeCounts = result.counts
         for (id, count) in homeCounts where id.hasPrefix("home|") && !known.contains(id) {
             let ip = String(id.dropFirst("home|".count))
-            let name = client.deviceName(for: ip) ?? ip
+            let name = snapshot.deviceName(for: ip) ?? ip
             result.devices.append(V5JournalDevice(id: id,
                                                   name: name,
                                                   kind: .home,
@@ -352,7 +522,7 @@ enum V5JournalFeed {
                                                   blocked: count.blocked))
         }
 
-        for item in client.streetClients {
+        for item in snapshot.streetClients {
             let id = "street|\(item.id)"
             let count = result.counts[id] ?? (events: 0, blocked: 0)
             result.devices.append(V5JournalDevice(id: id,
@@ -361,7 +531,7 @@ enum V5JournalFeed {
                                                   ip: (item.source_ip ?? "").isEmpty ? nil : item.source_ip,
                                                   mac: nil,
                                                   online: item.isOnline,
-                                                  paused: item.paused == true || client.streetPausedIDs.contains(item.id),
+                                                  paused: item.paused == true || snapshot.streetPausedIDs.contains(item.id),
                                                   street: item,
                                                   events: count.events,
                                                   blocked: count.blocked))
@@ -376,7 +546,7 @@ enum V5JournalFeed {
         return result
     }
 
-    private static func kindOrder(_ kind: V5JournalDevice.Kind) -> Int {
+    private nonisolated static func kindOrder(_ kind: V5JournalDevice.Kind) -> Int {
         switch kind {
         case .home: return 0
         case .nextdns: return 1

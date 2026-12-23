@@ -9,17 +9,30 @@ import SwiftUI
 
 /// Сверка домена с журналом AdGuard Home: другого признака блокировки у
 /// туннеля нет.
-@MainActor
 enum StreetBlockCheck {
+    @MainActor
     static func blockedSet(client: AGHClient) -> Set<String> {
-        Set(client.queryLog.filter { $0.isBlocked }.map { $0.question.name.lowercased() })
+        blockedSet(from: client.queryLog)
     }
 
+    /// v6.20: тот же набор по снимку живого журнала — можно звать в фоне.
+    static func blockedSet(from items: [QueryLogItem]) -> Set<String> {
+        Set(items.filter { $0.isBlocked }.map { $0.question.name.lowercased() })
+    }
+
+    /// v6.20: `||example.com^` блокирует и поддомены — вместо полного перебора
+    /// множества (O(N) с аллокацией на каждую запись) проверяем суффиксы домена
+    /// после каждой точки: `a.b.example.com` → `b.example.com`, `example.com`, `com`.
     static func isBlocked(_ domain: String, set: Set<String>) -> Bool {
         let d = domain.lowercased()
         if set.contains(d) { return true }
-        // ||example.com^ блокирует и поддомены — сверяем так же.
-        return set.contains { !$0.isEmpty && d.hasSuffix("." + $0) }
+        var start = d.startIndex
+        while start < d.endIndex, let dot = d[start...].firstIndex(of: ".") {
+            let next = d.index(after: dot)
+            if next < d.endIndex, set.contains(String(d[next...])) { return true }
+            start = next
+        }
+        return false
     }
 }
 

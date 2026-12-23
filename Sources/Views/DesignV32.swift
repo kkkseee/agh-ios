@@ -30,11 +30,12 @@ struct SkeletonRow: View {
     }
 }
 
-/// Живая точка: пульсирует, когда данные обновляются в реальном времени.
+/// Живая точка: статичная аккуратная точка с тонким ореолом.
+/// v6.20: без бесконечной `repeatForever`-анимации — она держала рендер-цикл
+/// (и частоту кадров) включённым непрерывно, мешая честным 120 Гц прокрутки.
 struct PulseDot: View {
     var color: Color = .green
     var size: CGFloat = 7
-    @State private var on = false
 
     var body: some View {
         Circle()
@@ -42,15 +43,9 @@ struct PulseDot: View {
             .frame(width: size, height: size)
             .overlay(
                 Circle()
-                    .stroke(color.opacity(0.45), lineWidth: 1)
-                    .scaleEffect(on ? 2.1 : 1)
-                    .opacity(on ? 0 : 1)
+                    .stroke(color.opacity(0.35), lineWidth: 1)
+                    .frame(width: size + 4, height: size + 4)
             )
-            .onAppear {
-                withAnimation(.easeOut(duration: 1.4).repeatForever(autoreverses: false)) {
-                    on = true
-                }
-            }
     }
 }
 
