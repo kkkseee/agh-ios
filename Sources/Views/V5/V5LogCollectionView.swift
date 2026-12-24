@@ -866,6 +866,10 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         guard collectionView.numberOfSections > 0,
               collectionView.numberOfItems(inSection: 0) > 0 else { return }
         collectionView.scrollToItem(at: IndexPath(item: 0, section: 0), at: .top, animated: animated)
+        // v6.33: прыжок без анимации во время инерции гасит decelerate, и
+        // `scrollViewDidEndDecelerating` может не прийти — отпускаем ворота
+        // прокрутки сами, иначе отложенная пересборка body не сработает.
+        if !animated && isScrolling { setScrolling(false) }
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {

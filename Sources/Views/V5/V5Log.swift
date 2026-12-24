@@ -436,6 +436,82 @@ final class V5LogLiveGate {
     private init() {}
 }
 
+/// v6.33: состояние прокрутки Журнала одним `@State`: идёт ли прокрутка,
+/// пользователь наверху и снимки Live-заморозки. Раньше это были пять
+/// отдельных `@State` — старт свайпа и тап «↑ N новых» давали 2–4
+/// пересборки `LogV5View.body` подряд вместо одной.
+private struct V5LogScrollState {
+    var scrolling = false
+    var atTop = true
+    var frozenFlint: [QueryLogItem]?
+    var frozenNextDNS: [NextDNSLogItem]?
+    var frozenDayLog: [QueryLogItem]?
+}
+
+/// v6.33: «насос» перерисовок Журнала.
+///
+/// `LogV5View` больше НЕ `@EnvironmentObject` для `client`/`nextdns`/`tools`:
+/// любая фоновая `@Published`-мутация пересобирала его 3 775-строчный `body`
+/// (~3 раза в секунду, 167 раз за минуту в отчёте 6.32). Теперь пульсы
+/// `objectWillChange` приходят в `pump`, копятся ~80 мс (одна пересборка
+/// на серию) и во время прокрутки вообще не пересобирают экран — одна
+/// отложенная пересборка выполняется после остановки.
+///
+/// Здесь же живёт состояние дебаунса `requestDerived` — раньше это были
+/// `@State` (`derivedPending`/`derivedDebounce`), и сам факт взведения
+/// дебаунса пересобирал `body` лишний раз.
+@MainActor
+final class V5LogRenderPump: ObservableObject {
+    /// Единственный `@Published`: любое изменение — сигнал пересобрать `body`.
+    @Published private(set) var epoch = 0
+    /// v6.33: отложенный фоновый пересчёт ленты (`derivedPending`/дебаунс).
+    var derivedPending = false
+    var derivedDebounce: Task<Void, Never>?
+    private var pending = false
+    private var scheduled = false
+
+    /// Окно склейки пульсов: Live-тик делает 2–3 присваивания подряд
+    /// (queryLog, logs, снимок derived) — получаем одну пересборку.
+    private let coalesceNs: UInt64 = 80_000_000
+
+    /// Внешний пульс (`@Published` в client/nextdns/tools/theme).
+    func pulse() {
+        pending = true
+        if V5LogLiveGate.shared.isScrolling { return }
+        scheduleCoalesced()
+    }
+
+    private func scheduleCoalesced() {
+        guard !scheduled else { return }
+        scheduled = true
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: self?.coalesceNs ?? 80_000_000)
+            guard let self else { return }
+            self.scheduled = false
+            self.flushIfNeeded()
+        }
+    }
+
+    /// Пересобрать `body` один раз, если накопился пульс и идёт не прокрутка.
+    func flushIfNeeded() {
+        guard pending, !V5LogLiveGate.shared.isScrolling else { return }
+        pending = false
+        epoch &+= 1
+    }
+
+    /// Прокрутка остановилась — сразу выдать отложенную пересборку.
+    func scrollingEnded() {
+        guard pending, !V5LogLiveGate.shared.isScrolling else { return }
+        pending = false
+        epoch &+= 1
+    }
+
+    func cancelDerivedDebounce() {
+        derivedDebounce?.cancel()
+        derivedDebounce = nil
+    }
+}
+
 /// v5.2.8: что показывать в ленте — всё, только блокировки или только разрешённые.
 /// Один выбор вместо двух флагов: одновременно «блокировки» и «разрешённые»
 /// не имеют смысла, а третий чип в ряду быстрых фильтров должен быть
@@ -462,17 +538,67 @@ enum V5LogTrafficFilter: Hashable, Sendable {
     }
 }
 
-/// Единый журнал: шапка с кнопкой-пикером «Все устройства» и одна лента.
-struct LogV5View: View {
-    /// 6.1: якорь первой строки ленты для прокрутки наверх повторным тапом по вкладке.
-    static let topAnchorID = "v5-log-top"
-
+/// v6.33: тонкая обёртка — единственное место, которое подписано на
+/// `@EnvironmentObject` и пересобирается на каждый их `objectWillChange`.
+/// Сама `LogV5View` получает ссылки обычными `let` и `.equatable()`:
+/// обёртка сравнивает четыре ссылки и НЕ пересобирает её тяжёлый `body`.
+/// Перерисовку заказывает только `V5LogRenderPump` (одна на ~80 мс,
+/// ноль во время прокрутки).
+struct LogV5HostView: View {
     @EnvironmentObject var client: AGHClient
     @EnvironmentObject var nextdns: NextDNSClient
     @EnvironmentObject var tools: ToolsClient
     @EnvironmentObject var theme: ThemeSettings
+    // v6.33: окружение читает обёртка и передаёт обычными значениями —
+    // так смена темы iPhone / уход в фон точно попадают в `==`.
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        LogV5View(client: client, nextdns: nextdns, tools: tools, theme: theme,
+                  colorScheme: colorScheme, scenePhase: scenePhase)
+            .equatable()
+    }
+}
+
+/// Единый журнал: шапка с кнопкой-пикером «Все устройства» и одна лента.
+struct LogV5View: View, Equatable {
+    /// 6.1: якорь первой строки ленты для прокрутки наверх повторным тапом по вкладке.
+    static let topAnchorID = "v5-log-top"
+
+    /// v6.33: НЕ `@EnvironmentObject` — прямые ссылки без подписки на
+    /// `objectWillChange` (иначе любая фоновая @Published-мутация
+    /// пересобирала весь `body`). Пульсы приходят в `pump` через `.onReceive`.
+    let client: AGHClient
+    let nextdns: NextDNSClient
+    let tools: ToolsClient
+    let theme: ThemeSettings
+    /// v6.33: окружение (читает `LogV5HostView`) — обычные значения, не
+    /// `@Environment`, чтобы `==` их сравнивал и EquatableView не глотал
+    /// смену темы iPhone и уход приложения в фон.
+    let colorScheme: ColorScheme
+    let scenePhase: ScenePhase
+
+    /// v6.33: явный init — у структуры есть `private` @State-свойства, и
+    /// недоступный memberwise-init не смог бы вызвать `LogV5HostView`.
+    init(client: AGHClient, nextdns: NextDNSClient, tools: ToolsClient,
+         theme: ThemeSettings, colorScheme: ColorScheme, scenePhase: ScenePhase) {
+        self.client = client
+        self.nextdns = nextdns
+        self.tools = tools
+        self.theme = theme
+        self.colorScheme = colorScheme
+        self.scenePhase = scenePhase
+    }
+
+    /// v6.33: `EquatableView` пропускает пересборку от обёртки `LogV5HostView`.
+    /// Свои `@State`/`@StateObject`/`@ObservedObject`/`@AppStorage` по-прежнему
+    /// обновляют экран напрямую.
+    static func == (lhs: LogV5View, rhs: LogV5View) -> Bool {
+        lhs.client === rhs.client && lhs.nextdns === rhs.nextdns
+            && lhs.tools === rhs.tools && lhs.theme === rhs.theme
+            && lhs.colorScheme == rhs.colorScheme && lhs.scenePhase == rhs.scenePhase
+    }
 
     /// v6.24: настройки вида Журнала (светлая / тёмная тема отдельно).
     @ObservedObject private var styleStore = V5LogAppearanceStore.shared
@@ -509,11 +635,12 @@ struct LogV5View: View {
     /// v6.20: производные данные собираются в фоне (`Task.detached`) — в `body`
     /// больше нет синхронного `rebuildDerived` на 16 000+ записей.
     @StateObject private var feedStore = V5LogDerivedStore()
-    /// v6.30: пересчёт просили во время прокрутки — выполнить один раз после
-    /// её остановки.
-    @State private var derivedPending = false
-    /// v6.30: задача коалессирующего дебаунса `requestDerived()` (~220 мс).
-    @State private var derivedDebounce: Task<Void, Never>?
+    /// v6.33: «насос» перерисовок и дебаунс фонового пересчёта (раньше это
+    /// были `@State derivedPending`/`derivedDebounce` — и сам дебаунс
+    /// пересобирал `body` лишний раз).
+    @StateObject private var pump = V5LogRenderPump()
+    /// v6.33: прокрутка/верх/заморозка одним `@State`.
+    @State private var scrollState = V5LogScrollState()
     /// v6.30: номер явного действия пользователя (фильтр/устройство/поиск/
     /// «Повторить»/pull-to-refresh) — координатор применяет его мгновенно,
     /// без паузы оседания после прокрутки (v6.32: 500 мс).
@@ -541,18 +668,34 @@ struct LogV5View: View {
     /// v6.26: автодогрузка встала после 3 пустых для этого устройства страниц,
     /// но источник ещё не исчерпан — показываем «Загрузить ещё» (не ошибка).
     @State private var loadMorePaused = false
+    // v6.33: поля `scrollState` доступны как раньше, но живут в одном @State
+    // (одна пересборка `body` на старт свайпа / тап по пилюле).
     /// v6.17: пользователь у самого верха ленты (виден верхний якорь).
-    /// Меняется только при уходе с верха/возврате — без scrollOffset на кадр.
-    @State private var isAtTop = true
+    private var isAtTop: Bool {
+        get { scrollState.atTop }
+        nonmutating set { scrollState.atTop = newValue }
+    }
     /// v6.19: идёт ли сейчас прокрутка ленты (`.onScrollPhaseChange`, iOS 18+):
     /// палец на списке или инерция. Пока true — не размораживаем Live и не
     /// вставляем новые строки: всё откладывается до `.idle`.
-    @State private var isScrollingActive = false
+    private var isScrollingActive: Bool {
+        get { scrollState.scrolling }
+        nonmutating set { scrollState.scrolling = newValue }
+    }
     /// v6.17: «заморозка» Live-вставки: пока пользователь пролистан вниз,
     /// новые события копятся в счётчике «↑ N новых» и не дёргают список.
-    @State private var frozenFlint: [QueryLogItem]?
-    @State private var frozenNextDNS: [NextDNSLogItem]?
-    @State private var frozenDayLog: [QueryLogItem]?
+    private var frozenFlint: [QueryLogItem]? {
+        get { scrollState.frozenFlint }
+        nonmutating set { scrollState.frozenFlint = newValue }
+    }
+    private var frozenNextDNS: [NextDNSLogItem]? {
+        get { scrollState.frozenNextDNS }
+        nonmutating set { scrollState.frozenNextDNS = newValue }
+    }
+    private var frozenDayLog: [QueryLogItem]? {
+        get { scrollState.frozenDayLog }
+        nonmutating set { scrollState.frozenDayLog = newValue }
+    }
     /// Толчок прокрутки к верху после разморозки по тапу на пилюлю.
     @State private var scrollToTopToken = 0
     /// v6.20: прокрутка к верху с анимацией (повторный тап по вкладке) или
@@ -788,22 +931,22 @@ struct LogV5View: View {
         feedStore.pendingKeyHint = derivedKey
         // v6.30: пока лента в прокрутке (палец/инерция) — пересчёт не
         // запускаем: копим один запрос и выполним его после остановки.
+        // v6.33: флаги живут в `pump` (не @State), чтобы сам перенос
+        // запроса не пересобирал `body`.
         if isScrollingActive || V5LogLiveGate.shared.isScrolling {
-            derivedPending = true
-            derivedDebounce?.cancel()
-            derivedDebounce = nil
+            pump.derivedPending = true
+            pump.cancelDerivedDebounce()
             return
         }
-        derivedDebounce?.cancel()
+        pump.cancelDerivedDebounce()
         if immediate {
             // Первичная сборка при открытии Журнала — без ожидания дебаунса.
-            derivedDebounce = nil
             performDerived()
             return
         }
         // v6.30: лёгкий коалессирующий дебаунс ~220 мс — серия событий
         // (фильтр/страница/тик/маршруты) даёт один пересчёт, а не 21 подряд.
-        derivedDebounce = Task { @MainActor in
+        pump.derivedDebounce = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 220_000_000)
             guard !Task.isCancelled else { return }
             performDerived()
@@ -814,7 +957,12 @@ struct LogV5View: View {
     private func performDerived() {
         let key = derivedKey
         feedStore.pendingKeyHint = key
-        guard feedStore.requestedKey != key else { return }
+        guard feedStore.requestedKey != key else {
+            // v6.33: снимок для этого ключа мог быть отложен на время
+            // прокрутки — применяем, как только она закончилась.
+            feedStore.applyDeferredIfNeeded()
+            return
+        }
         // Строки AGH пересобираются только если сменились имена устройств
         // или фильтры, а не на каждом живом тике.
         let filtersCtx = (client.filtering?.filters ?? [])
@@ -1077,6 +1225,7 @@ struct LogV5View: View {
     /// приход новых строк сверху не дёргает список во время прокрутки.
     private func freezeLiveIfNeeded() {
         guard !isFrozen else { return }
+        V5LogHitchMonitor.noteBodyReason("scroll")
         frozenFlint = client.queryLog
         frozenNextDNS = nextdns.logs
         // v6.18: журнал дня замораживаем только когда он реально на экране —
@@ -1089,6 +1238,7 @@ struct LogV5View: View {
     /// анимации сдвига; по тапу на пилюлю — ещё и прокрутка к верху.
     private func unfreezeLive(scrollToTop: Bool) {
         guard isFrozen else { return }
+        V5LogHitchMonitor.noteBodyReason("scroll")
         var transaction = Transaction()
         transaction.disablesAnimations = true
         withTransaction(transaction) {
@@ -1117,26 +1267,37 @@ struct LogV5View: View {
         // в `AGHClient.deferredRouteUpdates`).
         if !active {
             client.flushDeferredRouteMatches()
+            // v6.33: снимок derived, готовый во время прокрутки, — на экран,
+            // и одна отложенная внешняя пересборка `body`.
+            feedStore.applyDeferredIfNeeded()
+            pump.scrollingEnded()
         }
         if isScrollingActive == active { return }
+        V5LogHitchMonitor.noteBodyReason("scroll")
         isScrollingActive = active
         guard !active else {
             // v6.30: старт прокрутки — отменяем ещё не сработавший дебаунс,
             // пересчёт выполнится один раз после остановки.
-            if derivedDebounce != nil { derivedPending = true }
-            derivedDebounce?.cancel()
-            derivedDebounce = nil
+            if pump.derivedDebounce != nil { pump.derivedPending = true }
+            pump.cancelDerivedDebounce()
             return
         }
         // v6.31: `flushDeferredRouteMatches()` уже вызван выше до guard.
         // v6.30: пока листали, пересчёт откладывался — запускаем один раз.
-        if derivedPending {
-            derivedPending = false
+        if pump.derivedPending {
+            pump.derivedPending = false
             requestDerived()
         }
         if isAtTop && isFrozen {
             unfreezeLive(scrollToTop: false)
         }
+    }
+
+    /// v6.33: пульс `objectWillChange` от объекта-данных — помечаем причину
+    /// для монитора фризов и просим `pump` одну склейку пересборок.
+    private func externalPulse(_ tag: String) {
+        V5LogHitchMonitor.noteBodyReason(tag)
+        pump.pulse()
     }
 
     /// Компактная пилюля «↑ N новых» над лентой — только пока пользователь
@@ -2047,7 +2208,7 @@ struct LogV5View: View {
                         group.addTask { await client.refreshRouterDeviceNamesIfStale() }
                         if needLog { group.addTask { await client.refreshQueryLogOnly() } }
                         if needNextDNS { group.addTask { await nextdns.refreshLogsLive() } }
-                        if needStreet { group.addTask { await client.loadStreetClients() } }
+                        if needStreet { group.addTask { await client.loadStreetClients(silent: true) } }
                         // Пикеру нужны домашние устройства: клиенты AGH и список роутера.
                         if needOnline {
                             group.addTask { await client.refreshOnlineDevices() }
@@ -2088,7 +2249,7 @@ struct LogV5View: View {
                         let pending = V5LogLiveGate.shared.tickPending
                         if tick % 5 == 0 || pending {
                             V5LogLiveGate.shared.tickPending = false
-                            await client.loadStreetClients()
+                            await client.loadStreetClients(silent: true)
                             await client.refreshOnlineDevices()
                             if pending { tick = 0 }
                         }
@@ -2199,12 +2360,20 @@ struct LogV5View: View {
             if appearance.showHitchLogger { V5LogHitchMonitor.shared.start() }
         }
         .onDisappear {
-            derivedDebounce?.cancel()
+            pump.cancelDerivedDebounce()
             V5LogHitchMonitor.shared.stop()
         }
         .onChange(of: appearance.showHitchLogger) { _, on in
             if on { V5LogHitchMonitor.shared.start() } else { V5LogHitchMonitor.shared.stop() }
         }
+        // v6.33: LogV5View больше НЕ @EnvironmentObject — пульсы объектов
+        // приходят сюда, копятся в `pump` (одна пересборка на серию, ноль
+        // во время прокрутки) и помечаются для отчёта монитора фризов.
+        .onReceive(client.objectWillChange) { _ in externalPulse("client") }
+        .onReceive(nextdns.objectWillChange) { _ in externalPulse("nextdns") }
+        .onReceive(tools.objectWillChange) { _ in externalPulse("tools") }
+        .onReceive(theme.objectWillChange) { _ in externalPulse("theme") }
+        .onReceive(feedStore.objectWillChange) { _ in V5LogHitchMonitor.noteBodyReason("derived") }
         .sheet(isPresented: $showHitchSheet) {
             V5LogHitchSheet(accent: accent)
         }
@@ -2702,7 +2871,7 @@ struct LogV5View: View {
         Task {
             if let street = target.street {
                 _ = await tools.setStreetPaused(id: street.id, paused: pause)
-                await client.loadStreetClients()
+                await client.loadStreetClients(silent: true)
             } else {
                 _ = await tools.setInternet(mac: target.mac ?? "",
                                             ip: target.ip ?? "",
@@ -2744,7 +2913,7 @@ struct LogV5View: View {
             group.addTask { await client.refreshQueryLogOnly() }
             if let day { group.addTask { await client.loadQueryLogDay(day) } }
             group.addTask { await nextdns.refreshLogsLive() }
-            group.addTask { await client.loadStreetClients() }
+            group.addTask { await client.loadStreetClients(silent: true) }
             group.addTask { await client.refreshOnlineDevices() }
             if needDevices { group.addTask { await tools.loadDevices(silent: true) } }
         }

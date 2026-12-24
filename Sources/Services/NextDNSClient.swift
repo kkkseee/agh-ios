@@ -529,8 +529,10 @@ final class NextDNSClient: ObservableObject {
                                       query: logQuery(limit: 50),
                                       as: [NextDNSLogItem].self)
             logLiveFailures = 0
-            mergeLiveLogs(env.data ?? [])
-            logLiveUpdated = Date()
+            // v6.33: `logLiveUpdated` — только когда реально пришли новые
+            // записи: раньше он переписывался каждые 2 с и любая @Published
+            // мутация пересобирала `LogV5View.body` без видимых изменений.
+            if mergeLiveLogs(env.data ?? []) { logLiveUpdated = Date() }
         } catch {
             if let text = NetworkErrorFilter.message(for: error) {
                 logLiveFailures += 1
@@ -541,15 +543,17 @@ final class NextDNSClient: ObservableObject {
 
     /// Вставка новых записей по времени, чтобы порядок не ломался ни в начале дня,
     /// ни при выбранном прошлом дне. Старые объекты сохраняют свой `id` — строки не пересоздаются.
-    private func mergeLiveLogs(_ fresh: [NextDNSLogItem]) {
-        guard !fresh.isEmpty else { return }
+    /// v6.33: возвращает `true`, если журнал реально изменился.
+    @discardableResult
+    private func mergeLiveLogs(_ fresh: [NextDNSLogItem]) -> Bool {
+        guard !fresh.isEmpty else { return false }
         var known = Set(logs.map { $0.liveKey })
         var newItems: [NextDNSLogItem] = []
         for item in fresh where !known.contains(item.liveKey) {
             known.insert(item.liveKey)
             newItems.append(item)
         }
-        guard !newItems.isEmpty else { return }
+        guard !newItems.isEmpty else { return false }
 
         var merged = logs
         for item in newItems.reversed() {
@@ -561,6 +565,7 @@ final class NextDNSClient: ObservableObject {
             merged = Array(merged.prefix(logKeepLimit))
         }
         logs = merged
+        return true
     }
 
     func loadMoreLogs() async {

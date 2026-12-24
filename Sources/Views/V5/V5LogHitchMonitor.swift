@@ -30,6 +30,12 @@ struct V5LogHitchSample: Identifiable {
     let hz: Int
     /// v6.32: сколько раз пересобрался `LogV5View.body` с прошлого кадра.
     let bodyDelta: Int
+    /// v6.33: кто заказал эти пересборки — `client`, `nextdns`, `derived`,
+    /// `scroll`, `theme`, `tools` или `local` (внутреннее @State/действие).
+    let bodyReasons: [String]
+    /// v6.33: скачок ленты больше 3000 pt за кадр (тап «↑ N новых») —
+    /// вместо абсурдной скорости `-1159046pt/s` показываем `jump`.
+    let isJump: Bool
     /// Готовая строка причины: «applySnapshot (31.4 мс)» или «frame».
     var reason: String {
         if let spanMs, spanName != "frame" {
@@ -38,14 +44,23 @@ struct V5LogHitchSample: Identifiable {
         return "frame"
     }
 
+    /// v6.33: фаза + скорость (или `jump` при скачке к началу ленты).
+    var motion: String {
+        if isJump { return "\(phase) jump" }
+        return "\(phase) \(String(format: "%.0f", speed))pt/s"
+    }
+
     /// v6.32: подробная строка диагностики кадра для отчёта: фаза, скорость,
-    /// offset, частота, `body+N` (если N > 0) и все спаны кадра.
+    /// offset, частота, `body+N(who)` (если N > 0) и все спаны кадра.
     var detail: String {
         var parts: [String] = [
-            "\(phase) \(String(format: "%.0f", speed))pt/s y=\(String(format: "%.1f", offsetY))",
+            "\(motion) y=\(String(format: "%.1f", offsetY))",
             "\(hz)Гц",
         ]
-        if bodyDelta > 0 { parts.append("body+\(bodyDelta)") }
+        if bodyDelta > 0 {
+            let who = bodyReasons.isEmpty ? "" : "(\(bodyReasons.joined(separator: ",")))"
+            parts.append("body+\(bodyDelta)\(who)")
+        }
         parts.append(spans.isEmpty ? "frame" : spans.joined(separator: " "))
         return parts.joined(separator: " · ")
     }
@@ -81,6 +96,14 @@ final class V5LogSpanRecorder: @unchecked Sendable {
     private var phaseCount: [String: Int] = [:]
     /// v6.32: число пересборок `LogV5View.body` с момента включения/сброса.
     private var bodyCount = 0
+    /// v6.33: метки причин пересборок со времён последнего тика (ожидают
+    /// ближайшего `noteBodyTick`) и сводка по ним для отчёта.
+    private var pendingReasons: [String: Int] = [:]
+    private var totalReasons: [String: Int] = [:]
+    /// v6.33: история пересборок с причинами — чтобы привязать `body+N` к
+    /// кадру и показать `body+2(client,derived)`.
+    private var bodyEvents: [(time: CFTimeInterval, tags: [String])] = []
+    private static let bodyEventCapacity = 64
 
     private init() {}
 
@@ -104,15 +127,65 @@ final class V5LogSpanRecorder: @unchecked Sendable {
         phaseTotal.removeAll()
         phaseCount.removeAll()
         bodyCount = 0
+        pendingReasons.removeAll()
+        totalReasons.removeAll()
+        bodyEvents.removeAll()
         lock.unlock()
     }
 
     /// v6.32: лёгкий инкремент пересборки `LogV5View.body`. Выключенный
     /// монитор ничего не пишет — одна проверка флага, без аллокаций.
+    /// v6.33: сюда же привязываются накопленные метки причин (`noteBodyReason`):
+    /// если меток не было — пересборка записывается как `local`.
     func noteBodyTick() {
         lock.lock()
-        if enabled { bodyCount += 1 }
-        lock.unlock()
+        defer { lock.unlock() }
+        guard enabled else { return }
+        bodyCount += 1
+        let tags: [String]
+        if pendingReasons.isEmpty {
+            tags = ["local"]
+        } else {
+            tags = pendingReasons.keys.sorted()
+        }
+        for tag in tags { totalReasons[tag, default: 0] += 1 }
+        pendingReasons.removeAll(keepingCapacity: true)
+        bodyEvents.append((CACurrentMediaTime(), tags))
+        if bodyEvents.count > Self.bodyEventCapacity {
+            bodyEvents.removeFirst(bodyEvents.count - Self.bodyEventCapacity)
+        }
+    }
+
+    /// v6.33: метка причины пересборки `LogV5View.body` (`client`, `nextdns`,
+    /// `derived`, `scroll`, `theme`, `tools`, `local`). Выключенный монитор
+    /// ничего не пишет — одна проверка флага.
+    func noteBodyReason(_ tag: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard enabled else { return }
+        pendingReasons[tag, default: 0] += 1
+    }
+
+    /// v6.33: причины пересборок в интервале `(from, to]` — для `body+N(who)`.
+    func bodyReasons(from: CFTimeInterval, to: CFTimeInterval) -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        var out: [String] = []
+        for ev in bodyEvents where ev.time > from && ev.time <= to {
+            for tag in ev.tags where !out.contains(tag) { out.append(tag) }
+        }
+        return out
+    }
+
+    /// v6.33: сводка «источники» для отчёта: (тег, число пересборок) по убыванию.
+    func reasonSummary(limit: Int = 6) -> [(tag: String, count: Int)] {
+        lock.lock()
+        defer { lock.unlock() }
+        return totalReasons
+            .map { (tag: $0.key, count: $0.value) }
+            .sorted { $0.count == $1.count ? $0.tag < $1.tag : $0.count > $1.count }
+            .prefix(limit)
+            .map { $0 }
     }
 
     /// v6.32: текущее число пересборок `LogV5View.body`.
@@ -265,6 +338,13 @@ final class V5LogHitchMonitor: NSObject, ObservableObject {
         V5LogSpanRecorder.shared.noteBodyTick()
     }
 
+    /// v6.33: метка причины пересборки `LogV5View.body` — потокобезопасно
+    /// (из `.onReceive(client.objectWillChange)` и т. п.); при выключенном
+    /// мониторе — одна проверка флага без аллокаций.
+    nonisolated static func noteBodyReason(_ tag: String) {
+        V5LogSpanRecorder.shared.noteBodyReason(tag)
+    }
+
     /// v6.32: контекст ленты из `applySnapshot`: видимые строки, секции и
     /// всего строк (до фильтра/лимита).
     func setContext(rows: Int, sections: Int, total: Int) {
@@ -387,7 +467,12 @@ final class V5LogHitchMonitor: NSObject, ObservableObject {
         let delta = now - lastTimestamp
         let prev = lastTimestamp
         lastTimestamp = now
-        let speed = delta > 0 ? (y - lastScrollY) / delta : 0
+        // v6.33: скачок больше 3000 pt за кадр — это тап «↑ N новых»
+        // (scrollToItem к началу ленты), а не прокрутка: скорость не считаем,
+        // в отчёте — `jump` вместо `-1159046pt/s`.
+        let dy = y - lastScrollY
+        let isJump = abs(dy) > 3000
+        let speed = (delta > 0 && !isJump) ? dy / delta : 0
         lastScrollY = y
         // Пришёл из фона / был сон — это не фриз прокрутки.
         if delta > 0.5 { return }
@@ -423,7 +508,11 @@ final class V5LogHitchMonitor: NSObject, ObservableObject {
                                           speed: speed,
                                           offsetY: y,
                                           hz: frameHz,
-                                          bodyDelta: bodyDelta)
+                                          bodyDelta: bodyDelta,
+                                          bodyReasons: bodyDelta > 0
+                                              ? V5LogSpanRecorder.shared.bodyReasons(from: prev, to: now)
+                                              : [],
+                                          isJump: isJump)
             samples.append(sample)
             if samples.count > Self.capacity { samples.removeFirst(samples.count - Self.capacity) }
             totalCount += 1
@@ -468,7 +557,7 @@ final class V5LogHitchMonitor: NSObject, ObservableObject {
     var report: String {
         let df = Self.timeFormatter
         var lines: [String] = []
-        lines.append("Монитор фризов AdGuard Home Manager 6.32")
+        lines.append("Монитор фризов AdGuard Home Manager 6.33")
         lines.append("Лента: видимых строк \(contextRows) · секций \(contextSections) · всего строк \(contextTotalRows)")
         if let mb = Self.footprintMB() {
             lines.append("Память процесса: \(String(format: "%.1f", mb)) МБ (phys_footprint)")
@@ -476,7 +565,12 @@ final class V5LogHitchMonitor: NSObject, ObservableObject {
             lines.append("Память процесса: н/д (phys_footprint)")
         }
         lines.append("Частота экрана: \(screenHz) Гц (targetTimestamp), средняя: \(averageHz) Гц")
-        lines.append("Пересборок LogV5View.body: \(V5LogSpanRecorder.shared.bodyCountSnapshot())")
+        // v6.33: рядом с числом пересборок — кто их заказал (сводка по причинам).
+        let bodyCount = V5LogSpanRecorder.shared.bodyCountSnapshot()
+        let sources = V5LogSpanRecorder.shared.reasonSummary(limit: 6)
+        let sourcesText = sources.isEmpty ? ""
+            : " · источники: " + sources.map { "\($0.tag):\($0.count)" }.joined(separator: " ")
+        lines.append("Пересборок LogV5View.body: \(bodyCount)\(sourcesText)")
         lines.append("Порог: > \(String(format: "%.1f", Self.thresholdMs)) мс (бюджет 120 Гц = 8.33 мс)")
         lines.append("Всего фризов: \(totalCount), максимум: \(String(format: "%.1f", maxMs)) мс")
         lines.append("> 20 мс: \(severeCount) (реальных фризов)")

@@ -938,12 +938,15 @@ final class AGHClient: ObservableObject {
     }
 
     /// Клиенты «с улицы» и их домены из `/cgi-bin/street_clients`.
-    func loadStreetClients() async {
+    /// v6.33: `silent` — не трогать `@Published isLoadingStreet` (спиннер есть
+    /// только в экране «Устройства»; в Журнале его тихий опрос каждые 10 с
+    /// давал две лишние публикации, пересобирающие `LogV5View.body`).
+    func loadStreetClients(silent: Bool = false) async {
         let baseRouter = (config?.routerURL.isEmpty == false ? config?.routerURL : nil) ?? "http://192.168.8.1"
         let clean = RouteManager.shared.rewrite(baseRouter).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard let url0 = URL(string: "\(clean):8089/cgi-bin/street_clients") else { return }
-        isLoadingStreet = true
-        defer { isLoadingStreet = false }
+        if !silent { isLoadingStreet = true }
+        defer { if !silent { isLoadingStreet = false } }
         guard let (data, resp) = try? await session.data(from: AGHTokenStore.shared.urlWithToken(url0)),
               let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
               let decoded = try? await Self.decode(StreetClientsResponse.self, from: data) else {
@@ -1160,6 +1163,10 @@ final class AGHClient: ObservableObject {
         guard !routeFlushRunning else { return }
         routeFlushRunning = true
         defer { routeFlushRunning = false }
+        // v6.33: копим все пачки одного прохода и публикуем один раз в конце —
+        // иначе после остановки прокрутки каждая пачка (60 доменов) давала
+        // отдельную пересборку `LogV5View.body` (при 1300 строках — ~7 подряд).
+        var collected: [String: RouteMatch] = [:]
         while !routePendingDomains.isEmpty {
             let now = Date()
             let keys = routePendingDomains.sorted()
@@ -1175,13 +1182,14 @@ final class AGHClient: ObservableObject {
             for key in need { routeBatchAttemptedAt[key] = attemptStamp }
             // v6.14: вся пачка — одна публикация routeMatches.
             let fetched = await fetchRouteBatch(need, paced: true)
-            publishRouteMatches(fetched.updates)
+            collected.merge(fetched.updates) { _, new in new }
             let loadedAt = Date()
             for key in fetched.matched { routeMapLoadedAt[key] = loadedAt }
             if !routePendingDomains.isEmpty {
                 try? await Task.sleep(nanoseconds: 80_000_000)
             }
         }
+        if !collected.isEmpty { publishRouteMatches(collected) }
     }
 
     /// Разбор ответа пакетного режима: `{domain: {kind,target,node}}` или

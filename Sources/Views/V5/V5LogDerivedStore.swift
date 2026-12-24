@@ -409,6 +409,10 @@ final class V5LogDerivedStore: ObservableObject {
     private var rowCache = V5JournalFeed.RowCache()
     private var generation = 0
     private var buildTask: Task<Void, Never>?
+    /// v6.33: готовый снимок, пришедший во время прокрутки: применяем после
+    /// её остановки (`applyDeferredIfNeeded()`), чтобы `@Published snapshot`
+    /// не пересобирал `LogV5View.body` прямо под пальцем.
+    private var deferredApply: (gen: Int, out: V5LogDerivedSnapshot, cache: V5JournalFeed.RowCache)?
     /// v6.30: ожидающие применения снимка (`performLoadMore` — «до/после»
     /// страницы). Продолжения возобновляются, когда приедет снимок с их
     /// ключом (или ключ устарел из-за нового запроса).
@@ -471,6 +475,7 @@ final class V5LogDerivedStore: ObservableObject {
         requestedKey = input.key
         generation += 1
         let gen = generation
+        deferredApply = nil
         let cacheCopy = rowCache
         buildTask?.cancel()
         // v6.28: фоновая сборка — приоритет `.utility`, чтобы не конкурировать
@@ -488,11 +493,28 @@ final class V5LogDerivedStore: ObservableObject {
             let finalCache = cache
             await MainActor.run { [weak self] in
                 guard let self, self.generation == gen else { return }
-                V5LogHitchMonitor.shared.mark("derive")
-                self.rowCache = finalCache
-                self.snapshot = out
-                self.resumeWaiters(appliedKey: out.signature)
+                if V5LogLiveGate.shared.isScrolling {
+                    // v6.33: идёт прокрутка — одна публикация будет после неё.
+                    self.deferredApply = (gen, out, finalCache)
+                    return
+                }
+                self.apply(out: out, cache: finalCache, gen: gen)
             }
         }
+    }
+
+    private func apply(out: V5LogDerivedSnapshot, cache: V5JournalFeed.RowCache, gen: Int) {
+        guard generation == gen else { return }
+        V5LogHitchMonitor.shared.mark("derive")
+        rowCache = cache
+        snapshot = out
+        resumeWaiters(appliedKey: out.signature)
+    }
+
+    /// v6.33: применить снимок, отложенный на время прокрутки.
+    func applyDeferredIfNeeded() {
+        guard !V5LogLiveGate.shared.isScrolling, let d = deferredApply else { return }
+        deferredApply = nil
+        apply(out: d.out, cache: d.cache, gen: d.gen)
     }
 }

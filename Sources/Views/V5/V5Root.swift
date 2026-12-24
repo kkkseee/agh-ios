@@ -86,7 +86,9 @@ struct RootV5View: View {
                 .tabItem { Label(V5Tab.home.title, systemImage: V5Tab.home.icon) }
                 .tag(V5Tab.home)
 
-            LogV5View()
+            // v6.33: тонкая обёртка-наблюдатель; сама LogV5View не подписана
+            // на @EnvironmentObject client/nextdns (см. LogV5HostView).
+            LogV5HostView()
                 .tabItem { Label(V5Tab.log.title, systemImage: V5Tab.log.icon) }
                 .tag(V5Tab.log)
 
