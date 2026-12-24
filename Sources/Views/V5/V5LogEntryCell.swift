@@ -1,5 +1,16 @@
 import UIKit
 
+// MARK: - v6.29: аккуратное переключение isHidden
+
+/// Не трогать `isHidden`, если значение уже совпадает: переключение `isHidden`
+/// у arranged-подвью `UIStackView` каждый раз запускает его layout, а `apply`
+/// вызывается на каждом реюзе ячейки.
+@MainActor
+@inline(__always)
+private func v5SetHidden(_ view: UIView, _ hide: Bool) {
+    if view.isHidden != hide { view.isHidden = hide }
+}
+
 // MARK: - v6.20–6.24: UIKit-ячейки ленты Журнала в стиле iOS 27
 //
 // Чистый UIKit без SwiftUI внутри ячеек (NetNewsWire 7 / Jar): все подвью
@@ -278,30 +289,33 @@ final class V5LogRouteBadgePill: UIView {
     func apply(text: String?, tint: UIColor, palette: V5LogResolvedPalette,
                fillGroup: V5LogRGB? = nil) {
         guard let text, !text.isEmpty else {
-            isHidden = true
-            flagLabel.isHidden = true
-            flagLabel.text = nil
-            textLabel.text = nil
+            v5SetHidden(self, true)
+            v5SetHidden(flagLabel, true)
+            if flagLabel.text != nil { flagLabel.text = nil }
+            if textLabel.text != nil { textLabel.text = nil }
             return
         }
-        isHidden = false
+        v5SetHidden(self, false)
         let parts = Self.splitFlag(text)
         let font = palette.capsuleFont
-        textLabel.font = font
-        flagLabel.font = UIFont.systemFont(ofSize: max(9, font.pointSize - 0.5), weight: .semibold)
-        flagLabel.text = parts.flag
-        flagLabel.isHidden = parts.flag == nil
-        textLabel.text = parts.rest
-        flagLabel.textColor = tint
-        textLabel.textColor = tint
+        if textLabel.font != font { textLabel.font = font }
+        let flagFont = UIFont.systemFont(ofSize: max(9, font.pointSize - 0.5), weight: .semibold)
+        if flagLabel.font != flagFont { flagLabel.font = flagFont }
+        if flagLabel.text != parts.flag { flagLabel.text = parts.flag }
+        v5SetHidden(flagLabel, parts.flag == nil)
+        if textLabel.text != parts.rest { textLabel.text = parts.rest }
+        if flagLabel.textColor != tint { flagLabel.textColor = tint }
+        if textLabel.textColor != tint { textLabel.textColor = tint }
         // v6.26: свой фон капсулы маршрута (если задан), иначе обычная заливка.
         // v6.28: заливка и рамка — из готовой палитры (без v5LogMix на ячейку).
-        backgroundColor = palette.capsuleFill(tint: tint, group: fillGroup)
+        let fill = palette.capsuleFill(tint: tint, group: fillGroup)
+        if backgroundColor != fill { backgroundColor = fill }
         if let border = palette.capsuleBorder(tint: tint) {
             // v6.27: рамка — целый пиксель экрана (1 px), без субпикселя.
-            layer.borderWidth = V5LogStyle.pixelBorderWidth(scale: traitCollection.displayScale)
-            layer.borderColor = border.cgColor
-        } else {
+            let w = V5LogStyle.pixelBorderWidth(scale: traitCollection.displayScale)
+            if layer.borderWidth != w { layer.borderWidth = w }
+            if layer.borderColor != border.cgColor { layer.borderColor = border.cgColor }
+        } else if layer.borderWidth != 0 {
             layer.borderWidth = 0
             layer.borderColor = nil
         }
@@ -599,7 +613,9 @@ final class V5LogEntryCell: UICollectionViewListCell {
         let favorite = palette.favorite(for: row.domain)
 
         // Домен: шрифт / цвет / 1–2 строки / избранный ★.
-        domainLabel.numberOfLines = appearance.domainLines.lines
+        if domainLabel.numberOfLines != appearance.domainLines.lines {
+            domainLabel.numberOfLines = appearance.domainLines.lines
+        }
         let domainFont = row.blocked ? palette.domainBlockedFont : palette.domainFont
         let domainColor: UIColor
         if row.blocked {
@@ -628,11 +644,13 @@ final class V5LogEntryCell: UICollectionViewListCell {
         } else {
             // v6.27: обычный домен — без создания NSMutableParagraphStyle и
             // NSAttributedString на каждой ячейке при каждом реюзе.
-            domainLabel.attributedText = nil
-            domainLabel.text = row.domain
-            domainLabel.font = domainFont
-            domainLabel.textColor = domainColor
-            domainLabel.lineBreakMode = .byTruncatingTail
+            if domainLabel.attributedText != nil { domainLabel.attributedText = nil }
+            if domainLabel.text != row.domain { domainLabel.text = row.domain }
+            if domainLabel.font != domainFont { domainLabel.font = domainFont }
+            if domainLabel.textColor != domainColor { domainLabel.textColor = domainColor }
+            if domainLabel.lineBreakMode != .byTruncatingTail {
+                domainLabel.lineBreakMode = .byTruncatingTail
+            }
         }
 
         // Капсулы: источник, устройство, метка маршрута.
@@ -645,87 +663,95 @@ final class V5LogEntryCell: UICollectionViewListCell {
             sourceTint = Self.sourceTint(row.source, accent: accent)
         }
         // v6.26: три отдельных тумблера показа капсул и свой фон каждой группы.
-        sourceLabel.isHidden = !appearance.showSourceCapsule
+        v5SetHidden(sourceLabel, !appearance.showSourceCapsule)
         style(pill: sourceLabel, text: row.source, tint: sourceTint, palette: palette,
               group: appearance.sourceCapsuleColor)
 
-        devicePill.isHidden = !appearance.showDeviceCapsule
-        devicePill.label.font = palette.capsuleFont
-        devicePill.label.text = row.device
-        devicePill.label.textColor = .secondaryLabel
-        devicePill.chevron.tintColor = .secondaryLabel
-        devicePill.backgroundColor = palette.capsuleFill(tint: palette.neutralTint,
-                                                        group: appearance.deviceCapsuleColor)
+        v5SetHidden(devicePill, !appearance.showDeviceCapsule)
+        if devicePill.label.font != palette.capsuleFont { devicePill.label.font = palette.capsuleFont }
+        if devicePill.label.text != row.device { devicePill.label.text = row.device }
+        if devicePill.label.textColor != UIColor.secondaryLabel { devicePill.label.textColor = .secondaryLabel }
+        if devicePill.chevron.tintColor != UIColor.secondaryLabel { devicePill.chevron.tintColor = .secondaryLabel }
+        let deviceFill = palette.capsuleFill(tint: palette.neutralTint,
+                                             group: appearance.deviceCapsuleColor)
+        if devicePill.backgroundColor != deviceFill { devicePill.backgroundColor = deviceFill }
         if let border = palette.capsuleBorder(tint: appearance.deviceCapsuleColor?.uiColor ?? palette.neutralTint) {
             // v6.27: рамка — целый пиксель экрана.
-            devicePill.layer.borderWidth = V5LogStyle.pixelBorderWidth(scale: traitCollection.displayScale)
-            devicePill.layer.borderColor = border.cgColor
-        } else {
+            let w = V5LogStyle.pixelBorderWidth(scale: traitCollection.displayScale)
+            if devicePill.layer.borderWidth != w { devicePill.layer.borderWidth = w }
+            if devicePill.layer.borderColor != border.cgColor { devicePill.layer.borderColor = border.cgColor }
+        } else if devicePill.layer.borderWidth != 0 {
             devicePill.layer.borderWidth = 0
             devicePill.layer.borderColor = nil
         }
-        devicePill.accessibilityLabel = "Устройство \(row.device), открыть карточку"
+        let deviceAX = "Устройство \(row.device), открыть карточку"
+        if devicePill.accessibilityLabel != deviceAX { devicePill.accessibilityLabel = deviceAX }
 
         // v6.25: флаг-эмодзи и текст метки маршрута — отдельными UILabel в капсуле.
-        badgePill.apply(text: badgeText, tint: badgeTint ?? accent, palette: palette,
+        // v6.29: выключенная капсула маршрута передаётся как nil — без лишнего
+        // переключения isHidden у UIStackView.
+        let shownBadgeText = appearance.showRouteCapsule ? badgeText : nil
+        badgePill.apply(text: shownBadgeText, tint: badgeTint ?? accent, palette: palette,
                         fillGroup: appearance.routeCapsuleColor)
-        if !appearance.showRouteCapsule { badgePill.isHidden = true }
 
         // Правило блокировки.
         ruleIcon.tintColor = blockedColor
         ruleLabel.textColor = blockedColor
         ruleLabel.font = palette.ruleFont
         if let rule = row.rule, !rule.isEmpty {
-            ruleRow.isHidden = false
-            ruleLabel.text = rule
+            v5SetHidden(ruleRow, false)
+            if ruleLabel.text != rule { ruleLabel.text = rule }
         } else {
-            ruleRow.isHidden = true
-            ruleLabel.text = nil
+            v5SetHidden(ruleRow, true)
+            if ruleLabel.text != nil { ruleLabel.text = nil }
         }
 
         // Время, тип/пинг.
-        timeLabel.font = palette.captionFont
-        timeLabel.text = row.timeWithDate
-        detailLabel.font = palette.captionStrongFont
-        pingLabel.font = palette.captionStrongFont
-        dotLabel.font = palette.captionStrongFont
+        if timeLabel.font != palette.captionFont { timeLabel.font = palette.captionFont }
+        if timeLabel.text != row.timeWithDate { timeLabel.text = row.timeWithDate }
+        if detailLabel.font != palette.captionStrongFont { detailLabel.font = palette.captionStrongFont }
+        if pingLabel.font != palette.captionStrongFont { pingLabel.font = palette.captionStrongFont }
+        if dotLabel.font != palette.captionStrongFont { dotLabel.font = palette.captionStrongFont }
 
         let detail = row.detailText
-        detailLabel.text = detail
-        detailLabel.isHidden = detail == nil
+        if detailLabel.text != detail { detailLabel.text = detail }
+        v5SetHidden(detailLabel, detail == nil)
         // v6.28: готовая подпись пинга из строки (без String(format:) на ячейку).
         let ping = row.elapsedText ?? row.elapsedLabel
-        pingLabel.text = ping
-        pingLabel.isHidden = ping == nil
-        pingLabel.textColor = appearance.pingColor(for: row.elapsedValue)
-        dotLabel.isHidden = (detail == nil || ping == nil)
+        if pingLabel.text != ping { pingLabel.text = ping }
+        v5SetHidden(pingLabel, ping == nil)
+        let pingColor = appearance.pingColor(for: row.elapsedValue)
+        if pingLabel.textColor != pingColor { pingLabel.textColor = pingColor }
+        v5SetHidden(dotLabel, detail == nil || ping == nil)
         // v6.26: «A · 0.8 мс · :443» — склеенная с DNS-строкой TCP-подпись.
-        portDotLabel.font = palette.captionStrongFont
-        portLabel.font = palette.captionStrongFont
+        if portDotLabel.font != palette.captionStrongFont { portDotLabel.font = palette.captionStrongFont }
+        if portLabel.font != palette.captionStrongFont { portLabel.font = palette.captionStrongFont }
         if let port = row.mergedPort, appearance.mergeDnsAndTcp {
-            portLabel.text = port
-            portLabel.isHidden = false
-            portDotLabel.isHidden = (detail == nil && ping == nil)
+            if portLabel.text != port { portLabel.text = port }
+            v5SetHidden(portLabel, false)
+            v5SetHidden(portDotLabel, detail == nil && ping == nil)
         } else {
-            portLabel.text = nil
-            portLabel.isHidden = true
-            portDotLabel.isHidden = true
+            if portLabel.text != nil { portLabel.text = nil }
+            v5SetHidden(portLabel, true)
+            v5SetHidden(portDotLabel, true)
         }
 
         // Разделитель.
-        separator.backgroundColor = palette.hairline
-        separator.isHidden = !showsSeparator || appearance.lineOpacity <= 0.002
+        if separator.backgroundColor != palette.hairline { separator.backgroundColor = palette.hairline }
+        v5SetHidden(separator, !showsSeparator || appearance.lineOpacity <= 0.002)
 
         // Заливка строки: подсветка новой строки важнее заливки блокировки.
         if isHighlighted && appearance.highlightNewRows {
-            rowFillView.isHidden = false
-            rowFillView.backgroundColor = accent.withAlphaComponent(0.16)
+            v5SetHidden(rowFillView, false)
+            let fill = accent.withAlphaComponent(0.16)
+            if rowFillView.backgroundColor != fill { rowFillView.backgroundColor = fill }
         } else if row.blocked && appearance.blockedRowFill > 0.001 {
-            rowFillView.isHidden = false
-            rowFillView.backgroundColor = blockedColor.withAlphaComponent(CGFloat(appearance.blockedRowFill))
+            v5SetHidden(rowFillView, false)
+            let fill = blockedColor.withAlphaComponent(CGFloat(appearance.blockedRowFill))
+            if rowFillView.backgroundColor != fill { rowFillView.backgroundColor = fill }
         } else {
-            rowFillView.isHidden = true
-            rowFillView.backgroundColor = .clear
+            v5SetHidden(rowFillView, true)
+            if rowFillView.backgroundColor != UIColor.clear { rowFillView.backgroundColor = .clear }
         }
 
         applyIcon(root: row.iconRoot)
@@ -760,15 +786,17 @@ final class V5LogEntryCell: UICollectionViewListCell {
 
     private func style(pill: V5LogPillLabel, text: String, tint: UIColor, palette: V5LogResolvedPalette,
                        group: V5LogRGB? = nil) {
-        pill.font = palette.capsuleFont
-        pill.text = text
-        pill.textColor = tint
-        pill.backgroundColor = palette.capsuleFill(tint: tint, group: group)
+        if pill.font != palette.capsuleFont { pill.font = palette.capsuleFont }
+        if pill.text != text { pill.text = text }
+        if pill.textColor != tint { pill.textColor = tint }
+        let fill = palette.capsuleFill(tint: tint, group: group)
+        if pill.backgroundColor != fill { pill.backgroundColor = fill }
         if let border = palette.capsuleBorder(tint: group?.uiColor ?? tint) {
             // v6.27: рамка — целый пиксель экрана.
-            pill.layer.borderWidth = V5LogStyle.pixelBorderWidth(scale: traitCollection.displayScale)
-            pill.layer.borderColor = border.cgColor
-        } else {
+            let w = V5LogStyle.pixelBorderWidth(scale: traitCollection.displayScale)
+            if pill.layer.borderWidth != w { pill.layer.borderWidth = w }
+            if pill.layer.borderColor != border.cgColor { pill.layer.borderColor = border.cgColor }
+        } else if pill.layer.borderWidth != 0 {
             pill.layer.borderWidth = 0
             pill.layer.borderColor = nil
         }
@@ -788,7 +816,7 @@ final class V5LogEntryCell: UICollectionViewListCell {
 
         let shape = appearance.iconShape
         let hidden = shape == .hidden
-        iconBackground.isHidden = hidden
+        v5SetHidden(iconBackground, hidden)
         let inner: CGFloat = shape == .plain ? 0 : 4
         iconLeading.constant = inner
         iconTrailing.constant = -inner
@@ -814,7 +842,7 @@ final class V5LogEntryCell: UICollectionViewListCell {
         outerTop.constant = CGFloat(appearance.rowSpacing)
         outerBottom.constant = -CGFloat(appearance.rowSpacing)
         separatorLeading.constant = appearance.separatorInset
-        chevronView.isHidden = !appearance.showChevron
+        v5SetHidden(chevronView, !appearance.showChevron)
 
         applyWideLayout(appearance.wideDomainLayout)
     }
@@ -826,10 +854,10 @@ final class V5LogEntryCell: UICollectionViewListCell {
         if wide {
             trailingStack.removeFromSuperview()
             wideTrailingRow.addArrangedSubview(trailingStack)
-            wideTrailingRow.isHidden = false
+            v5SetHidden(wideTrailingRow, false)
         } else {
             trailingStack.removeFromSuperview()
-            wideTrailingRow.isHidden = true
+            v5SetHidden(wideTrailingRow, true)
             let insertAt = max(0, mainRow.arrangedSubviews.count - 1)
             mainRow.insertArrangedSubview(trailingStack, at: insertAt)
         }
@@ -839,21 +867,24 @@ final class V5LogEntryCell: UICollectionViewListCell {
 
     private func applyIcon(root: String) {
         if root == iconRoot { return }
+        // v6.29: замер поиска иконки (RAM-кэш O(1), без TrackerLookup/диска на main).
+        let span = V5LogHitchMonitor.beginSpan("iconLookup")
+        defer { V5LogHitchMonitor.endSpan("iconLookup", start: span) }
         iconTask?.cancel()
         iconTask = nil
         iconRoot = root
         if root.isEmpty {
-            iconView.image = nil
-            globeView.isHidden = false
+            if iconView.image != nil { iconView.image = nil }
+            v5SetHidden(globeView, false)
             return
         }
         if let cached = DomainIconStore.shared.cachedImage(for: root) {
-            iconView.image = cached
-            globeView.isHidden = true
+            if iconView.image !== cached { iconView.image = cached }
+            v5SetHidden(globeView, true)
             return
         }
-        iconView.image = nil
-        globeView.isHidden = false
+        if iconView.image != nil { iconView.image = nil }
+        v5SetHidden(globeView, false)
         iconTask = Task { [weak self] in
             let image = await DomainIconStore.shared.image(for: root)
             guard !Task.isCancelled else { return }
@@ -861,7 +892,7 @@ final class V5LogEntryCell: UICollectionViewListCell {
             if let image {
                 V5LogHitchMonitor.shared.mark("icon")
                 self.iconView.image = image
-                self.globeView.isHidden = true
+                v5SetHidden(self.globeView, true)
             }
         }
     }
@@ -872,10 +903,10 @@ final class V5LogEntryCell: UICollectionViewListCell {
         iconTask = nil
         iconRoot = ""
         iconView.image = nil
-        globeView.isHidden = false
+        v5SetHidden(globeView, false)
         onDevice = nil
-        separator.isHidden = false
-        rowFillView.isHidden = true
+        v5SetHidden(separator, false)
+        v5SetHidden(rowFillView, true)
     }
 
     private func deviceTapped() {

@@ -178,29 +178,60 @@ final class DomainIconStore {
         session = URLSession(configuration: cfg)
     }
 
-    /// Канонический домен для иконки: алиас CDN → бренд, затем резерв через
-    /// TrackerLookup (сайт бренда из trackers.json), иначе сам корень.
-    nonisolated static func canonicalDomain(for root: String) -> String {
+    /// v6.29: дешёвый канонический домен для главного потока — только готовые
+    /// алиасы CDN → бренд (словарь, O(1)). Без TrackerLookup и без
+    /// декодирования trackers.json.
+    nonisolated static func fastCanonicalDomain(for root: String) -> String {
         if let brand = domainBrandAliases[root] { return brand }
         if root == "datadoghq.com" || root.hasSuffix(".datadoghq.com") { return "datadoghq.com" }
+        return root
+    }
+
+    /// Канонический домен для иконки: алиас CDN → бренд, затем резерв через
+    /// TrackerLookup (сайт бренда из trackers.json), иначе сам корень.
+    /// v6.29: TrackerLookup здесь может декодировать trackers.json — звать
+    /// только из фоновой задачи (`canonicalKeyAsync`/`prefetch`), не с main.
+    nonisolated static func canonicalDomain(for root: String) -> String {
+        let fast = fastCanonicalDomain(for: root)
+        if fast != root { return fast }
         if let info = TrackerLookup.find(root), let site = info.site, !site.isEmpty, site != root {
             return site
         }
         return root
     }
 
+    /// v6.29: быстрый путь для главного потока — только известный из кэша
+    /// канонический ключ или дешёвый алиас бренда (O(1), без TrackerLookup и
+    /// без декодирования trackers.json). Промах RAM-кэша — nil, загрузка
+    /// уйдёт в фоновую задачу `image(for:)`.
     func cachedImage(for root: String) -> UIImage? {
         guard !root.isEmpty else { return nil }
-        let key = canonicalKey(for: root)
+        let key: String
+        if let cached = canonicalCache[root] {
+            key = cached
+        } else {
+            let fast = DomainIconStore.fastCanonicalDomain(for: root)
+            if fast != root { canonicalCache[root] = fast }
+            key = fast
+        }
         return cache.object(forKey: key as NSString)
     }
 
-    /// v6.20: канонический домен с кэшем — один раз на корень.
-    func canonicalKey(for root: String) -> String {
+    /// v6.29: канонический ключ с кэшем. Полное разрешение (TrackerLookup)
+    /// уходит в фоновую задачу — главный поток не ждёт декодирования
+    /// trackers.json и не парсит домены в кадре прокрутки.
+    func canonicalKeyAsync(for root: String) async -> String {
         if let cached = canonicalCache[root] { return cached }
-        let key = DomainIconStore.canonicalDomain(for: root)
-        canonicalCache[root] = key
-        return key
+        let fast = DomainIconStore.fastCanonicalDomain(for: root)
+        if fast != root {
+            canonicalCache[root] = fast
+            return fast
+        }
+        let resolved = await Task.detached(priority: .utility) {
+            DomainIconStore.canonicalDomain(for: root)
+        }.value
+        canonicalCache[root] = resolved
+        return resolved
     }
 
     private func acquireSlot() async {
@@ -223,9 +254,21 @@ final class DomainIconStore {
     }
 
     /// v6.20: тёплая загрузка иконки из prefetch коллекции — без ожидания.
+    /// v6.29: неизвестный корень разрешается в фоне (TrackerLookup не на main).
     func prefetch(for root: String) {
         guard !root.isEmpty else { return }
-        let key = canonicalKey(for: root)
+        if let key = canonicalCache[root] {
+            prefetchResolved(root: root, key: key)
+            return
+        }
+        Task.detached(priority: .utility) { [weak self] in
+            let key = DomainIconStore.canonicalDomain(for: root)
+            await self?.prefetchResolved(root: root, key: key)
+        }
+    }
+
+    private func prefetchResolved(root: String, key: String) {
+        canonicalCache[root] = key
         if cache.object(forKey: key as NSString) != nil { return }
         if isNegative(root: key) { return }
         if inFlight[key] != nil { return }
@@ -251,7 +294,7 @@ final class DomainIconStore {
 
     func image(for root: String) async -> UIImage? {
         guard !root.isEmpty else { return nil }
-        let key = canonicalKey(for: root)
+        let key = await canonicalKeyAsync(for: root)
         if let hit = cache.object(forKey: key as NSString) { return hit }
         if isNegative(root: key) { return nil }
         if let running = inFlight[key] { return await running.value }

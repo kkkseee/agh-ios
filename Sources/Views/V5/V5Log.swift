@@ -420,6 +420,22 @@ final class V5LogTickModel: ObservableObject {
     @Published var at: Date?
 }
 
+/// v6.29: «ворота» Live-цикла Журнала. Пока лента в прокрутке (палец или
+/// инерция), цикл опроса 2 с полностью спит: ничего не запрашивает и не
+/// публикует (`client.queryLog`, `nextdns.logs` и др.), поэтому тело экрана и
+/// лента не пересобираются под пальцем. После остановки — один тихий опрос.
+@MainActor
+final class V5LogLiveGate {
+    static let shared = V5LogLiveGate()
+    /// Идёт прокрутка ленты (палец или инерция).
+    var isScrolling = false
+    /// За время прокрутки был пропущен живой тик — после остановки нужен
+    /// один тихий опрос (и разовое обновление 10-секундных данных).
+    var tickPending = false
+
+    private init() {}
+}
+
 /// v5.2.8: что показывать в ленте — всё, только блокировки или только разрешённые.
 /// Один выбор вместо двух флагов: одновременно «блокировки» и «разрешённые»
 /// не имеют смысла, а третий чип в ряду быстрых фильтров должен быть
@@ -1035,6 +1051,9 @@ struct LogV5View: View {
     /// инерции, разморозка случится при переходе в `.idle`. Тап по пилюле
     /// работает сразу — он размораживает и уводит к верху.
     private func handleScrollPhase(_ active: Bool) {
+        // v6.29: Live-цикл (`.task(id: liveKey)`) читает эти ворота — пока
+        // идёт прокрутка, он не опрашивает и не публикует.
+        V5LogLiveGate.shared.isScrolling = active
         if isScrollingActive == active { return }
         isScrollingActive = active
         guard !active else { return }
@@ -1956,6 +1975,14 @@ struct LogV5View: View {
                         try? await Task.sleep(nanoseconds: 2_000_000_000)
                         if Task.isCancelled { break }
                         guard isLive, scenePhase == .active else { break }
+                        // v6.29: полная пауза Live-публикаций во время прокрутки —
+                        // ни опроса, ни @Published (тело экрана и ячейки не
+                        // пересобираются под пальцем). После остановки инерции
+                        // делает один тихий опрос.
+                        if V5LogLiveGate.shared.isScrolling {
+                            V5LogLiveGate.shared.tickPending = true
+                            continue
+                        }
                         await client.refreshQueryLogOnly()
                         // День «Сегодня» держим живым: новые записи дописываем
                         // к догруженному журналу дня, а не теряем их.
@@ -1963,10 +1990,14 @@ struct LogV5View: View {
                         await nextdns.refreshLogsLive()
                         // Соединения с улицы — раз в десять секунд: CGI роутера
                         // разбирает лог, дёргать его каждые две секунды незачем.
+                        // v6.29: после паузы на прокрутке — освежаем сразу.
                         tick += 1
-                        if tick % 5 == 0 {
+                        let pending = V5LogLiveGate.shared.tickPending
+                        if tick % 5 == 0 || pending {
+                            V5LogLiveGate.shared.tickPending = false
                             await client.loadStreetClients()
                             await client.refreshOnlineDevices()
+                            if pending { tick = 0 }
                         }
                         tickModel.at = Date()
                     }

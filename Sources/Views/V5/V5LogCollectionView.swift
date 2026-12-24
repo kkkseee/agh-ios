@@ -113,6 +113,9 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
     private var lastAppearanceToken = ""
     private var lastHighlightToken = 0
     private var lastPageTick = 0
+    /// v6.29: дешёвая подпись последних применённых props — если ключевые
+    /// поля не изменились, `update` выходит мгновенно.
+    private var lastUpdateSignature = ""
 
     /// v6.28: во время прокрутки пришедшие props и структурные снимки
     /// копятся и применяются сразу после остановки (без рывка «подтыкается»).
@@ -270,7 +273,42 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         observeTick(props.tick)
         lastStructural = structuralToken(props)
         applySnapshot(props: props)
+        // v6.29: стартовые подписи — первый update с теми же полями выйдет
+        // сразу, без лишнего reconfigure видимых ячеек.
+        let lm0 = props.loadMore
+        lastBadgeSignature = props.badgeSignature
+        lastAccent = props.accent
+        lastCounterToken = counterSignature(props)
+        lastEmptyToken = emptySignature(props)
+        lastFooterToken = footerSignature(lm0)
+        lastUpdateSignature = updateSignature(props)
         return cv
+    }
+
+    // MARK: v6.29: дешёвые подписи ключевых полей props
+
+    private func counterSignature(_ props: V5LogCollectionView) -> String {
+        "\(props.counterText)|\(props.sourceSummary)|\(props.isLive)"
+    }
+
+    private func emptySignature(_ props: V5LogCollectionView) -> String {
+        "\(props.emptyText)|\(props.canResetDevice)"
+    }
+
+    private func footerSignature(_ lm: V5LogLoadMoreModel) -> String {
+        "\(lm.title)|\(lm.icon)|\(lm.caption ?? "")|\(lm.disabled)|\(lm.manual)|\(lm.failed)|\(lm.isLoading)|\(lm.deviceDone)|\(lm.isEmpty)"
+    }
+
+    /// v6.29: всё, что видит лента: токен снимка, счётчик, источники, Live,
+    /// метки маршрута, вид/тема, подсветка, прокрутка к верху, пусто/сброс и
+    /// все поля низа ленты. Акцент проверяется отдельно (`Color`).
+    private func updateSignature(_ props: V5LogCollectionView) -> String {
+        let lm = props.loadMore
+        return props.token
+            + "|\(counterSignature(props))|\(emptySignature(props))|\(footerSignature(lm))"
+            + "|\(props.badgeSignature)|\(props.appearanceToken)"
+            + "|\(props.highlightToken)|\(props.scrollToTopToken)|\(props.scrollToTopAnimated ? 1 : 0)"
+            + "|\(lm.pageTick)"
     }
 
     private func structuralToken(_ props: V5LogCollectionView) -> String {
@@ -286,10 +324,18 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
 
     func update(props: V5LogCollectionView) {
         V5LogHitchMonitor.shared.mark("update")
+        let span = V5LogHitchMonitor.beginSpan("update")
+        defer { V5LogHitchMonitor.endSpan("update", start: span) }
         // v6.28: самая свежая модель всегда доступна новым ячейкам (cellProvider
         // читает self.props при обычной конфигурации), но структурные снимки
         // и restoreAnchor во время прокрутки не применяются — копим до остановки.
         self.props = props
+        // v6.29: дешёвая проверка равенства ключевых полей — если ничего
+        // реально не изменилось (живой тик без новых событий, пересборка
+        // тела от чужих @Published), мгновенно выходим: без applyUpdate,
+        // observeTick и пересчёта токенов.
+        let sig = updateSignature(props)
+        if sig == lastUpdateSignature && lastAccent == props.accent { return }
         observeTick(props.tick)
         if isScrolling {
             pendingProps = true
@@ -301,6 +347,11 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
     private func applyUpdate(props: V5LogCollectionView) {
         self.props = props
         observeTick(props.tick)
+        let span = V5LogHitchMonitor.beginSpan("applyUpdate")
+        defer {
+            V5LogHitchMonitor.endSpan("applyUpdate", start: span)
+            lastUpdateSignature = updateSignature(props)
+        }
 
         // v6.24: живой вид из редактора — перекраска видимых ячеек и шапок
         // без reloadData (только reconfigureItems/reconfigureSections).
@@ -340,16 +391,16 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         // `apply(false)` за обновление (без reloadData и без N применений).
         var toReconfigure: [V5LogItemID] = []
 
-        let counterToken = "\(props.counterText)|\(props.sourceSummary)|\(props.isLive)"
+        let counterToken = counterSignature(props)
         let counterChanged = counterToken != lastCounterToken
         if counterChanged { lastCounterToken = counterToken }
 
-        let emptyToken = "\(props.emptyText)|\(props.canResetDevice)"
+        let emptyToken = emptySignature(props)
         let emptyChanged = emptyToken != lastEmptyToken
         if emptyChanged { lastEmptyToken = emptyToken }
 
         let lm = props.loadMore
-        let footerToken = "\(lm.title)|\(lm.icon)|\(lm.caption ?? "")|\(lm.disabled)|\(lm.manual)|\(lm.failed)|\(lm.isLoading)|\(lm.deviceDone)|\(lm.isEmpty)"
+        let footerToken = footerSignature(lm)
         let footerChanged = footerToken != lastFooterToken
         if footerChanged { lastFooterToken = footerToken }
 
@@ -405,6 +456,9 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
     // MARK: v6.24: применение настроек вида без reloadData
 
     private func applyAppearance(_ props: V5LogCollectionView) {
+        V5LogHitchMonitor.shared.mark("appearance")
+        let span = V5LogHitchMonitor.beginSpan("applyAppearance")
+        defer { V5LogHitchMonitor.endSpan("applyAppearance", start: span) }
         let appearance = props.appearance
         currentAppearance = appearance
         palette = V5LogResolvedPalette(appearance: appearance)
@@ -492,6 +546,8 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
 
     private func restoreAnchor(_ anchor: V5LogAnchor) {
         V5LogHitchMonitor.shared.mark("restoreAnchor")
+        let span = V5LogHitchMonitor.beginSpan("restoreAnchor")
+        defer { V5LogHitchMonitor.endSpan("restoreAnchor", start: span) }
         collectionView.layoutIfNeeded()
         guard let ip = dataSource.indexPath(for: anchor.item),
               let attrs = collectionView.layoutAttributesForItem(at: ip) else { return }
@@ -508,6 +564,8 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
 
     private func applySnapshot(props: V5LogCollectionView) {
         V5LogHitchMonitor.shared.mark("applySnapshot")
+        let span = V5LogHitchMonitor.beginSpan("applySnapshot")
+        defer { V5LogHitchMonitor.endSpan("applySnapshot", start: span) }
         let anchor = !atTop ? captureAnchor() : nil
         let oldItems = currentItemSet
 
@@ -633,6 +691,8 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         let valid = candidates.filter { currentItemSet.contains($0) && seen.insert($0).inserted }
         guard !valid.isEmpty else { return }
         V5LogHitchMonitor.shared.mark("reconfigure")
+        let span = V5LogHitchMonitor.beginSpan("reconfigure")
+        defer { V5LogHitchMonitor.endSpan("reconfigure", start: span) }
         var snap = snapshot
         snap.reconfigureItems(valid)
         snapshot = snap
@@ -655,6 +715,8 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
     private func configureEntry(cell: V5LogEntryCell, item: V5LogItemID) {
         guard let props, let row = rowMap[item] else { return }
         V5LogHitchMonitor.shared.mark("cellConfigure")
+        let span = V5LogHitchMonitor.beginSpan("cellConfigure")
+        defer { V5LogHitchMonitor.endSpan("cellConfigure", start: span) }
         // v6.28: метка маршрута (текст + цвет) разбирается один раз на ключ
         // домена до смены badgeSignature — без Color→UIColor на каждую ячейку.
         let badgeKey = (row.source == "NextDNS" ? "n|" : "r|") + row.routeKey
@@ -803,6 +865,8 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
     private func setScrolling(_ active: Bool) {
         guard isScrolling != active else { return }
         isScrolling = active
+        // v6.29: синхронно сообщаем Live-циклу (он спит, пока идёт прокрутка).
+        V5LogLiveGate.shared.isScrolling = active
         V5LogHitchMonitor.shared.mark("scrollPhase")
         // v6.28: не мутируем @State экрана синхронно внутри делегата UIKit
         // (это давало рывок на старте свайпа) — только со следующим витком

@@ -990,8 +990,11 @@ final class V5LogResolvedPalette {
     }
 
     /// Цвет избранного домена — словарь по lowercase, без линейного поиска.
+    /// v6.29: пустой список — сразу nil без обрезки/нижнего регистра.
     func favorite(for domain: String) -> V5LogRGB? {
-        favorites[domain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
+        guard !favorites.isEmpty else { return nil }
+        if let exact = favorites[domain] { return exact }
+        return favorites[domain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
     }
 
     /// Цвет маршрута по метке («DIRECT», «С улицы»…): точное совпадение,

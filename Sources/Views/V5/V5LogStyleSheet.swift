@@ -709,7 +709,7 @@ struct V5LogStyleSheet: View {
 
         case "showHitchLogger":
             toggleControl("Монитор фризов (120 Гц)",
-                          caption: "В левом нижнем углу Журнала — чип «120Hz · N фризов · макс мс»: кадры дольше 10.5 мс (бюджет 120 Гц = 8.33 мс) записываются в кольцевой буфер с причиной (update, applySnapshot, derive, cellConfigure, reconfigure, scrollPhase, restoreAnchor, icon). По тапу — список последних фризов и кнопки «Сбросить» / «Скопировать отчёт». Выключено — CADisplayLink не создаётся (нулевая нагрузка).",
+                          caption: "В левом нижнем углу Журнала — чип «120Hz · N фризов · макс мс»: кадры дольше 10.5 мс (бюджет 120 Гц = 8.33 мс) записываются в кольцевой буфер с причиной и точной длительностью самой тяжёлой фазы (update, applyUpdate, applySnapshot, reconfigure, restoreAnchor, cellConfigure, iconLookup, derive, applyAppearance) — например «50.0 мс applySnapshot (31.4 мс)». В отчёте — последние фризы и топ-5 самых тяжёлых фаз. Чип обновляется не чаще раза в секунду и не мешает прокрутке. По тапу — список фризов и кнопки «Сбросить» / «Скопировать отчёт». Выключено — CADisplayLink не создаётся (нулевая нагрузка).",
                           keyPath: \.showHitchLogger)
 
         case "hapticsEnabled":

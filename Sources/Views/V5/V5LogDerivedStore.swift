@@ -433,8 +433,11 @@ final class V5LogDerivedStore: ObservableObject {
         // v6.28: фоновая сборка — приоритет `.utility`, чтобы не конкурировать
         // с главным потоком и жестами прокрутки 120 Гц.
         buildTask = Task.detached(priority: .utility) { [weak self] in
+            // v6.29: замер фоновой сборки — точные миллисекунды в отчёте монитора.
+            let span = V5LogHitchMonitor.beginSpan("derive")
             var cache = cacheCopy
             let out = V5LogDeriver.derive(input: input, rowCache: &cache)
+            V5LogHitchMonitor.endSpan("derive", start: span)
             if Task.isCancelled { return }
             let finalCache = cache
             await MainActor.run { [weak self] in
