@@ -431,6 +431,11 @@ final class V5LogEntryCell: UICollectionViewListCell {
                                   withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium))
         globeView.tintColor = .secondaryLabel
         globeView.contentMode = .scaleAspectFit
+        // v6.31: глобус никогда не скрывается через isHidden — только alpha
+        // (GPU-свойство, 0 пересчётов Auto Layout). Размер задан констрейнтами
+        // 15×15 и от видимости не зависит.
+        globeView.isHidden = false
+        globeView.alpha = 1
         iconFill.addSubview(globeView)
 
         iconWidth = iconBackground.widthAnchor.constraint(equalToConstant: 30)
@@ -865,6 +870,15 @@ final class V5LogEntryCell: UICollectionViewListCell {
 
     // MARK: Иконка домена
 
+    /// v6.31: показать/скрыть глобус-заглушку через `alpha` (GPU), а не
+    /// `isHidden` (переключал бы layout вложенного `iconFill` на каждом кадре
+    /// докачки иконок во время прокрутки).
+    @inline(__always)
+    private func setGlobeVisible(_ visible: Bool) {
+        let target: CGFloat = visible ? 1 : 0
+        if globeView.alpha != target { globeView.alpha = target }
+    }
+
     private func applyIcon(root: String) {
         if root == iconRoot { return }
         // v6.29: замер поиска иконки (RAM-кэш O(1), без TrackerLookup/диска на main).
@@ -875,16 +889,16 @@ final class V5LogEntryCell: UICollectionViewListCell {
         iconRoot = root
         if root.isEmpty {
             if iconView.image != nil { iconView.image = nil }
-            v5SetHidden(globeView, false)
+            setGlobeVisible(true)
             return
         }
         if let cached = DomainIconStore.shared.cachedImage(for: root) {
             if iconView.image !== cached { iconView.image = cached }
-            v5SetHidden(globeView, true)
+            setGlobeVisible(false)
             return
         }
         if iconView.image != nil { iconView.image = nil }
-        v5SetHidden(globeView, false)
+        setGlobeVisible(true)
         iconTask = Task { [weak self] in
             let image = await DomainIconStore.shared.image(for: root)
             guard !Task.isCancelled else { return }
@@ -892,7 +906,7 @@ final class V5LogEntryCell: UICollectionViewListCell {
             if let image {
                 V5LogHitchMonitor.shared.mark("icon")
                 self.iconView.image = image
-                v5SetHidden(self.globeView, true)
+                self.setGlobeVisible(false)
             }
         }
     }
@@ -903,7 +917,7 @@ final class V5LogEntryCell: UICollectionViewListCell {
         iconTask = nil
         iconRoot = ""
         iconView.image = nil
-        v5SetHidden(globeView, false)
+        setGlobeVisible(true)
         onDevice = nil
         v5SetHidden(separator, false)
         v5SetHidden(rowFillView, true)
@@ -924,6 +938,10 @@ final class V5LogEntryCell: UICollectionViewListCell {
               appearance.domainLines == .one,
               !appearance.wideDomainLayout,
               !layoutSignature.isEmpty else {
+            // v6.31: спан только вокруг реального вызова super (2 строки/
+            // wide/без вида), а не на каждом попадании в кэш.
+            let span = V5LogHitchMonitor.beginSpan("preferredLayout")
+            defer { V5LogHitchMonitor.endSpan("preferredLayout", start: span) }
             return super.preferredLayoutAttributesFitting(layoutAttributes)
         }
         let width = layoutAttributes.size.width
@@ -933,7 +951,10 @@ final class V5LogEntryCell: UICollectionViewListCell {
             attrs.frame.size.height = cached
             return attrs
         }
+        // v6.31: промах кэша — единственный тяжёлый Auto Layout расчёт здесь.
+        let span = V5LogHitchMonitor.beginSpan("preferredLayout")
         let attrs = super.preferredLayoutAttributesFitting(layoutAttributes)
+        V5LogHitchMonitor.endSpan("preferredLayout", start: span)
         if Self.heightCache.count > 512 { Self.heightCache.removeAll(keepingCapacity: true) }
         Self.heightCache[key] = attrs.frame.size.height
         return attrs

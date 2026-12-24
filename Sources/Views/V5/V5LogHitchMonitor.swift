@@ -155,6 +155,9 @@ final class V5LogHitchMonitor: NSObject, ObservableObject {
 
     /// Порог фриза: 10.5 мс (бюджет 120 Гц — 8.33 мс, 60 Гц — 16.6 мс).
     static let thresholdMs: Double = 10.5
+    /// v6.31: порог «реального» пропущенного кадра — больше 20 мс
+    /// (штатные 80 Гц = 12.5 мс так не считаются).
+    static let severeThresholdMs: Double = 20.0
     private static let capacity = 30
 
     /// v6.29: единственный `@Published` — тик отрисовки чипа и листа. Меняется
@@ -164,6 +167,8 @@ final class V5LogHitchMonitor: NSObject, ObservableObject {
     // Рабочие значения (меняются без @Published — копятся до отрисовки).
     private(set) var samples: [V5LogHitchSample] = []
     private(set) var totalCount = 0
+    /// v6.31: сколько кадров дольше 20 мс (реальные пропущенные кадры).
+    private(set) var severeCount = 0
     private(set) var maxMs: Double = 0
     /// Фактическая частота кадров (120 / 90 / 60 Гц) — для подписи чипа.
     private(set) var averageHz: Int = 120
@@ -239,6 +244,7 @@ final class V5LogHitchMonitor: NSObject, ObservableObject {
     func reset() {
         samples.removeAll()
         totalCount = 0
+        severeCount = 0
         maxMs = 0
         averageHz = 120
         frameCount = 0
@@ -288,6 +294,7 @@ final class V5LogHitchMonitor: NSObject, ObservableObject {
             samples.append(sample)
             if samples.count > Self.capacity { samples.removeFirst(samples.count - Self.capacity) }
             totalCount += 1
+            if ms > Self.severeThresholdMs { severeCount += 1 }
             if ms > maxMs { maxMs = ms }
             dirty = true
         }
@@ -319,9 +326,10 @@ final class V5LogHitchMonitor: NSObject, ObservableObject {
     var report: String {
         let df = Self.timeFormatter
         var lines: [String] = []
-        lines.append("Монитор фризов AdGuard Home Manager 6.30")
+        lines.append("Монитор фризов AdGuard Home Manager 6.31")
         lines.append("Порог: > \(String(format: "%.1f", Self.thresholdMs)) мс (бюджет 120 Гц = 8.33 мс)")
         lines.append("Всего фризов: \(totalCount), максимум: \(String(format: "%.1f", maxMs)) мс")
+        lines.append("> 20 мс: \(severeCount) (реальных фризов)")
         if samples.isEmpty {
             lines.append("Фризов нет.")
         } else {

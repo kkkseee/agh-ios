@@ -1112,6 +1112,12 @@ struct LogV5View: View {
         // v6.29: Live-цикл (`.task(id: liveKey)`) читает эти ворота — пока
         // идёт прокрутка, он не опрашивает и не публикует.
         V5LogLiveGate.shared.isScrolling = active
+        // v6.31: прокрутка остановилась — одна публикация накопленных меток
+        // маршрута в `@Published routeMatches` (во время свайпа они копились
+        // в `AGHClient.deferredRouteUpdates`).
+        if !active {
+            client.flushDeferredRouteMatches()
+        }
         if isScrollingActive == active { return }
         isScrollingActive = active
         guard !active else {
@@ -1122,6 +1128,7 @@ struct LogV5View: View {
             derivedDebounce = nil
             return
         }
+        // v6.31: `flushDeferredRouteMatches()` уже вызван выше до guard.
         // v6.30: пока листали, пересчёт откладывался — запускаем один раз.
         if derivedPending {
             derivedPending = false

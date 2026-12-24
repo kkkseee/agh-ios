@@ -132,6 +132,11 @@ final class AGHClient: ObservableObject {
     private var routeMapLoadedAt: [String: Date] = [:]
     /// Какие домены уже в запросе — чтобы не дублировать загрузку с двух экранов.
     private var routeMapInFlight: Set<String> = []
+    /// v6.31: пауза публикации меток маршрута во время прокрутки ленты.
+    /// Пока `V5LogLiveGate.shared.isScrolling == true`, новые метки копятся
+    /// здесь и попадают в `@Published routeMatches` одной публикацией после
+    /// остановки (`flushDeferredRouteMatches()`).
+    private var deferredRouteUpdates: [String: RouteMatch] = [:]
     /// Ответ route_map живёт минуту: узел может смениться, а IP МТС — тем более.
     static let routeMapTTL: TimeInterval = 60
     /// v6.8: пакетной метке маршрута в журнале (без замера exit-IP) хватает 5 минут.
@@ -1059,8 +1064,37 @@ final class AGHClient: ObservableObject {
 
     /// v6.14: одна публикация на пачку доменов — вместо десятков
     /// `objectWillChange` на каждую строку ответа.
+    /// v6.31: во время прокрутки ленты публикации НЕ происходит — метки
+    /// копятся в `deferredRouteUpdates` и уходят одной публикацией после
+    /// остановки (`flushDeferredRouteMatches()`). Это не даёт `@Published
+    /// routeMatches` пересобирать `LogV5View.body` прямо во время инерции.
     private func publishRouteMatches(_ updates: [String: RouteMatch]) {
         guard !updates.isEmpty else { return }
+        if V5LogLiveGate.shared.isScrolling {
+            deferredRouteUpdates.merge(updates) { _, new in new }
+            return
+        }
+        var all = deferredRouteUpdates
+        deferredRouteUpdates.removeAll(keepingCapacity: true)
+        all.merge(updates) { _, new in new }
+        publishRouteMatchesNow(all)
+    }
+
+    /// v6.31: прокрутка остановилась — одна публикация всех накопленных
+    /// меток маршрута в `@Published routeMatches` за весь свайп.
+    func flushDeferredRouteMatches() {
+        guard !deferredRouteUpdates.isEmpty else { return }
+        if V5LogLiveGate.shared.isScrolling { return }
+        let updates = deferredRouteUpdates
+        deferredRouteUpdates.removeAll(keepingCapacity: true)
+        publishRouteMatchesNow(updates)
+    }
+
+    /// v6.31: фактическая публикация (одна на пачку) + спан `routePublish`.
+    private func publishRouteMatchesNow(_ updates: [String: RouteMatch]) {
+        guard !updates.isEmpty else { return }
+        let span = V5LogHitchMonitor.beginSpan("routePublish")
+        defer { V5LogHitchMonitor.endSpan("routePublish", start: span) }
         var merged = routeMatches
         merged.merge(updates) { _, new in new }
         // v6.17: пачка меток — без анимации сдвига ленты.
