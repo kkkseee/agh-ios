@@ -181,11 +181,19 @@ final class V5LogSpanRecorder: @unchecked Sendable {
     func reasonSummary(limit: Int = 6) -> [(tag: String, count: Int)] {
         lock.lock()
         defer { lock.unlock() }
-        return totalReasons
-            .map { (tag: $0.key, count: $0.value) }
-            .sorted { $0.count == $1.count ? $0.tag < $1.tag : $0.count > $1.count }
-            .prefix(limit)
-            .map { $0 }
+        // v6.33: явными шагами — цепочка map/sorted/prefix/map не проходит
+        // type-check в reasonable time на Xcode 26.
+        var rows: [(tag: String, count: Int)] = []
+        rows.reserveCapacity(totalReasons.count)
+        for (tag, count) in totalReasons {
+            rows.append((tag: tag, count: count))
+        }
+        rows.sort { (a, b) -> Bool in
+            if a.count != b.count { return a.count > b.count }
+            return a.tag < b.tag
+        }
+        if rows.count > limit { rows.removeLast(rows.count - limit) }
+        return rows
     }
 
     /// v6.32: текущее число пересборок `LogV5View.body`.
@@ -500,6 +508,8 @@ final class V5LogHitchMonitor: NSObject, ObservableObject {
             let records = V5LogSpanRecorder.shared.mainSpans(from: prev, to: now)
             let span = records.max { $0.ms < $1.ms }
             let spans = records.map { "\($0.name):\(String(format: "%.1f", $0.ms))" }
+            let reasons: [String] = bodyDelta > 0
+                ? V5LogSpanRecorder.shared.bodyReasons(from: prev, to: now) : []
             let sample = V5LogHitchSample(date: Date(), ms: ms,
                                           spanName: span?.name ?? "frame",
                                           spanMs: span?.ms,
@@ -509,9 +519,7 @@ final class V5LogHitchMonitor: NSObject, ObservableObject {
                                           offsetY: y,
                                           hz: frameHz,
                                           bodyDelta: bodyDelta,
-                                          bodyReasons: bodyDelta > 0
-                                              ? V5LogSpanRecorder.shared.bodyReasons(from: prev, to: now)
-                                              : [],
+                                          bodyReasons: reasons,
                                           isJump: isJump)
             samples.append(sample)
             if samples.count > Self.capacity { samples.removeFirst(samples.count - Self.capacity) }
@@ -568,8 +576,14 @@ final class V5LogHitchMonitor: NSObject, ObservableObject {
         // v6.33: рядом с числом пересборок — кто их заказал (сводка по причинам).
         let bodyCount = V5LogSpanRecorder.shared.bodyCountSnapshot()
         let sources = V5LogSpanRecorder.shared.reasonSummary(limit: 6)
-        let sourcesText = sources.isEmpty ? ""
-            : " · источники: " + sources.map { "\($0.tag):\($0.count)" }.joined(separator: " ")
+        var sourcesText = ""
+        if !sources.isEmpty {
+            var parts: [String] = []
+            for item in sources {
+                parts.append("\(item.tag):\(item.count)")
+            }
+            sourcesText = " · источники: " + parts.joined(separator: " ")
+        }
         lines.append("Пересборок LogV5View.body: \(bodyCount)\(sourcesText)")
         lines.append("Порог: > \(String(format: "%.1f", Self.thresholdMs)) мс (бюджет 120 Гц = 8.33 мс)")
         lines.append("Всего фризов: \(totalCount), максимум: \(String(format: "%.1f", maxMs)) мс")
