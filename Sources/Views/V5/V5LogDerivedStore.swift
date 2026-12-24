@@ -66,7 +66,10 @@ enum V5LogDeriver {
         let q = input.search.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         var filtered: [V5MergedRow] = []
         filtered.reserveCapacity(all.count)
-        for row in all {
+        for (n, row) in all.enumerated() {
+            // v6.28: отмена сборки (пришёл новый вход) — выходим без
+            // перезаписи свежего снимка (стор проверит Task.isCancelled).
+            if n & 1023 == 0 && Task.isCancelled { return out }
             if let picked, row.deviceID != picked.id { continue }
             if !input.logFilter.matches(row) { continue }
             if !q.isEmpty {
@@ -112,7 +115,8 @@ enum V5LogDeriver {
             sections.append(V5LogDaySection(id: stamp, day: currentDay, rows: currentRows))
             currentRows = []
         }
-        for row in limited {
+        for (n, row) in limited.enumerated() {
+            if n & 1023 == 0 && Task.isCancelled { return out }
             if let date = row.date {
                 let day = cal.startOfDay(for: date)
                 if !hasCurrent || currentDay != day {
@@ -130,7 +134,8 @@ enum V5LogDeriver {
         //    строк, а не на каждый пересчёт body.
         var seen = Set<String>()
         var domains: [String] = []
-        for row in limited where row.source != "NextDNS" {
+        for (n, row) in limited.enumerated() where row.source != "NextDNS" {
+            if n & 1023 == 0 && Task.isCancelled { return out }
             let d = row.routeKey.isEmpty ? routeDomainKey(row.domain) : row.routeKey
             guard !d.isEmpty else { continue }
             if seen.insert(d).inserted { domains.append(d) }
@@ -206,6 +211,7 @@ extension V5LogDeriver {
         // своей небольшой корзины, а не по всей ленте (16 000+ строк).
         var buckets: [BucketKey: [Int]] = [:]
         for (i, row) in rows.enumerated() {
+            if i & 1023 == 0 && Task.isCancelled { return rows }
             guard row.connection == nil, row.date != nil,
                   let qt = row.qtype?.uppercased(), dnsTypes.contains(qt) else { continue }
             let key = BucketKey(domain: row.domain.lowercased(),
@@ -218,9 +224,14 @@ extension V5LogDeriver {
 
         var consumed = Set<Int>()
         var mergedInto: [Int: [Int]] = [:]   // основная строка → поглощённые
+        var bucketNo = 0
         for (_, indices) in buckets {
-            // Лента отсортирована от свежих к старым: индекс меньше — новее.
+            bucketNo += 1
+            if bucketNo & 255 == 0 && Task.isCancelled { return rows }
+            // Лента отсортирована от свежих к старым: индекс меньше — новее,
+            // поэтому внутри корзины даты идут не возрастая.
             for i in indices where !consumed.contains(i) {
+                if i & 1023 == 0 && Task.isCancelled { return rows }
                 let anchor = rows[i]
                 guard let anchorDate = anchor.date,
                       let anchorType = anchor.qtype?.uppercased() else { continue }
@@ -231,7 +242,11 @@ extension V5LogDeriver {
                     let other = rows[j]
                     guard let t = other.qtype?.uppercased(), t != anchorType,
                           let od = other.date else { continue }
-                    let delta = abs(od.timeIntervalSince1970 - anchorTs)
+                    let odTs = od.timeIntervalSince1970
+                    // v6.28: ранний break — строки старше (в корзине тоже
+                    // свежие→старые); дальше разница только растёт.
+                    if anchorTs - odTs > 3.0 { break }
+                    let delta = abs(odTs - anchorTs)
                     guard delta <= 3.0 else { continue }
                     if let cur = best[t], cur.delta <= delta { continue }
                     best[t] = (j, delta)
@@ -280,7 +295,10 @@ extension V5LogDeriver {
                 row.mergedDnsDetails = details
                 // Пинг строки — максимальный: медленный запрос не спрятать
                 // за быстрым кэш-ответом.
-                if let maxElapsed { row.elapsedValue = maxElapsed }
+                if let maxElapsed {
+                    row.elapsedValue = maxElapsed
+                    row.elapsedText = V5MergedRow.formatElapsed(maxElapsed)
+                }
             }
             out.append(row)
         }
@@ -293,30 +311,58 @@ extension V5LogDeriver {
     /// подпись `:443` и само соединение — для карточки подробностей.
     static func mergeDnsTCP(_ rows: [V5MergedRow]) -> [V5MergedRow] {
         let dnsTypes: Set<String> = ["A", "AAAA", "HTTPS"]
-        // Первый проход: для каждой DNS-строки ищем ближайшее TCP :443
+        struct BucketKey: Hashable {
+            let domain: String
+            let device: String
+        }
+        // v6.28: O(N) вместо O(N²) — DNS-строки и TCP :443 группируются в
+        // корзины по (домен в нижнем регистре, deviceID), партнёр ищется
+        // только внутри своей небольшой корзины (а не по всей ленте 16 000+).
+        var dnsBuckets: [BucketKey: [Int]] = [:]
+        var tcpBuckets: [BucketKey: [Int]] = [:]
+        for (i, row) in rows.enumerated() {
+            if i & 1023 == 0 && Task.isCancelled { return rows }
+            let key = BucketKey(domain: row.domain.lowercased(), device: row.deviceID)
+            if row.connection == nil {
+                guard let qt = row.qtype?.uppercased(), dnsTypes.contains(qt),
+                      row.date != nil else { continue }
+                dnsBuckets[key, default: []].append(i)
+            } else if let conn = row.connection, tcp443Port(conn) != nil, row.date != nil {
+                tcpBuckets[key, default: []].append(i)
+            }
+        }
+        // Второй проход: для каждой DNS-строки ищем ближайшее TCP :443
         // того же домена и устройства в окне 3 с (один к одному).
         var partner = [Int: Int]()      // индекс DNS-строки → индекс TCP-строки
         var used = Set<Int>()
-        for i in rows.indices {
-            let row = rows[i]
-            guard row.connection == nil,
-                  let qt = row.qtype?.uppercased(), dnsTypes.contains(qt),
-                  let date = row.date else { continue }
-            let ts = date.timeIntervalSince1970
-            var best: (idx: Int, delta: Double)? = nil
-            for j in rows.indices where j != i && !used.contains(j) {
-                let other = rows[j]
-                guard let conn = other.connection, tcp443Port(conn) != nil,
-                      other.deviceID == row.deviceID,
-                      other.domain.lowercased() == row.domain.lowercased(),
-                      let od = other.date else { continue }
-                let delta = abs(od.timeIntervalSince1970 - ts)
-                guard delta <= 3.0 else { continue }
-                if best == nil || delta < best!.delta { best = (j, delta) }
-            }
-            if let best {
-                partner[i] = best.idx
-                used.insert(best.idx)
+        var bucketNo = 0
+        for (key, dnsIndices) in dnsBuckets {
+            guard let tcpIndices = tcpBuckets[key], !tcpIndices.isEmpty else { continue }
+            bucketNo += 1
+            if bucketNo & 255 == 0 && Task.isCancelled { return rows }
+            // Оба массива отсортированы от свежих к старым (индекс меньше — новее).
+            for i in dnsIndices {
+                if i & 1023 == 0 && Task.isCancelled { return rows }
+                guard let date = rows[i].date else { continue }
+                let ts = date.timeIntervalSince1970
+                var best: (idx: Int, delta: Double)? = nil
+                for j in tcpIndices {
+                    if used.contains(j) { continue }
+                    guard let od = rows[j].date else { continue }
+                    let odTs = od.timeIntervalSince1970
+                    let delta = abs(odTs - ts)
+                    if delta > 3.0 {
+                        // Корзина отсортирована от свежих к старым: этот TCP
+                        // уже старше окна 3 с — все следующие ещё старше.
+                        if odTs < ts - 3.0 { break }
+                        continue
+                    }
+                    if best == nil || delta < best!.delta { best = (j, delta) }
+                }
+                if let best {
+                    partner[i] = best.idx
+                    used.insert(best.idx)
+                }
             }
         }
         // Второй проход: DNS-строка остаётся одна со склеенной подписью,
@@ -384,13 +430,16 @@ final class V5LogDerivedStore: ObservableObject {
         let gen = generation
         let cacheCopy = rowCache
         buildTask?.cancel()
-        buildTask = Task.detached(priority: .userInitiated) { [weak self] in
+        // v6.28: фоновая сборка — приоритет `.utility`, чтобы не конкурировать
+        // с главным потоком и жестами прокрутки 120 Гц.
+        buildTask = Task.detached(priority: .utility) { [weak self] in
             var cache = cacheCopy
             let out = V5LogDeriver.derive(input: input, rowCache: &cache)
             if Task.isCancelled { return }
             let finalCache = cache
             await MainActor.run { [weak self] in
                 guard let self, self.generation == gen else { return }
+                V5LogHitchMonitor.shared.mark("derive")
                 self.rowCache = finalCache
                 self.snapshot = out
             }

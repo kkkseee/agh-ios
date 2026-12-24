@@ -78,6 +78,9 @@ struct V5MergedRow: Identifiable, Equatable {
     /// (строки кэшируются), а не в `V5LogRowContent.body`.
     var timeWithDate: String = ""
     var elapsedValue: Double? = nil
+    /// v6.28: готовая подпись пинга («0.8 мс», «14 мс»…) — считается один раз
+    /// при сборке строки, а не `String(format:)` в каждой ячейке при реюзе.
+    var elapsedText: String? = nil
     var routeKey: String = ""
     /// v6.20: корень домена для иконки (eTLD+1) — считается один раз при сборке
     /// строки в фоне, чтобы UIKit-ячейка не разбирала URL на каждом показе.
@@ -110,6 +113,7 @@ extension V5MergedRow {
     mutating func prepareDerived() {
         timeWithDate = Self.makeTimeWithDate(date, fallback: time)
         elapsedValue = Self.parseElapsedValue(elapsed)
+        elapsedText = elapsedValue.map { Self.formatElapsed($0) }
         routeKey = routeDomainKey(domain)
         iconRoot = DomainRoot.of(domain)
     }
@@ -482,10 +486,15 @@ struct LogV5View: View {
     /// и догружает журнал AdGuard Home с роутера.
     @State private var visibleLimit = 400
     @State private var activeSheet: V5LogSheet?
-    @StateObject private var tickModel = V5LogTickModel()
+    /// v6.28: `@State`, а не `@StateObject`: живые 2 с тикают только в Combine
+    /// (UIKit-лента `observeTick` и счётчик fallback-ленты `V5LogCounterRow`),
+    /// а `LogV5View.body` больше НЕ подписан на `objectWillChange` каждые 2 с.
+    @State private var tickModel = V5LogTickModel()
     /// v6.20: производные данные собираются в фоне (`Task.detached`) — в `body`
     /// больше нет синхронного `rebuildDerived` на 16 000+ записей.
     @StateObject private var feedStore = V5LogDerivedStore()
+    /// v6.28: монитор фризов — лист с последними фризами.
+    @State private var showHitchSheet = false
     /// Автодогрузка истории: сколько страниц подряд пришло без единой новой
     /// строки для текущего вида. Три такие страницы — пауза до ручного тапа.
     @State private var emptyAutoPages = 0
@@ -1202,7 +1211,16 @@ struct LogV5View: View {
                             : "Показать кнопки Журнала")
     }
 
-    /// v6.24: маршруты для редактора вида — базовые + встретившиеся в ленте.
+    /// v6.28: компактный чип монитора фризов — «120Hz · 2 фриза · 18 мс».
+    /// Тап открывает лист с последними фризами и причиной.
+    private var hitchMonitorChip: some View {
+        V5LogHitchChip(accent: accent) {
+            if appearance.hapticsEnabled { Haptics.tap() }
+            showHitchSheet = true
+        }
+    }
+
+    /// v6.25: маршруты для редактора вида — базовые + встретившиеся в ленте.
     private var styleRouteLabels: [String] {
         var seen = Set<String>()
         var out: [String] = []
@@ -1768,9 +1786,23 @@ struct LogV5View: View {
                     // v6.26: во время прокрутки стек плавно прячется (тумблер
                     // `hideFloatingStackOnScroll`, по умолчанию включён).
                     floatingStack
+                        // v6.28: стек с тенями — один композитный слой; при скрытии
+                        // на старте драга прячем мгновенно (без анимации opacity
+                        // поверх динамических теней), показываем плавно.
+                        .compositingGroup()
                         .opacity(floatingStackHiddenByScroll ? 0 : 1)
                         .allowsHitTesting(!floatingStackHiddenByScroll)
-                        .animation(appearance.uiAnimation, value: floatingStackHiddenByScroll)
+                        .animation(floatingStackHiddenByScroll ? nil : appearance.uiAnimation,
+                                   value: floatingStackHiddenByScroll)
+                }
+                // v6.28: чип монитора фризов (CADisplayLink 120 Гц) — левый
+                // нижний угол над таббаром, не перекрывает время и правые кнопки.
+                .overlay(alignment: .bottomLeading) {
+                    if appearance.showHitchLogger {
+                        hitchMonitorChip
+                            .padding(.leading, 14)
+                            .padding(.bottom, 10)
+                    }
                 }
                 .miniPlayerInset()
                 .glassListBackground()
@@ -2030,6 +2062,20 @@ struct LogV5View: View {
         .animation(appearance.uiAnimation, value: headerCollapsed)
         .onChange(of: appearance.showFloatingStackToggle) { _, on in
             if !on { floatingStackCollapsed = false }
+        }
+        // v6.28: монитор фризов включается/выключается тумблером и живёт,
+        // пока открыт Журнал; выключен — не создаётся CADisplayLink вообще.
+        .onAppear {
+            if appearance.showHitchLogger { V5LogHitchMonitor.shared.start() }
+        }
+        .onDisappear {
+            V5LogHitchMonitor.shared.stop()
+        }
+        .onChange(of: appearance.showHitchLogger) { _, on in
+            if on { V5LogHitchMonitor.shared.start() } else { V5LogHitchMonitor.shared.stop() }
+        }
+        .sheet(isPresented: $showHitchSheet) {
+            V5LogHitchSheet(accent: accent)
         }
         // v6.25: собственный центрированный диалог подтверждения отключения
         // интернета — вместо системного `.confirmationDialog` (в iOS 27 он

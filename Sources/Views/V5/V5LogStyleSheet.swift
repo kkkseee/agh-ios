@@ -114,6 +114,7 @@ struct V5LogStyleSheet: View {
             StyleControl(id: "mergeDnsAndTcp", title: "Склеивать DNS и TCP :443", keywords: "склейка dns tcp 443 a aaaa https одна строка домен соединение"),
             StyleControl(id: "mergeDnsTypes", title: "Склеивать A и HTTPS", keywords: "склейка a aaaa https запись пара домен одна строка пинг максимальный"),
             StyleControl(id: "showFloatingStackToggle", title: "Кнопка скрытия правых кнопок", keywords: "плавающие кнопки стек свернуть скрыть кружок ellipsis точки"),
+            StyleControl(id: "showHitchLogger", title: "Монитор фризов (120 Гц)", keywords: "монитор фризов 120 гц лаги прокрутка кадры hitch logger отчёт"),
             StyleControl(id: "hapticsEnabled", title: "Haptic (тактильный отклик)", keywords: "haptic вибрация отклик тактильный"),
             StyleControl(id: "animationStyle", title: "Стиль анимации", keywords: "анимация плавная мгновенная без анимаций"),
         ]),
@@ -705,6 +706,11 @@ struct V5LogStyleSheet: View {
             toggleControl("Кнопка скрытия правых кнопок",
                           caption: "Кружок «•••» в правом плавающем стеке: тап сворачивает «↑ N новых», «Свернуть / Показать» и «Дата» в один маленький кружок с бейджем новых запросов; повторный тап разворачивает. Выключено — три кнопки видны всегда.",
                           keyPath: \.showFloatingStackToggle)
+
+        case "showHitchLogger":
+            toggleControl("Монитор фризов (120 Гц)",
+                          caption: "В левом нижнем углу Журнала — чип «120Hz · N фризов · макс мс»: кадры дольше 10.5 мс (бюджет 120 Гц = 8.33 мс) записываются в кольцевой буфер с причиной (update, applySnapshot, derive, cellConfigure, reconfigure, scrollPhase, restoreAnchor, icon). По тапу — список последних фризов и кнопки «Сбросить» / «Скопировать отчёт». Выключено — CADisplayLink не создаётся (нулевая нагрузка).",
+                          keyPath: \.showHitchLogger)
 
         case "hapticsEnabled":
             toggleControl("Haptic (тактильный отклик)",

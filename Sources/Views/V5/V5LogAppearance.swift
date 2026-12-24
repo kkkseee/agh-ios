@@ -438,6 +438,11 @@ struct V5LogAppearance: Codable, Equatable {
     var mergeDnsTypes: Bool = false
     /// v6.26: прятать правый плавающий стек кнопок во время прокрутки.
     var hideFloatingStackOnScroll: Bool = true
+    /// v6.28: лёгкий монитор фризов (CADisplayLink, бюджет 120 Гц = 8.33 мс) —
+    /// компактный чип в левом нижнем углу Журнала со счётчиком фризов и
+    /// максимальным кадром; по тапу — список последних фризов с причиной.
+    /// По умолчанию выключен — нулевая нагрузка.
+    var showHitchLogger: Bool = false
     /// v6.24: устаревшее — автоскрытие шапки при скролле убрано в 6.25
     /// (шапка сворачивается только кнопкой «Свернуть / Показать»). Поле
     /// оставлено для обратной совместимости старых JSON.
@@ -714,6 +719,8 @@ extension V5LogAppearance {
         case mergeDnsAndTcp, hideFloatingStackOnScroll
         // v6.27
         case mergeDnsTypes
+        // v6.28
+        case showHitchLogger
     }
 
     init(from decoder: Decoder) throws {
@@ -769,6 +776,9 @@ extension V5LogAppearance {
         hideFloatingStackOnScroll = try c.decodeIfPresent(Bool.self, forKey: .hideFloatingStackOnScroll) ?? d.hideFloatingStackOnScroll
         // v6.27: стили 6.24–6.26 без этого поля читаются с дефолтом false.
         mergeDnsTypes = try c.decodeIfPresent(Bool.self, forKey: .mergeDnsTypes) ?? d.mergeDnsTypes
+        // v6.28: старые JSON (1.json на SSD и стили 6.24–6.27) без этого поля
+        // читаются с дефолтом false — монитор фризов выключен.
+        showHitchLogger = try c.decodeIfPresent(Bool.self, forKey: .showHitchLogger) ?? d.showHitchLogger
     }
 
     func encode(to encoder: Encoder) throws {
@@ -821,6 +831,7 @@ extension V5LogAppearance {
         try c.encode(mergeDnsAndTcp, forKey: .mergeDnsAndTcp)
         try c.encode(hideFloatingStackOnScroll, forKey: .hideFloatingStackOnScroll)
         try c.encode(mergeDnsTypes, forKey: .mergeDnsTypes)
+        try c.encode(showHitchLogger, forKey: .showHitchLogger)
     }
 }
 
@@ -860,6 +871,134 @@ struct V5LogLayoutMetrics: Equatable {
     init(appearance: V5LogAppearance) {
         side = CGFloat(appearance.cardSideMargin)
         cardSpacing = CGFloat(appearance.cardSpacing)
+    }
+}
+
+// MARK: - v6.28: готовая палитра UIKit-ячеек Журнала
+
+/// Предвычисленные цвета, шрифты и словарь избранных доменов для UIKit-ячейки.
+/// Собирается ОДИН раз при смене вида/темы (`V5LogAppearance`) и передаётся в
+/// `cell.apply` — при реюзе ячейки больше не создаются
+/// `UITraitCollection(userInterfaceStyle:)` и не смешиваются цвета (`v5LogMix`)
+/// на каждый домен и каждую капсулу.
+@MainActor
+final class V5LogResolvedPalette {
+    let appearance: V5LogAppearance
+    let isDark: Bool
+    let trait: UITraitCollection
+
+    // Цвета строки
+    let blocked: UIColor
+    let allowedText: UIColor
+    let hairline: UIColor
+    let iconStroke: UIColor
+    let iconFill: UIColor
+    let neutralTint: UIColor
+    let cardBase: UIColor
+
+    // Шрифты
+    let domainFont: UIFont
+    let domainBlockedFont: UIFont
+    let starFont: UIFont
+    let captionFont: UIFont
+    let captionStrongFont: UIFont
+    let capsuleFont: UIFont
+    let ruleFont: UIFont
+
+    /// Избранные домены по lowercase → цвет (вместо линейного поиска по массиву).
+    let favorites: [String: V5LogRGB]
+    /// Цвета маршрутов по верхнему регистру метки.
+    private let routeColorsByUpper: [String: V5LogRGB]
+
+    /// Ключ геометрии строки: одинаковые значения → ячейке не нужно заново
+    /// переписывать ~10 `NSLayoutConstraint.constant` в `applyGeometry`.
+    let geometrySignature: String
+
+    // Кэши заливки/рамки капсул для произвольных tint (акцент, цвета маршрутов).
+    private var fillCache: [String: UIColor] = [:]
+    private var borderCache: [String: UIColor] = [:]
+
+    init(appearance a: V5LogAppearance) {
+        appearance = a
+        isDark = a.isDarkTheme
+        trait = UITraitCollection(userInterfaceStyle: a.isDarkTheme ? .dark : .light)
+
+        blocked = a.blockedAccentUIColor
+        allowedText = a.allowedTextUIColor
+        hairline = a.hairlineColor
+        iconStroke = a.iconStrokeColor
+        iconFill = a.iconFillUIColor
+        neutralTint = a.neutralPillTint
+        cardBase = a.cardBaseColor
+
+        domainFont = a.domainFont
+        domainBlockedFont = a.domainBlockedFont
+        starFont = V5LogFonts.font(size: CGFloat(a.domainFontSize) * 0.86,
+                                   weight: .bold, design: a.fontDesign)
+        captionFont = a.captionFont
+        captionStrongFont = a.captionStrongFont
+        capsuleFont = a.capsuleFont
+        ruleFont = a.ruleFont
+
+        var fav: [String: V5LogRGB] = [:]
+        fav.reserveCapacity(a.favorites.count)
+        for f in a.favorites {
+            let k = f.domain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !k.isEmpty, fav[k] == nil { fav[k] = f.color }
+        }
+        favorites = fav
+
+        var upper: [String: V5LogRGB] = [:]
+        upper.reserveCapacity(a.routeColors.count)
+        for (k, v) in a.routeColors {
+            upper[k.trimmingCharacters(in: .whitespaces).uppercased()] = v
+        }
+        routeColorsByUpper = upper
+
+        let fillKey = a.iconFillColor.map { "\($0.r),\($0.g),\($0.b),\($0.a)" } ?? "-"
+        geometrySignature = "\(a.iconSize)|\(a.iconShape.rawValue)|\(a.rowSpacing)|\(a.showChevron ? 1 : 0)|\(a.wideDomainLayout ? 1 : 0)|\(a.isDarkTheme ? 1 : 0)|\(fillKey)"
+    }
+
+    /// Ключ цвета: RGBA в 0…255 после разрешения под тему палитры.
+    private func key(for color: UIColor) -> String {
+        let c = color.resolvedColor(with: trait)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, al: CGFloat = 0
+        if c.getRed(&r, green: &g, blue: &b, alpha: &al) {
+            return "\(Int((r * 255).rounded()))|\(Int((g * 255).rounded()))|\(Int((b * 255).rounded()))|\(Int((al * 255).rounded()))"
+        }
+        return c.description
+    }
+
+    /// Заливка капсулы (кэш по итоговому цвету: группа или tint).
+    func capsuleFill(tint: UIColor, group: V5LogRGB?) -> UIColor {
+        let effective = group?.uiColor ?? tint
+        let k = key(for: effective)
+        if let cached = fillCache[k] { return cached }
+        let color = appearance.capsuleFillColor(tint: effective, base: cardBase)
+        fillCache[k] = color
+        return color
+    }
+
+    /// Рамка капсулы (только у «Контурного» стиля; кэш по tint).
+    func capsuleBorder(tint: UIColor) -> UIColor? {
+        guard appearance.capsuleStyle == .outlined else { return nil }
+        let k = key(for: tint)
+        if let cached = borderCache[k] { return cached }
+        guard let color = appearance.capsuleBorderColor(tint: tint) else { return nil }
+        borderCache[k] = color
+        return color
+    }
+
+    /// Цвет избранного домена — словарь по lowercase, без линейного поиска.
+    func favorite(for domain: String) -> V5LogRGB? {
+        favorites[domain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
+    }
+
+    /// Цвет маршрута по метке («DIRECT», «С улицы»…): точное совпадение,
+    /// затем без учёта регистра — без обхода словаря на каждую ячейку.
+    func routeColorRGB(for label: String) -> V5LogRGB? {
+        if let direct = appearance.routeColors[label] { return direct }
+        return routeColorsByUpper[label.trimmingCharacters(in: .whitespaces).uppercased()]
     }
 }
 

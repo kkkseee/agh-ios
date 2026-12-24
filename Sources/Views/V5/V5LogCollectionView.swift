@@ -28,11 +28,12 @@ enum V5LogItemID: Hashable {
     case counter
     case empty
     case row(String, Int)
-    case sentinel(Int)
-    case loading
-    case retry
-    case more
-    case done
+    /// v6.28: маячок автодогрузки с постоянным id — больше не пересоздаётся
+    /// на каждой странице (`pageTick` убран из structuralToken).
+    case sentinel
+    /// v6.28: единая ячейка низа ленты — статус (.idle / .loading / .retry /
+    /// .more / .done) меняется через reconfigureItems, без структурной перестройки.
+    case footer
 }
 
 struct V5LogCollectionView: UIViewRepresentable {
@@ -111,6 +112,17 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
     private var lastScrollToken = 0
     private var lastAppearanceToken = ""
     private var lastHighlightToken = 0
+    private var lastPageTick = 0
+
+    /// v6.28: во время прокрутки пришедшие props и структурные снимки
+    /// копятся и применяются сразу после остановки (без рывка «подтыкается»).
+    private var pendingProps = false
+    /// v6.28: готовая палитра ячеек — пересобирается только при смене вида/темы.
+    private var palette = V5LogResolvedPalette(appearance: .defaultAppearance(forDark: false))
+    /// v6.28: кэш разобранных меток маршрута (строка → текст + UIColor)
+    /// на время одной подписи `badgeSignature`.
+    private var badgeCache: [String: (text: String?, tint: UIColor?)] = [:]
+    private var accentUIColor: UIColor = .systemGreen
 
     private var currentAppearance = V5LogAppearance.defaultAppearance(forDark: false)
     private var layoutMetrics = V5LogLayoutMetrics()
@@ -158,6 +170,9 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
     func makeCollectionView(props: V5LogCollectionView) -> UICollectionView {
         self.props = props
         currentAppearance = props.appearance
+        palette = V5LogResolvedPalette(appearance: props.appearance)
+        accentUIColor = UIColor(props.accent)
+        lastPageTick = props.loadMore.pageTick
         layoutMetrics = V5LogLayoutMetrics(appearance: props.appearance)
         lastAppearanceToken = props.appearanceToken
         lastHighlightToken = props.highlightToken
@@ -239,7 +254,7 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
                 return cv.dequeueConfiguredReusableCell(using: entryReg, for: indexPath, item: item)
             case .sentinel:
                 return cv.dequeueConfiguredReusableCell(using: sentinelReg, for: indexPath, item: item)
-            case .loading, .retry, .more, .done:
+            case .footer:
                 return cv.dequeueConfiguredReusableCell(using: footerReg, for: indexPath, item: item)
             }
         }
@@ -259,14 +274,31 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
     }
 
     private func structuralToken(_ props: V5LogCollectionView) -> String {
+        // v6.28: статус низа (.loading / .retry / .more / .idle) и pageTick — не
+        // структурные: футер обновляется через reconfigureItems, а повторная
+        // автодогрузка запускается по смене pageTick без пересборки снимка.
         props.token
-            + "|\(props.loadMore.isEmpty)|\(props.loadMore.deviceDone)|\(props.loadMore.isLoading)|\(props.loadMore.failed)|\(props.loadMore.manual)|\(props.loadMore.pageTick)"
+            + "|\(props.loadMore.isEmpty)|\(props.loadMore.deviceDone)"
             + "|\(props.sections.isEmpty)|\(props.canResetDevice)"
     }
 
     // MARK: Обновление из SwiftUI
 
     func update(props: V5LogCollectionView) {
+        V5LogHitchMonitor.shared.mark("update")
+        // v6.28: самая свежая модель всегда доступна новым ячейкам (cellProvider
+        // читает self.props при обычной конфигурации), но структурные снимки
+        // и restoreAnchor во время прокрутки не применяются — копим до остановки.
+        self.props = props
+        observeTick(props.tick)
+        if isScrolling {
+            pendingProps = true
+            return
+        }
+        applyUpdate(props: props)
+    }
+
+    private func applyUpdate(props: V5LogCollectionView) {
         self.props = props
         observeTick(props.tick)
 
@@ -274,6 +306,7 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         // без reloadData (только reconfigureItems/reconfigureSections).
         if props.appearanceToken != lastAppearanceToken {
             lastAppearanceToken = props.appearanceToken
+            badgeCache.removeAll(keepingCapacity: true)
             applyAppearance(props)
         }
         if props.highlightToken != lastHighlightToken {
@@ -281,55 +314,91 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
             highlightArmed = true
         }
 
-        let structural = structuralToken(props)
-        var structuralChanged = false
-        if structural != lastStructural {
-            lastStructural = structural
-            applySnapshot(props: props)
-            structuralChanged = true
+        // v6.28: цвет акцента и подпись меток маршрута — до applySnapshot,
+        // чтобы ячейки, перекрашенные в том же apply, уже видели свежие цвета
+        // и не брали старые из кэша `badgeCache`.
+        let accentChanged = lastAccent != props.accent
+        if accentChanged {
+            lastAccent = props.accent
+            accentUIColor = UIColor(props.accent)
+            badgeCache.removeAll(keepingCapacity: true)
+        }
+        let badgeChanged = props.badgeSignature != lastBadgeSignature
+        if badgeChanged {
+            lastBadgeSignature = props.badgeSignature
+            badgeCache.removeAll(keepingCapacity: true)
         }
 
-        let accentChanged = lastAccent != props.accent
-        if accentChanged { lastAccent = props.accent }
+        let structural = structuralToken(props)
+        let structuralChanged = structural != lastStructural
+        if structuralChanged {
+            lastStructural = structural
+            applySnapshot(props: props)
+        }
 
-        // v6.20: всё, что изменилось, — одним `reconfigureItems` и одним
+        // v6.28: всё, что изменилось, — одним `reconfigureItems` и одним
         // `apply(false)` за обновление (без reloadData и без N применений).
         var toReconfigure: [V5LogItemID] = []
 
         let counterToken = "\(props.counterText)|\(props.sourceSummary)|\(props.isLive)"
-        if structuralChanged || accentChanged || counterToken != lastCounterToken {
-            lastCounterToken = counterToken
-            toReconfigure.append(.counter)
-        }
+        let counterChanged = counterToken != lastCounterToken
+        if counterChanged { lastCounterToken = counterToken }
 
         let emptyToken = "\(props.emptyText)|\(props.canResetDevice)"
-        if structuralChanged || accentChanged || emptyToken != lastEmptyToken {
-            lastEmptyToken = emptyToken
-            toReconfigure.append(.empty)
-        }
+        let emptyChanged = emptyToken != lastEmptyToken
+        if emptyChanged { lastEmptyToken = emptyToken }
 
-        let footerToken = "\(props.loadMore.title)|\(props.loadMore.icon)|\(props.loadMore.caption ?? "")|\(props.loadMore.disabled)|\(props.loadMore.manual)|\(props.loadMore.failed)"
-        if structuralChanged || accentChanged || footerToken != lastFooterToken {
-            lastFooterToken = footerToken
-            toReconfigure.append(contentsOf: footerItems(props.loadMore))
-        }
+        let lm = props.loadMore
+        let footerToken = "\(lm.title)|\(lm.icon)|\(lm.caption ?? "")|\(lm.disabled)|\(lm.manual)|\(lm.failed)|\(lm.isLoading)|\(lm.deviceDone)|\(lm.isEmpty)"
+        let footerChanged = footerToken != lastFooterToken
+        if footerChanged { lastFooterToken = footerToken }
 
-        if structuralChanged || accentChanged || props.badgeSignature != lastBadgeSignature {
-            lastBadgeSignature = props.badgeSignature
-            // Только видимые строки — при прокрутке новые ячейки получат свежую
-            // метку при обычной конфигурации (cellRegistration).
-            for ip in collectionView.indexPathsForVisibleItems {
-                if let item = dataSource.itemIdentifier(for: ip), case .row = item {
-                    toReconfigure.append(item)
+        // v6.28: при структурном изменении `applySnapshot` уже обновил все
+        // видимые ячейки и футер в ТОМ ЖЕ `dataSource.apply` (reconfigureItems
+        // внутри нового снимка) — второй `dataSource.apply` не нужен.
+        if !structuralChanged {
+            if accentChanged || counterChanged { toReconfigure.append(.counter) }
+            if accentChanged || emptyChanged { toReconfigure.append(.empty) }
+            if accentChanged || footerChanged { toReconfigure.append(.footer) }
+            if accentChanged || badgeChanged {
+                // Только видимые строки — при прокрутке новые ячейки получат свежую
+                // метку при обычной конфигурации (cellRegistration).
+                for ip in collectionView.indexPathsForVisibleItems {
+                    if let item = dataSource.itemIdentifier(for: ip), case .row = item {
+                        toReconfigure.append(item)
+                    }
                 }
             }
+            reconfigure(toReconfigure)
         }
 
-        reconfigure(toReconfigure)
+        // v6.28: стабильный маячок — после очередной страницы (`pageTick`)
+        // автодогрузка продолжается, если маячок всё ещё виден у низа.
+        if lm.pageTick != lastPageTick {
+            lastPageTick = lm.pageTick
+            scheduleAutoLoadIfSentinelNearBottom()
+        }
 
         if props.scrollToTopToken != lastScrollToken {
             lastScrollToken = props.scrollToTopToken
+            V5LogHitchMonitor.shared.mark("scrollToTop")
             scrollToTop(animated: props.scrollToTopAnimated)
+        }
+    }
+
+    /// v6.28: с постоянным id маячка `willDisplay` не срабатывает заново
+    /// после каждой страницы — сами просим следующую страницу, если маячок
+    /// в видимой области или у её низа (как раньше с новым `pageTick`).
+    private func scheduleAutoLoadIfSentinelNearBottom() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let props = self.props else { return }
+            guard let ip = self.dataSource.indexPath(for: .sentinel),
+                  let attrs = self.collectionView.layoutAttributesForItem(at: ip) else { return }
+            let visible = self.collectionView.bounds
+                .inset(by: UIEdgeInsets(top: -120, left: 0, bottom: -220, right: 0))
+            if attrs.frame.intersects(visible) {
+                props.onAutoLoad()
+            }
         }
     }
 
@@ -338,7 +407,9 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
     private func applyAppearance(_ props: V5LogCollectionView) {
         let appearance = props.appearance
         currentAppearance = appearance
+        palette = V5LogResolvedPalette(appearance: appearance)
         lastAccent = props.accent
+        accentUIColor = UIColor(props.accent)
         // v6.26: системные цвета UIKit-ячеек и заголовков — под выбранную тему
         // Журнала (живой предпросмотр «Светлая / Тёмная» в листе редактора).
         let uiStyle: UIUserInterfaceStyle = appearance.isDarkTheme ? .dark : .light
@@ -355,7 +426,7 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         for ip in collectionView.indexPathsForVisibleItems {
             guard let item = dataSource.itemIdentifier(for: ip) else { continue }
             switch item {
-            case .row, .counter, .empty, .loading, .retry, .more, .done:
+            case .row, .counter, .empty, .footer:
                 visible.append(item)
             case .sentinel:
                 break
@@ -365,6 +436,7 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         snapshot = snap
 
         let anchor = !atTop ? captureAnchor() : nil
+        V5LogHitchMonitor.shared.mark("appearance")
         UIView.performWithoutAnimation {
             dataSource.apply(snap, animatingDifferences: false)
             // Высота строк зависит от шрифтов/иконок/отступов/раскладки —
@@ -419,6 +491,7 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
     }
 
     private func restoreAnchor(_ anchor: V5LogAnchor) {
+        V5LogHitchMonitor.shared.mark("restoreAnchor")
         collectionView.layoutIfNeeded()
         guard let ip = dataSource.indexPath(for: anchor.item),
               let attrs = collectionView.layoutAttributesForItem(at: ip) else { return }
@@ -434,6 +507,7 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
     // MARK: Снимок diffable data source
 
     private func applySnapshot(props: V5LogCollectionView) {
+        V5LogHitchMonitor.shared.mark("applySnapshot")
         let anchor = !atTop ? captureAnchor() : nil
         let oldItems = currentItemSet
 
@@ -502,8 +576,23 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         dayCounts = counts
         rowMap = rows
         lastRowItems = lastItems
-        currentItemSet = Set(snap.itemIdentifiers)
+        let newItems = Set(snap.itemIdentifiers)
+        currentItemSet = newItems
         snapshot = snap
+        // v6.28: один `dataSource.apply` — новые ячейки конфигурируются
+        // регистрацией, оставшиеся видимые (счётчик, пусто, футер, строки)
+        // перекрашиваются через `reconfigureItems` в ЭТОМ ЖЕ снимке.
+        var refresh: [V5LogItemID] = []
+        if oldItems.contains(.counter), newItems.contains(.counter) { refresh.append(.counter) }
+        if oldItems.contains(.empty), newItems.contains(.empty) { refresh.append(.empty) }
+        if oldItems.contains(.footer), newItems.contains(.footer) { refresh.append(.footer) }
+        for ip in collectionView.indexPathsForVisibleItems {
+            if let item = dataSource.itemIdentifier(for: ip), case .row = item,
+               oldItems.contains(item), newItems.contains(item) {
+                refresh.append(item)
+            }
+        }
+        if !refresh.isEmpty { snap.reconfigureItems(refresh) }
         if let anchor {
             // v6.24: пока пользователь не наверху — жёстко держим верхнюю
             // видимую строку на том же месте (новые запросы сверху, автодогрузка,
@@ -543,6 +632,7 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         var seen = Set<V5LogItemID>()
         let valid = candidates.filter { currentItemSet.contains($0) && seen.insert($0).inserted }
         guard !valid.isEmpty else { return }
+        V5LogHitchMonitor.shared.mark("reconfigure")
         var snap = snapshot
         snap.reconfigureItems(valid)
         snapshot = snap
@@ -551,16 +641,8 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
 
     private func footerItems(_ loadMore: V5LogLoadMoreModel) -> [V5LogItemID] {
         guard !loadMore.isEmpty else { return [] }
-        if loadMore.deviceDone { return [.done] }
-        var items: [V5LogItemID] = [.sentinel(loadMore.pageTick)]
-        if loadMore.isLoading {
-            items.append(.loading)
-        } else if loadMore.failed {
-            items.append(.retry)
-        } else if loadMore.manual {
-            items.append(.more)
-        }
-        return items
+        if loadMore.deviceDone { return [.footer] }
+        return [.sentinel, .footer]
     }
 
     private func sectionKind(at index: Int) -> V5LogSectionKind {
@@ -572,11 +654,21 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
 
     private func configureEntry(cell: V5LogEntryCell, item: V5LogItemID) {
         guard let props, let row = rowMap[item] else { return }
-        let badge = props.badgeFor(row)
-        let tint: UIColor? = badge.text == nil ? nil : UIColor(badge.tint)
-        cell.apply(row: row, badgeText: badge.text, badgeTint: tint, accent: UIColor(props.accent),
+        V5LogHitchMonitor.shared.mark("cellConfigure")
+        // v6.28: метка маршрута (текст + цвет) разбирается один раз на ключ
+        // домена до смены badgeSignature — без Color→UIColor на каждую ячейку.
+        let badgeKey = (row.source == "NextDNS" ? "n|" : "r|") + row.routeKey
+        let badge: (text: String?, tint: UIColor?)
+        if let cached = badgeCache[badgeKey] {
+            badge = cached
+        } else {
+            let info = props.badgeFor(row)
+            badge = (text: info.text, tint: info.text == nil ? nil : UIColor(info.tint))
+            badgeCache[badgeKey] = badge
+        }
+        cell.apply(row: row, badgeText: badge.text, badgeTint: badge.tint, accent: accentUIColor,
                    showsSeparator: !lastRowItems.contains(item),
-                   appearance: props.appearance,
+                   palette: palette,
                    isHighlighted: highlightedItems.contains(item))
         cell.onDevice = { [weak self] in
             self?.props?.onDevice(row)
@@ -589,7 +681,7 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
                    sourceSummary: props.sourceSummary,
                    isLive: props.isLive,
                    tickAt: props.tick.at,
-                   accent: UIColor(props.accent))
+                   accent: accentUIColor)
         counterCell = cell
     }
 
@@ -597,7 +689,7 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         guard let props else { return }
         cell.apply(text: props.emptyText,
                    canResetDevice: props.canResetDevice,
-                   accent: UIColor(props.accent))
+                   accent: accentUIColor)
         cell.onShowAll = { [weak self] in
             self?.props?.onShowAll()
         }
@@ -605,14 +697,20 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
 
     private func configureFooter(cell: V5LogFooterCell, item: V5LogItemID) {
         guard let props else { return }
+        let lm = props.loadMore
         let mode: V5LogFooterMode
-        switch item {
-        case .done: mode = .done
-        case .retry: mode = .retry
-        case .more: mode = .more
-        default: mode = .loading
+        if lm.deviceDone {
+            mode = .done
+        } else if lm.isLoading {
+            mode = .loading
+        } else if lm.failed {
+            mode = .retry
+        } else if lm.manual {
+            mode = .more
+        } else {
+            mode = .idle
         }
-        cell.apply(mode: mode, loadMore: props.loadMore, accent: UIColor(props.accent))
+        cell.apply(mode: mode, loadMore: lm, accent: accentUIColor)
     }
 
     private func configureHeader(header: V5LogDayHeaderView, indexPath: IndexPath) {
@@ -705,7 +803,21 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
     private func setScrolling(_ active: Bool) {
         guard isScrolling != active else { return }
         isScrolling = active
-        props?.onScrollPhaseChange(active)
+        V5LogHitchMonitor.shared.mark("scrollPhase")
+        // v6.28: не мутируем @State экрана синхронно внутри делегата UIKit
+        // (это давало рывок на старте свайпа) — только со следующим витком
+        // главного потока. После остановки прокрутки там же применяем
+        // накопленные props (отложенные снимки и restoreAnchor).
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.props?.onScrollPhaseChange(active)
+            if !active, self.pendingProps {
+                self.pendingProps = false
+                if let latest = self.props {
+                    self.applyUpdate(props: latest)
+                }
+            }
+        }
     }
 
     @objc private func handleRefresh() {
@@ -736,8 +848,11 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         switch item {
         case .row:
             if let row = rowMap[item] { props.onRowTap(row) }
-        case .retry, .more:
-            if !props.loadMore.disabled { props.onLoadMore() }
+        case .footer:
+            if !props.loadMore.disabled,
+               (props.loadMore.failed || props.loadMore.manual) {
+                props.onLoadMore()
+            }
         default:
             break
         }
