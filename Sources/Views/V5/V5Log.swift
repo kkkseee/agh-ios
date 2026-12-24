@@ -925,7 +925,10 @@ struct LogV5View: View, Equatable {
     /// ключа (данные, фильтры, устройство, поиск, день, лимит). Сборка ленты
     /// идёт в `Task.detached` (`V5LogDerivedStore`), поэтому `body` больше не
     /// блокируется на 16 000+ записях; экран читает готовый снимок.
-    private func requestDerived(immediate: Bool = false) {
+    /// v6.34: `bypassScrollGate` — для явной подгрузки ленты (`loadMore`):
+    /// не откладываем пересчёт на остановку прокрутки и не ждём 220 мс
+    /// дебаунса — снимок применяется сразу.
+    private func requestDerived(immediate: Bool = false, bypassScrollGate: Bool = false) {
         // v6.30: запоминаем ключ, который запрошен (даже до дебаунса) —
         // `performLoadMore` по нему понимает, ждать ли снимок дальше.
         feedStore.pendingKeyHint = derivedKey
@@ -933,15 +936,16 @@ struct LogV5View: View, Equatable {
         // запускаем: копим один запрос и выполним его после остановки.
         // v6.33: флаги живут в `pump` (не @State), чтобы сам перенос
         // запроса не пересобирал `body`.
-        if isScrollingActive || V5LogLiveGate.shared.isScrolling {
+        if !bypassScrollGate && (isScrollingActive || V5LogLiveGate.shared.isScrolling) {
             pump.derivedPending = true
             pump.cancelDerivedDebounce()
             return
         }
         pump.cancelDerivedDebounce()
         if immediate {
-            // Первичная сборка при открытии Журнала — без ожидания дебаунса.
-            performDerived()
+            // Первичная сборка при открытии Журнала и подгрузка
+            // страницы — без ожидания дебаунса.
+            performDerived(bypassScrollGate: bypassScrollGate)
             return
         }
         // v6.30: лёгкий коалессирующий дебаунс ~220 мс — серия событий
@@ -954,7 +958,7 @@ struct LogV5View: View, Equatable {
     }
 
     /// v6.30: сам фоновый пересчёт (после дебаунса/остановки прокрутки).
-    private func performDerived() {
+    private func performDerived(bypassScrollGate: Bool = false) {
         let key = derivedKey
         feedStore.pendingKeyHint = key
         guard feedStore.requestedKey != key else {
@@ -982,7 +986,8 @@ struct LogV5View: View, Equatable {
             visibleLimit: visibleLimit,
             dateFilter: dateFilter,
             mergeDnsAndTcp: appearance.mergeDnsAndTcp,
-            mergeDnsTypes: appearance.mergeDnsTypes)
+            mergeDnsTypes: appearance.mergeDnsTypes,
+            bypassScrollGate: bypassScrollGate)
         feedStore.reload(input: input)
     }
 
@@ -1741,8 +1746,10 @@ struct LogV5View: View, Equatable {
             // v6.20: сначала дождаться фоновой сборки после поднятия лимита
             // показа — «до» считается по уже применённому лимиту (как раньше),
             // а не по старому снимку.
+            // v6.34: без 220 мс дебаунса и без ожидания остановки прокрутки —
+            // страница нужна заранее, ещё до того как палец дойдёт до дна.
             let beforeKey = derivedKey
-            requestDerived(immediate: !auto)
+            requestDerived(immediate: true, bypassScrollGate: true)
             await feedStore.awaitApplied(key: beforeKey)
             let shownBefore = rows.count
             // v6.26: пришла ли страница (`ok: true`) — в отличие от сбоя сети
@@ -1767,8 +1774,10 @@ struct LogV5View: View, Equatable {
             // (иначе `rows` ещё старый снимок и прирост строк теряется).
             // v6.30: ждём именно снимок с новым ключом — пересчёт может быть
             // отложен (прокрутка / дебаунс).
+            // v6.34: применяем результат страницы сразу — без 220 мс дебаунса
+            // и без паузы оседания (в координаторе — pageTick).
             let afterKey = derivedKey
-            requestDerived(immediate: !auto)
+            requestDerived(immediate: true, bypassScrollGate: true)
             await feedStore.awaitApplied(key: afterKey)
             // Страница могла не принести ни одной строки для текущего вида
             // (у выбранного NextDNS-устройства в ней нет его записей, или
@@ -1953,6 +1962,11 @@ struct LogV5View: View, Equatable {
                 },
                 onPrefetchRoutes: { domains in
                     client.enqueueRouteBatch(domains: domains)
+                },
+                onPrioritizeRoutes: { domains in
+                    // v6.34: остановка прокрутки — видимые на экране строки
+                    // встают в начало очереди route_map.
+                    client.enqueueRouteBatch(domains: domains, priority: true)
                 }
             )
         } else {

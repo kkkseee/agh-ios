@@ -36,6 +36,10 @@ struct V5LogDerivedInput: Sendable {
     /// v6.27: склейка пары DNS-записей `A` + `HTTPS` (+ `AAAA`) одного
     /// домена, устройства, источника, статуса и маршрута в окне 0–3 с.
     let mergeDnsTypes: Bool
+    /// v6.34: пересчёт для явной подгрузки ленты (`loadMore`): снимок
+    /// применяется сразу, даже если палец ещё листает — старые записи
+    /// приходят до того, как пользователь упрётся в самый низ.
+    let bypassScrollGate: Bool
 }
 
 /// Чистая сборка производных данных Журнала. Выполняется вне главного
@@ -132,12 +136,18 @@ enum V5LogDeriver {
 
         // 4. Домены для пакетной метки маршрута — один раз на смену набора
         //    строк, а не на каждый пересчёт body.
+        //    v6.34: локальный reverse-DNS и служебные имена (`*.in-addr.arpa`,
+        //    `*.ip6.arpa`, `*.local`, `*.lan`, `home.arpa`) и строки типа
+        //    `PTR` в очередь `route_map` не попадают — сама строка в ленте
+        //    остаётся как была.
         var seen = Set<String>()
         var domains: [String] = []
         for (n, row) in limited.enumerated() where row.source != "NextDNS" {
             if n & 1023 == 0 && Task.isCancelled { return out }
             let d = row.routeKey.isEmpty ? routeDomainKey(row.domain) : row.routeKey
             guard !d.isEmpty else { continue }
+            if routeMapSkipsKey(d) { continue }
+            if row.qtype?.uppercased() == "PTR" { continue }
             if seen.insert(d).inserted { domains.append(d) }
         }
         out.routeDomains = domains
@@ -493,7 +503,9 @@ final class V5LogDerivedStore: ObservableObject {
             let finalCache = cache
             await MainActor.run { [weak self] in
                 guard let self, self.generation == gen else { return }
-                if V5LogLiveGate.shared.isScrolling {
+                // v6.34: подгрузка ленты (`loadMore`) не ждёт остановки
+                // прокрутки — её снимок применяется сразу.
+                if V5LogLiveGate.shared.isScrolling && !input.bypassScrollGate {
                     // v6.33: идёт прокрутка — одна публикация будет после неё.
                     self.deferredApply = (gen, out, finalCache)
                     return

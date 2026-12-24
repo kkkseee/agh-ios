@@ -39,6 +39,24 @@ func routeDomainKey(_ raw: String) -> String {
     return s.trimmingCharacters(in: CharacterSet(charactersIn: "."))
 }
 
+/// v6.34: для каких имён `route_map` спрашивать бессмысленно — локальный
+/// reverse-DNS (`*.in-addr.arpa`, `*.ip6.arpa`) и служебные имена локальной
+/// сети (`*.local`, `*.lan`, `home.arpa`), а также строка-тип `PTR`.
+/// Сотни таких запросов (например с `TV LG OLED C3`) забивали пачки по 60
+/// доменов и задерживали метки реальных доменов. Сама строка в Журнале
+/// остаётся как была — просто без запроса к `/cgi-bin/route_map`.
+func routeMapSkipsKey(_ raw: String) -> Bool {
+    let key = raw.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+    guard !key.isEmpty else { return true }
+    if key == "ptr" || key.hasPrefix("ptr ") { return true }
+    if key == "in-addr.arpa" || key.hasSuffix(".in-addr.arpa") { return true }
+    if key == "ip6.arpa" || key.hasSuffix(".ip6.arpa") { return true }
+    if key == "local" || key.hasSuffix(".local") { return true }
+    if key == "lan" || key.hasSuffix(".lan") { return true }
+    if key == "home.arpa" || key.hasSuffix(".home.arpa") { return true }
+    return false
+}
+
 /// v6.17: один общий декодер JSON на файл — вместо `JSONDecoder()` в каждом
 /// вызове. Декод идёт вне главного актора через `AGHClient.decode`.
 private let aghDecoder = JSONDecoder()
@@ -1021,7 +1039,7 @@ final class AGHClient: ObservableObject {
         let now = Date()
         let keys = Array(Set(domains
             .map { routeDomainKey($0) }
-            .filter { !$0.isEmpty && $0.count <= 253 }))
+            .filter { !$0.isEmpty && $0.count <= 253 && !routeMapSkipsKey($0) }))
             .sorted()
         let need = keys.filter { key in
             if force { return true }
@@ -1034,6 +1052,23 @@ final class AGHClient: ObservableObject {
         publishRouteMatches(fetched.updates)
         let stamp = Date()
         for key in fetched.matched { routeMapLoadedAt[key] = stamp }
+    }
+
+    /// v6.34: одна пачка (до 60 доменов) — один запрос `action=batch`.
+    private func fetchRouteChunk(_ chunk: [String])
+        async -> (updates: [String: RouteMatch], matched: Set<String>) {
+        var updates: [String: RouteMatch] = [:]
+        var matched = Set<String>()
+        let joined = chunk.joined(separator: ",")
+        let enc = joined.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? joined
+        let path = "/cgi-bin/route_map?action=batch&domains=\(enc)"
+        if let data = await routerData(path, timeout: 12) {
+            // v6.17: разбор JSON-пачки — вне главного актора.
+            let parsed = await Self.parseRouteBatch(data)
+            updates = parsed.updates
+            matched = parsed.matched
+        }
+        return (updates, matched)
     }
 
     /// v6.14: запросы пачками по 60 идут строго по одному (с опциональной
@@ -1049,15 +1084,9 @@ final class AGHClient: ObservableObject {
             let end = min(index + 60, need.count)
             let chunk = Array(need[index..<end])
             index = end
-            let joined = chunk.joined(separator: ",")
-            let enc = joined.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? joined
-            let path = "/cgi-bin/route_map?action=batch&domains=\(enc)"
-            if let data = await routerData(path, timeout: 12) {
-                // v6.17: разбор JSON-пачки — вне главного актора.
-                let parsed = await Self.parseRouteBatch(data)
-                updates.merge(parsed.updates) { _, new in new }
-                matched.formUnion(parsed.matched)
-            }
+            let fetched = await fetchRouteChunk(chunk)
+            updates.merge(fetched.updates) { _, new in new }
+            matched.formUnion(fetched.matched)
             if paced && index < need.count {
                 try? await Task.sleep(nanoseconds: 60_000_000)
             }
@@ -1109,6 +1138,9 @@ final class AGHClient: ObservableObject {
     /// Домены, которым нужна метка маршрута (их попросили строки журнала
     /// через `onAppear` или список строк целиком).
     private var routePendingDomains: Set<String> = []
+    /// v6.34: видимые на экране строки — их метки запрашиваются раньше
+    /// остальной очереди (`enqueueRouteBatch(..., priority: true)`).
+    private var routePriorityDomains: Set<String> = []
     /// Когда домен уже пытались запросить — чтобы при сбое CGI не долбить
     /// его повторно на каждом появлении строки.
     private var routeBatchAttemptedAt: [String: Date] = [:]
@@ -1121,6 +1153,8 @@ final class AGHClient: ObservableObject {
     func requestRouteBatch(domain: String) {
         let key = routeDomainKey(domain)
         guard !key.isEmpty, key.count <= 253 else { return }
+        // v6.34: локальный reverse-DNS и служебные имена не спрашиваем.
+        guard !routeMapSkipsKey(key) else { return }
         let now = Date()
         if let at = routeMapLoadedAt[key], now.timeIntervalSince(at) < Self.routeBatchTTL { return }
         if let tried = routeBatchAttemptedAt[key], now.timeIntervalSince(tried) < 20 { return }
@@ -1131,15 +1165,29 @@ final class AGHClient: ObservableObject {
 
     /// v6.10: поставить в очередь сразу все домены строк журнала.
     /// В запрос уйдут только те, у кого нет свежего кэша или истёк TTL.
-    func enqueueRouteBatch(domains: [String]) {
+    /// v6.34: `priority: true` — видимые на экране строки: встают в начало
+    /// очереди, раньше остальных доменов.
+    func enqueueRouteBatch(domains: [String], priority: Bool = false) {
         let now = Date()
         var added = false
         for raw in domains {
             let key = routeDomainKey(raw)
             guard !key.isEmpty, key.count <= 253 else { continue }
+            // v6.34: локальный PTR-шум (`*.in-addr.arpa`, `*.ip6.arpa`,
+            // `*.local`, `*.lan`, `home.arpa`) не спрашиваем — он забивал
+            // пачки по 60 и тормозил реальные домены.
+            if routeMapSkipsKey(key) { continue }
             if let at = routeMapLoadedAt[key], now.timeIntervalSince(at) < Self.routeBatchTTL { continue }
             if let tried = routeBatchAttemptedAt[key], now.timeIntervalSince(tried) < 20 { continue }
-            if routePendingDomains.insert(key).inserted { added = true }
+            if priority {
+                routePendingDomains.remove(key)
+                if routePriorityDomains.insert(key).inserted { added = true }
+            } else if routePriorityDomains.contains(key) {
+                // уже в приоритетной очереди — не дублируем
+                continue
+            } else if routePendingDomains.insert(key).inserted {
+                added = true
+            }
         }
         if added { scheduleRouteFlush() }
     }
@@ -1156,40 +1204,68 @@ final class AGHClient: ObservableObject {
         }
     }
 
+    /// v6.34: взять следующую пачку (до `limit` доменов) для запроса:
+    /// сначала видимые строки из приоритетной очереди, затем остальные.
+    /// Свежие (TTL) и недавно пробованные домены пропускаются.
+    private func takeNextRouteChunk(limit: Int, now: Date) -> [String] {
+        func eligible(_ key: String) -> Bool {
+            if routeMapSkipsKey(key) { return false }
+            if let at = routeMapLoadedAt[key], now.timeIntervalSince(at) < Self.routeBatchTTL { return false }
+            if let tried = routeBatchAttemptedAt[key], now.timeIntervalSince(tried) < 20 { return false }
+            return true
+        }
+        var out: [String] = []
+        out.reserveCapacity(limit)
+        let priority = routePriorityDomains.sorted()
+        for key in priority {
+            if out.count >= limit { break }
+            routePriorityDomains.remove(key)
+            if eligible(key) { out.append(key) }
+        }
+        if out.count < limit {
+            let regular = routePendingDomains.sorted()
+            for key in regular {
+                if out.count >= limit { break }
+                routePendingDomains.remove(key)
+                if eligible(key) { out.append(key) }
+            }
+        }
+        return out
+    }
+
     /// v6.10: разобрать очередь пачками по 60 уникальных доменов, которых
     /// нет в кэше или у которых истёк TTL. Запросы идут строго по одному,
     /// между пачками — короткая пауза (никакого шторма запросов).
+    /// v6.34: метки публикуются после КАЖДОЙ пачки (60 доменов) в idle —
+    /// видимые кружочки маршрута появляются сразу, не дожидаясь конца всего
+    /// прохода (6.33 копил все пачки и публиковал один раз в конце). Во время
+    /// прокрутки `publishRouteMatches` копит их в `deferredRouteUpdates` —
+    /// одна публикация после остановки (`flushDeferredRouteMatches()`).
+    /// Видимые строки (`priority`) всегда впереди остальной очереди.
     func flushRouteBatchQueue() async {
         guard !routeFlushRunning else { return }
         routeFlushRunning = true
         defer { routeFlushRunning = false }
-        // v6.33: копим все пачки одного прохода и публикуем один раз в конце —
-        // иначе после остановки прокрутки каждая пачка (60 доменов) давала
-        // отдельную пересборку `LogV5View.body` (при 1300 строках — ~7 подряд).
-        var collected: [String: RouteMatch] = [:]
-        while !routePendingDomains.isEmpty {
-            let now = Date()
-            let keys = routePendingDomains.sorted()
-            routePendingDomains.removeAll()
-            var need: [String] = []
-            for key in keys {
-                if let at = routeMapLoadedAt[key], now.timeIntervalSince(at) < Self.routeBatchTTL { continue }
-                if let tried = routeBatchAttemptedAt[key], now.timeIntervalSince(tried) < 20 { continue }
-                need.append(key)
-            }
-            guard !need.isEmpty else { continue }
+        while !routePendingDomains.isEmpty || !routePriorityDomains.isEmpty {
+            if Task.isCancelled { break }
+            let chunk = takeNextRouteChunk(limit: 60, now: Date())
+            if chunk.isEmpty { break }
             let attemptStamp = Date()
-            for key in need { routeBatchAttemptedAt[key] = attemptStamp }
-            // v6.14: вся пачка — одна публикация routeMatches.
-            let fetched = await fetchRouteBatch(need, paced: true)
-            collected.merge(fetched.updates) { _, new in new }
+            for key in chunk { routeBatchAttemptedAt[key] = attemptStamp }
+            let fetched = await fetchRouteChunk(chunk)
             let loadedAt = Date()
             for key in fetched.matched { routeMapLoadedAt[key] = loadedAt }
-            if !routePendingDomains.isEmpty {
+            if !fetched.updates.isEmpty {
+                // v6.14: пачка — одна публикация routeMatches.
+                // v6.34: в idle — сразу после пачки.
+                publishRouteMatches(fetched.updates)
+            }
+            if !routePendingDomains.isEmpty || !routePriorityDomains.isEmpty {
+                // как раньше: короткая пауза между пачками, чтобы CGI не
+                // получал пачки без передышки.
                 try? await Task.sleep(nanoseconds: 80_000_000)
             }
         }
-        if !collected.isEmpty { publishRouteMatches(collected) }
     }
 
     /// Разбор ответа пакетного режима: `{domain: {kind,target,node}}` или

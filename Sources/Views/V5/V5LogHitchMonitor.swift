@@ -565,7 +565,7 @@ final class V5LogHitchMonitor: NSObject, ObservableObject {
     var report: String {
         let df = Self.timeFormatter
         var lines: [String] = []
-        lines.append("Монитор фризов AdGuard Home Manager 6.33")
+        lines.append("Монитор фризов AdGuard Home Manager 6.34")
         lines.append("Лента: видимых строк \(contextRows) · секций \(contextSections) · всего строк \(contextTotalRows)")
         if let mb = Self.footprintMB() {
             lines.append("Память процесса: \(String(format: "%.1f", mb)) МБ (phys_footprint)")

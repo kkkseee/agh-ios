@@ -80,6 +80,8 @@ struct V5LogCollectionView: UIViewRepresentable {
     let onScrollPhaseChange: (Bool) -> Void
     let onRefresh: () async -> Void
     let onPrefetchRoutes: ([String]) -> Void
+    /// v6.34: видимые на экране строки — в начало очереди route_map.
+    let onPrioritizeRoutes: ([String]) -> Void
 
     func makeCoordinator() -> V5LogFeedCoordinator {
         V5LogFeedCoordinator()
@@ -102,6 +104,10 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
 
     private var props: V5LogCollectionView?
     private var rowMap: [V5LogItemID: V5MergedRow] = [:]
+    /// v6.34: порядковый номер строки в ленте (для раннего loadMore: сколько
+    /// строк осталось до конца) и всего строк в снимке.
+    private var rowOrdinals: [V5LogItemID: Int] = [:]
+    private var rowItemTotal = 0
     private var currentItemSet = Set<V5LogItemID>()
     /// Последняя строка каждой секции дня — у неё скрыт hairline-разделитель.
     private var lastRowItems = Set<V5LogItemID>()
@@ -148,6 +154,11 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
 
     private var atTop = true
     private var isScrolling = false
+    /// v6.34: заслонка раннего автозапроса loadMore (≤ 15 строк до конца):
+    /// град вызовов willDisplay/prefetch на одном кадре — один запрос.
+    private var lastAutoLoadAsk: CFAbsoluteTime = 0
+    /// v6.34: сколько строк до конца ленты считается «пора догружать».
+    private let autoLoadAheadRows = 15
     private weak var counterCell: V5LogCounterCell?
     private var tickModel: V5LogTickModel?
     private var tickCancellable: AnyCancellable?
@@ -459,6 +470,8 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         // автодогрузка продолжается, если маячок всё ещё виден у низа.
         if lm.pageTick != lastPageTick {
             lastPageTick = lm.pageTick
+            // v6.34: новая страница — заслонка раннего автозапроса снята.
+            lastAutoLoadAsk = 0
             scheduleAutoLoadIfSentinelNearBottom()
         }
 
@@ -506,15 +519,77 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
     /// в видимой области или у её низа (как раньше с новым `pageTick`).
     private func scheduleAutoLoadIfSentinelNearBottom() {
         DispatchQueue.main.async { [weak self] in
-            guard let self, let props = self.props else { return }
-            guard let ip = self.dataSource.indexPath(for: .sentinel),
-                  let attrs = self.collectionView.layoutAttributesForItem(at: ip) else { return }
-            let visible = self.collectionView.bounds
-                .inset(by: UIEdgeInsets(top: -120, left: 0, bottom: -220, right: 0))
-            if attrs.frame.intersects(visible) {
-                props.onAutoLoad()
+            guard let self else { return }
+            if let ip = self.dataSource.indexPath(for: .sentinel),
+               let attrs = self.collectionView.layoutAttributesForItem(at: ip) {
+                let visible = self.collectionView.bounds
+                    .inset(by: UIEdgeInsets(top: -120, left: 0, bottom: -220, right: 0))
+                if attrs.frame.intersects(visible) {
+                    self.requestAutoLoad()
+                    return
+                }
             }
+            // v6.34: маячок ещё не у подвала, но до конца ленты ≤ 15 строк —
+            // просим страницу так же заранее.
+            self.maybeAutoLoad(remaining: self.visibleRowsRemaining())
         }
+    }
+
+    // MARK: v6.34: ранняя автодогрузка loadMore (за ≤ 15 строк до конца)
+
+    /// Сколько строк ленты лежит ниже данного элемента (`Int.max` — не строка).
+    private func rowsRemaining(after item: V5LogItemID) -> Int {
+        guard let ordinal = rowOrdinals[item] else { return Int.max }
+        return max(0, rowItemTotal - 1 - ordinal)
+    }
+
+    /// До конца ленты ≤ 15 строк (по самому нижнему видимому элементу).
+    private func visibleRowsRemaining() -> Int {
+        var best = Int.max
+        for ip in collectionView.indexPathsForVisibleItems {
+            guard let item = dataSource.itemIdentifier(for: ip), case .row = item else { continue }
+            best = min(best, rowsRemaining(after: item))
+        }
+        return best
+    }
+
+    /// Попросить следующую страницу, если до конца ленты осталось ≤ 15 строк.
+    private func maybeAutoLoad(remaining: Int) {
+        guard remaining <= autoLoadAheadRows else { return }
+        requestAutoLoad()
+    }
+
+    /// Один запрос в полёте: пока страница грузится, `loadMore.disabled`
+    /// (isLoadingMore) глушит повторы, а 0,5-с заслонка — град вызовов
+    /// willDisplay/prefetch на одном кадре. `onAutoLoad` меняет `@State`
+    /// экрана — зовём вне стека обновления представления.
+    private func requestAutoLoad() {
+        guard let props else { return }
+        let lm = props.loadMore
+        guard !lm.disabled, !lm.deviceDone, !lm.isEmpty else { return }
+        let now = CFAbsoluteTimeGetCurrent()
+        if lastAutoLoadAsk > 0, now - lastAutoLoadAsk < 0.5 { return }
+        lastAutoLoadAsk = now
+        DispatchQueue.main.async { [weak self] in
+            self?.props?.onAutoLoad()
+        }
+    }
+
+    /// v6.34: видимые на экране строки — в начало очереди route_map
+    /// (вызывается при остановке прокрутки).
+    private func prioritizeVisibleRoutes() {
+        var routes: [String] = []
+        let indexPaths = collectionView.indexPathsForVisibleItems.sorted {
+            ($0.section, $0.item) < ($1.section, $1.item)
+        }
+        for ip in indexPaths {
+            guard let item = dataSource.itemIdentifier(for: ip), let row = rowMap[item] else { continue }
+            guard row.source != "NextDNS", !row.routeKey.isEmpty else { continue }
+            guard row.qtype?.uppercased() != "PTR", !routeMapSkipsKey(row.routeKey) else { continue }
+            routes.append(row.routeKey)
+        }
+        guard !routes.isEmpty else { return }
+        props?.onPrioritizeRoutes(routes)
     }
 
     // MARK: v6.24: применение настроек вида без reloadData
@@ -650,6 +725,9 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         }
 
         var seen: [String: Int] = [:]
+        // v6.34: порядковые номера строк — для раннего loadMore (≤ 15 строк).
+        var ordinals: [V5LogItemID: Int] = [:]
+        var ordinal = 0
         for section in props.sections {
             let kind = V5LogSectionKind.day(section.id)
             snap.appendSections([kind])
@@ -668,6 +746,8 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
                 let item = V5LogItemID.row(row.id, occurrence)
                 items.append(item)
                 rows[item] = row
+                ordinals[item] = ordinal
+                ordinal += 1
             }
             snap.appendItems(items, toSection: kind)
             if let last = items.last { lastItems.insert(last) }
@@ -698,6 +778,8 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         dayBaseTitles = baseTitles
         dayCounts = counts
         rowMap = rows
+        rowOrdinals = ordinals
+        rowItemTotal = ordinal
         lastRowItems = lastItems
         // v6.32: лёгкий контекст для шапки отчёта монитора — только здесь,
         // при применении снимка (не в скролле), три Int без аллокаций.
@@ -935,6 +1017,11 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
             // пальца/инерции — планируем через ~500 мс.
             scrollSettlePending = true
             scheduleSettle()
+            // v6.34: остановка прокрутки — видимые строки в начало очереди
+            // route_map (кружочки на экране появляются первыми).
+            DispatchQueue.main.async { [weak self] in
+                self?.prioritizeVisibleRoutes()
+            }
         }
         // v6.28: не мутируем @State экрана синхронно внутри делегата UIKit
         // (это давало рывок на старте свайпа) — только со следующим витком
@@ -982,9 +1069,13 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         if case .sentinel = item {
             // Маячок автодогрузки: вне стека обновления представления,
             // потому что onAutoLoad меняет @State экрана.
-            DispatchQueue.main.async { [weak self] in
-                self?.props?.onAutoLoad()
-            }
+            requestAutoLoad()
+            return
+        }
+        // v6.34: ранняя автодогрузка — до конца ленты осталось ≤ 15 строк,
+        // страница запрашивается заранее, не дожидаясь маячка у подвала.
+        if case .row = item {
+            maybeAutoLoad(remaining: rowsRemaining(after: item))
         }
     }
 
@@ -1063,20 +1154,28 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
     // MARK: Prefetch (иконки и маршруты)
 
     func collectionView(_ collectionView: UICollectionView, prefetchItemsAt indexPaths: [IndexPath]) {
-        guard props != nil else { return }
+        guard let props else { return }
         var routes: [String] = []
+        var nearestRemaining = Int.max
         for ip in indexPaths {
             guard let item = dataSource.itemIdentifier(for: ip), let row = rowMap[item] else { continue }
             if !row.iconRoot.isEmpty {
                 DomainIconStore.shared.prefetch(for: row.iconRoot)
             }
-            if row.source != "NextDNS", !row.routeKey.isEmpty {
+            // v6.34: локальный reverse-DNS и тип PTR в очередь route_map не шлём.
+            if row.source != "NextDNS", !row.routeKey.isEmpty,
+               row.qtype?.uppercased() != "PTR", !routeMapSkipsKey(row.routeKey) {
                 routes.append(row.routeKey)
+            }
+            if case .row = item {
+                nearestRemaining = min(nearestRemaining, rowsRemaining(after: item))
             }
         }
         if !routes.isEmpty {
-            props?.onPrefetchRoutes(routes)
+            props.onPrefetchRoutes(routes)
         }
+        // v6.34: до конца ленты ≤ 15 строк — догружаем заранее.
+        maybeAutoLoad(remaining: nearestRemaining)
     }
 
     func collectionView(_ collectionView: UICollectionView, cancelPrefetchingForItemsAt indexPaths: [IndexPath]) {
