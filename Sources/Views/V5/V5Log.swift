@@ -1580,7 +1580,6 @@ struct LogV5View: View {
                 canResetDevice: selectedDevice != nil,
                 loadMore: feedLoadMore,
                 accent: accent,
-                appearance: appearance,
                 tick: tickModel,
                 badgeSignature: routeBadgeSignature,
                 badgeFor: { row in routeBadgeInfo(for: row) },
