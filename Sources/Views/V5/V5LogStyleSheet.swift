@@ -112,6 +112,7 @@ struct V5LogStyleSheet: View {
             StyleControl(id: "showDayCounts", title: "Счётчик событий в шапке дня", keywords: "счётчик шапка день события запросы блок"),
             StyleControl(id: "hideFloatingStackOnScroll", title: "Скрывать правые кнопки при прокрутке", keywords: "скрыть правые кнопки плавающие стек прокрутка скролл"),
             StyleControl(id: "mergeDnsAndTcp", title: "Склеивать DNS и TCP :443", keywords: "склейка dns tcp 443 a aaaa https одна строка домен соединение"),
+            StyleControl(id: "mergeDnsTypes", title: "Склеивать A и HTTPS", keywords: "склейка a aaaa https запись пара домен одна строка пинг максимальный"),
             StyleControl(id: "showFloatingStackToggle", title: "Кнопка скрытия правых кнопок", keywords: "плавающие кнопки стек свернуть скрыть кружок ellipsis точки"),
             StyleControl(id: "hapticsEnabled", title: "Haptic (тактильный отклик)", keywords: "haptic вибрация отклик тактильный"),
             StyleControl(id: "animationStyle", title: "Стиль анимации", keywords: "анимация плавная мгновенная без анимаций"),
@@ -694,6 +695,11 @@ struct V5LogStyleSheet: View {
             toggleControl("Склеивать DNS и TCP :443",
                           caption: "Если у одного домена и устройства рядом (0–3 с) есть DNS-запись A/AAAA/HTTPS и соединение TCP :443 — показывать одной строкой: «A · 0.8 мс · :443». Подробности соединения — в карточке по тапу.",
                           keyPath: \.mergeDnsAndTcp)
+
+        case "mergeDnsTypes":
+            toggleControl("Склеивать A и HTTPS",
+                          caption: "Пары A / HTTPS / AAAA одного домена, устройства и маршрута с одинаковым статусом в окне 0–3 с показываются одной строкой с максимальным пингом. Все записи видны в карточке по тапу.",
+                          keyPath: \.mergeDnsTypes)
 
         case "showFloatingStackToggle":
             toggleControl("Кнопка скрытия правых кнопок",

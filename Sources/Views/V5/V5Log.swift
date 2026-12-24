@@ -24,6 +24,29 @@ struct V5LogAnswer: Identifiable, Equatable {
     var id: String { "\(type)|\(value)|\(ttl ?? 0)" }
 }
 
+/// v6.27: одна исходная запись из склеенной пачки `A + HTTPS (+ AAAA)` —
+/// чтобы в карточке по тапу была видна каждая запись отдельно: тип, пинг,
+/// ответы, статус, правило и время.
+struct V5LogMergedDnsRecord: Identifiable, Equatable {
+    let id: String
+    let type: String
+    let elapsed: String?
+    let elapsedValue: Double?
+    let answers: [V5LogAnswer]
+    let blocked: Bool
+    let rule: String?
+    let time: String
+    let stamp: String
+
+    var elapsedLabel: String? {
+        if let value = elapsedValue { return V5MergedRow.formatElapsed(value) }
+        guard let raw = elapsed?.trimmingCharacters(in: .whitespaces), !raw.isEmpty else {
+            return nil
+        }
+        return raw
+    }
+}
+
 /// Одна строка единой ленты: источник, домен, устройство, время.
 struct V5MergedRow: Identifiable, Equatable {
     let id: String
@@ -64,6 +87,11 @@ struct V5MergedRow: Identifiable, Equatable {
     /// карточки подробностей при тапе.
     var mergedPort: String? = nil
     var mergedConnection: String? = nil
+    /// v6.27: склейка пары `A` + `HTTPS` (+ `AAAA`) — подпись типов
+    /// «A · HTTPS» вместо одного типа и все исходные записи пачки
+    /// для карточки подробностей.
+    var mergedTypesLabel: String? = nil
+    var mergedDnsDetails: [V5LogMergedDnsRecord] = []
 }
 
 extension V5MergedRow {
@@ -121,7 +149,9 @@ extension V5MergedRow {
     }
 
     /// Тип записи или соединение с улицы — правая подпись строки.
+    /// v6.27: у склеенной пачки — типы всех записей («A · HTTPS»).
     var detailText: String? {
+        if let mergedTypesLabel, !mergedTypesLabel.isEmpty { return mergedTypesLabel }
         if let connection, !connection.isEmpty { return connection }
         if let qtype, !qtype.isEmpty { return qtype }
         return nil
@@ -561,7 +591,7 @@ struct LogV5View: View {
         // `cacheKey` (замороженная подпись совпадает с живой, пока видимый
         // набор тот же). Иначе заморозка на старте свайпа меняла ключ и
         // пересобирала `List` прямо под пальцем.
-        "\(cacheKey)|\(deviceRaw)|\(logFilterKey)|\(search)|\(visibleLimit)|\(dateFilter.cacheKey)|\(appearance.mergeDnsAndTcp ? 1 : 0)"
+        "\(cacheKey)|\(deviceRaw)|\(logFilterKey)|\(search)|\(visibleLimit)|\(dateFilter.cacheKey)|\(appearance.mergeDnsAndTcp ? 1 : 0)|\(appearance.mergeDnsTypes ? 1 : 0)"
     }
 
     private var logFilterKey: String {
@@ -720,7 +750,8 @@ struct LogV5View: View {
             search: search,
             visibleLimit: visibleLimit,
             dateFilter: dateFilter,
-            mergeDnsAndTcp: appearance.mergeDnsAndTcp)
+            mergeDnsAndTcp: appearance.mergeDnsAndTcp,
+            mergeDnsTypes: appearance.mergeDnsTypes)
         feedStore.reload(input: input)
     }
 
@@ -3153,6 +3184,9 @@ struct V5LogDetailSheet: View {
                         routeCard
                     }
                     detailsCard
+                    if !row.mergedDnsDetails.isEmpty {
+                        mergedDnsCard
+                    }
                     if !row.answers.isEmpty {
                         answersCard
                     }
@@ -3264,7 +3298,7 @@ struct V5LogDetailSheet: View {
             if let merged = row.mergedConnection, !merged.isEmpty {
                 InfoRow(name: "Соединение (склеено)", value: merged, mono: true)
             }
-            if let qtype = row.qtype, !qtype.isEmpty {
+            if let qtype = row.mergedTypesLabel ?? row.qtype, !qtype.isEmpty {
                 InfoRow(name: "Тип записи", value: qtype, mono: true)
             }
             if let proto = row.proto, !proto.isEmpty {
@@ -3292,6 +3326,96 @@ struct V5LogDetailSheet: View {
         }
         guard let value = row.elapsedValue else { return raw }
         return V5MergedRow.formatElapsed(value)
+    }
+
+    // MARK: - Склеенные записи (v6.27)
+
+    /// Каждая запись пачки `A + HTTPS (+ AAAA)` отдельно: тип, пинг, статус,
+    /// ответы и время. Пишет строки — максимальный пинг пачки.
+    private var mergedDnsCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                ToolSectionHeader(title: "Склеенные записи", icon: "link", tint: .indigo)
+                Spacer(minLength: 4)
+                Text(verbatim: "\(row.mergedDnsDetails.count)")
+                    .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            Text("Показаны одной строкой в ленте; на строке — максимальный пинг из них.")
+                .font(.system(size: 9.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(Array(row.mergedDnsDetails.enumerated()), id: \.element.id) { index, rec in
+                if index > 0 {
+                    Divider().opacity(0.25)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text(verbatim: rec.type)
+                            .font(.system(size: 8.5, weight: .bold))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .foregroundStyle(.indigo)
+                            .background(Color.indigo.opacity(0.14), in: Capsule())
+                        if let ping = rec.elapsedLabel {
+                            Text(verbatim: ping)
+                                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                                .foregroundStyle(rec.elapsedValue.map(Self.elapsedTint) ?? .secondary)
+                        }
+                        Text(rec.blocked ? "Заблокирован" : "Разрешён")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(rec.blocked ? Color.red : Color.green)
+                        Spacer(minLength: 4)
+                        Text(verbatim: rec.time)
+                            .font(.system(size: 9.5).monospacedDigit())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    if let rule = rec.rule, !rule.isEmpty {
+                        HStack(spacing: 4) {
+                            Image(systemName: "hand.raised.fill")
+                                .font(.system(size: 8, weight: .bold))
+                            Text(verbatim: rule)
+                                .font(.system(size: 9.5))
+                                .lineLimit(2)
+                        }
+                        .foregroundStyle(.red.opacity(0.9))
+                    }
+                    ForEach(rec.answers) { answer in
+                        HStack(spacing: 6) {
+                            Text(verbatim: answer.type)
+                                .font(.system(size: 8.5, weight: .bold))
+                                .foregroundStyle(.blue)
+                            Text(verbatim: answer.value)
+                                .font(.system(size: 11, design: .monospaced))
+                                .lineLimit(1)
+                                .textSelection(.enabled)
+                            Spacer(minLength: 4)
+                            if let ttl = answer.ttl {
+                                Text(verbatim: "ttl \(ttl)")
+                                    .font(.system(size: 9).monospacedDigit())
+                                    .foregroundStyle(.tertiary)
+                            }
+                        }
+                    }
+                    if rec.answers.isEmpty {
+                        Text("Ответа нет")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+        .padding(12)
+        .glassCard(corner: 18, tint: .indigo, padding: 0)
+    }
+
+    private static func elapsedTint(_ value: Double) -> Color {
+        if value < 1 { return .secondary }
+        if value < 50 { return .green }
+        if value < 150 { return .orange }
+        return .red
     }
 
     // MARK: - Ответы DNS

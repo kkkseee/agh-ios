@@ -271,16 +271,16 @@ final class DomainIconStore {
                     let (data, response) = try await session.data(from: url)
                     guard let http = response as? HTTPURLResponse, http.statusCode == 200,
                           !data.isEmpty else { continue }
-                    if let image = UIImage(data: data), image.size.width >= 8, image.size.height >= 8 {
-                        // v6.16: уменьшаем и декодируем иконку здесь, в фоновой
-                        // задаче (preparingThumbnail + preparingForDisplay),
-                        // а не в теле строки при прокрутке Журнала.
-                        let ready = await DomainIconStore.decoded(image)
-                        if DomainIconStore.isPaleOnTransparent(ready) {
-                            if paleFallback == nil { paleFallback = ready }
+                    // v6.27: UIImage(data:), уменьшение и preparingForDisplay()
+                    // — целиком в nonisolated-функции, то есть в фоновой задаче,
+                    // а не на главном акторе: PNG не распаковывается на главном
+                    // потоке при появлении строки.
+                    if let prepared = await DomainIconStore.prepareCandidate(data: data) {
+                        if prepared.pale {
+                            if paleFallback == nil { paleFallback = prepared.image }
                             continue
                         }
-                        return ready
+                        return prepared.image
                     }
                 } catch {
                     continue
@@ -297,6 +297,17 @@ final class DomainIconStore {
             misses[key] = Date()
         }
         return image
+    }
+
+    /// v6.27: распаковка favicon целиком в фоне (nonisolated async — уходит
+    /// с главного актора): `UIImage(data:)` → миниатюра → `preparingForDisplay()`
+    /// → проверка «белой на прозрачном». В кэш и в ячейку попадает уже
+    /// готовая к показу картинка.
+    nonisolated static func prepareCandidate(data: Data, maxPx: CGFloat = 96) async -> (image: UIImage, pale: Bool)? {
+        guard let image = UIImage(data: data),
+              image.size.width >= 8, image.size.height >= 8 else { return nil }
+        let ready = await decoded(image, maxPx: maxPx)
+        return (ready, isPaleOnTransparent(ready))
     }
 
     /// v6.16: готовая для экрана иконка — миниатюра до 96×96 px (с запасом

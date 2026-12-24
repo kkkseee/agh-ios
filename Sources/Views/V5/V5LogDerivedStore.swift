@@ -33,6 +33,9 @@ struct V5LogDerivedInput: Sendable {
     /// v6.26: склейка DNS-записи (`A`/`AAAA`/`HTTPS`) и `TCP :443` одного
     /// домена и устройства рядом по времени (0–3 с) в одну строку.
     let mergeDnsAndTcp: Bool
+    /// v6.27: склейка пары DNS-записей `A` + `HTTPS` (+ `AAAA`) одного
+    /// домена, устройства, источника, статуса и маршрута в окне 0–3 с.
+    let mergeDnsTypes: Bool
 }
 
 /// Чистая сборка производных данных Журнала. Выполняется вне главного
@@ -72,6 +75,13 @@ enum V5LogDeriver {
                     || (row.ip ?? "").contains(q) else { continue }
             }
             filtered.append(row)
+        }
+        // v6.27: склейка «A + HTTPS (+ AAAA)» одного домена, устройства,
+        // источника, статуса и маршрута (тумблер `mergeDnsTypes`) — до лимита
+        // показа. Выполняется первой: если включён и `mergeDnsAndTcp`, TCP :443
+        // цепляется уже к склеенной DNS-строке.
+        if input.mergeDnsTypes {
+            filtered = V5LogDeriver.mergeDnsRecords(filtered)
         }
         // v6.26: склейка «A + TCP :443» одного домена и устройства (тумблер
         // `mergeDnsAndTcp`) — до лимита показа, чтобы склеенная строка не
@@ -165,6 +175,116 @@ extension V5LogDeriver {
         let after = s[r.upperBound...]
         if let first = after.first, first.isNumber { return nil }
         return ":443"
+    }
+
+    /// v6.27: склейка DNS-записей `A` + `HTTPS` (+ `AAAA`) одного домена
+    /// в одну строку «A · HTTPS · 3 мс».
+    ///
+    /// Жёсткие правила безопасности (чтобы ничего не потерять):
+    /// - только один домен (без учёта регистра), одно устройство (`deviceID`),
+    ///   один источник (`source`), одинаковый статус (`blocked`), одинаковый
+    ///   маршрут (`routeKey`; route_map строится по домену, так что у одного
+    ///   домена маршрут один — сравнение защищает от расхождений),
+    /// - только записи `A` / `AAAA` / `HTTPS` без `connection` и с датой,
+    /// - окно ≤ 3 с от основной (самой свежей) строки пачки,
+    /// - не больше одной записи каждого типа в пачке (повторные запросы того
+    ///   же типа остаются отдельными строками),
+    /// - основная строка — самая свежая (первая в ленте), порядок остальных
+    ///   строк не меняется;
+    /// - пинг строки — максимальный среди склеенных записей;
+    /// - все записи пачки сохраняются в `mergedDnsDetails` для карточки.
+    static func mergeDnsRecords(_ rows: [V5MergedRow]) -> [V5MergedRow] {
+        let dnsTypes: Set<String> = ["A", "AAAA", "HTTPS"]
+        struct BucketKey: Hashable {
+            let domain: String
+            let device: String
+            let source: String
+            let blocked: Bool
+            let route: String
+        }
+        // Кандидаты группируются по ключу — сравнение идёт только внутри
+        // своей небольшой корзины, а не по всей ленте (16 000+ строк).
+        var buckets: [BucketKey: [Int]] = [:]
+        for (i, row) in rows.enumerated() {
+            guard row.connection == nil, row.date != nil,
+                  let qt = row.qtype?.uppercased(), dnsTypes.contains(qt) else { continue }
+            let key = BucketKey(domain: row.domain.lowercased(),
+                                device: row.deviceID,
+                                source: row.source,
+                                blocked: row.blocked,
+                                route: row.routeKey)
+            buckets[key, default: []].append(i)
+        }
+
+        var consumed = Set<Int>()
+        var mergedInto: [Int: [Int]] = [:]   // основная строка → поглощённые
+        for (_, indices) in buckets {
+            // Лента отсортирована от свежих к старым: индекс меньше — новее.
+            for i in indices where !consumed.contains(i) {
+                let anchor = rows[i]
+                guard let anchorDate = anchor.date,
+                      let anchorType = anchor.qtype?.uppercased() else { continue }
+                let anchorTs = anchorDate.timeIntervalSince1970
+                // По одной ближайшей записи каждого другого типа.
+                var best: [String: (idx: Int, delta: Double)] = [:]
+                for j in indices where j > i && !consumed.contains(j) {
+                    let other = rows[j]
+                    guard let t = other.qtype?.uppercased(), t != anchorType,
+                          let od = other.date else { continue }
+                    let delta = abs(od.timeIntervalSince1970 - anchorTs)
+                    guard delta <= 3.0 else { continue }
+                    if let cur = best[t], cur.delta <= delta { continue }
+                    best[t] = (j, delta)
+                }
+                guard !best.isEmpty else { continue }
+                let group = best.values.map { $0.idx }.sorted()
+                for idx in group { consumed.insert(idx) }
+                mergedInto[i] = group
+            }
+        }
+        guard !mergedInto.isEmpty else { return rows }
+
+        var out: [V5MergedRow] = []
+        out.reserveCapacity(rows.count - consumed.count)
+        for i in rows.indices {
+            if consumed.contains(i) { continue }
+            var row = rows[i]
+            if let group = mergedInto[i] {
+                let all = [i] + group
+                var details: [V5LogMergedDnsRecord] = []
+                details.reserveCapacity(all.count)
+                var maxElapsed: Double? = nil
+                var types = Set<String>()
+                for idx in all {
+                    let r = rows[idx]
+                    let t = (r.qtype ?? "").uppercased()
+                    types.insert(t)
+                    if let v = r.elapsedValue {
+                        maxElapsed = max(maxElapsed ?? v, v)
+                    }
+                    details.append(V5LogMergedDnsRecord(
+                        id: r.id,
+                        type: t,
+                        elapsed: r.elapsed,
+                        elapsedValue: r.elapsedValue,
+                        answers: r.answers,
+                        blocked: r.blocked,
+                        rule: r.rule,
+                        time: r.timeWithDate.isEmpty ? r.time : r.timeWithDate,
+                        stamp: r.stamp ?? r.time))
+                }
+                // «A · AAAA · HTTPS» — всегда в одном каноническом порядке.
+                let order = ["A", "AAAA", "HTTPS"]
+                let label = order.filter { types.contains($0) }.joined(separator: " · ")
+                row.mergedTypesLabel = label.isEmpty ? nil : label
+                row.mergedDnsDetails = details
+                // Пинг строки — максимальный: медленный запрос не спрятать
+                // за быстрым кэш-ответом.
+                if let maxElapsed { row.elapsedValue = maxElapsed }
+            }
+            out.append(row)
+        }
+        return out
     }
 
     /// v6.26: склейка DNS-записи (`A`/`AAAA`/`HTTPS`) и `TCP :443` одного

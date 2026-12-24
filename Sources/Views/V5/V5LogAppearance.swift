@@ -432,6 +432,10 @@ struct V5LogAppearance: Codable, Equatable {
     /// v6.26: склейка DNS-записи (`A`/`AAAA`/`HTTPS`) и `TCP :443` одного
     /// домена и устройства рядом по времени (0–3 с) в одну строку.
     var mergeDnsAndTcp: Bool = false
+    /// v6.27: склейка пары DNS-записей `A` + `HTTPS` (+ `AAAA`) одного
+    /// домена, устройства, источника, статуса и маршрута в окне 0–3 с
+    /// в одну строку «A · HTTPS · 3 мс» (пинг — максимальный).
+    var mergeDnsTypes: Bool = false
     /// v6.26: прятать правый плавающий стек кнопок во время прокрутки.
     var hideFloatingStackOnScroll: Bool = true
     /// v6.24: устаревшее — автоскрытие шапки при скролле убрано в 6.25
@@ -708,6 +712,8 @@ extension V5LogAppearance {
         case showSourceCapsule, showDeviceCapsule, showRouteCapsule
         case sourceCapsuleColor, deviceCapsuleColor, routeCapsuleColor
         case mergeDnsAndTcp, hideFloatingStackOnScroll
+        // v6.27
+        case mergeDnsTypes
     }
 
     init(from decoder: Decoder) throws {
@@ -761,6 +767,8 @@ extension V5LogAppearance {
         routeCapsuleColor = try c.decodeIfPresent(V5LogRGB.self, forKey: .routeCapsuleColor)
         mergeDnsAndTcp = try c.decodeIfPresent(Bool.self, forKey: .mergeDnsAndTcp) ?? d.mergeDnsAndTcp
         hideFloatingStackOnScroll = try c.decodeIfPresent(Bool.self, forKey: .hideFloatingStackOnScroll) ?? d.hideFloatingStackOnScroll
+        // v6.27: стили 6.24–6.26 без этого поля читаются с дефолтом false.
+        mergeDnsTypes = try c.decodeIfPresent(Bool.self, forKey: .mergeDnsTypes) ?? d.mergeDnsTypes
     }
 
     func encode(to encoder: Encoder) throws {
@@ -812,6 +820,7 @@ extension V5LogAppearance {
         try c.encodeIfPresent(routeCapsuleColor, forKey: .routeCapsuleColor)
         try c.encode(mergeDnsAndTcp, forKey: .mergeDnsAndTcp)
         try c.encode(hideFloatingStackOnScroll, forKey: .hideFloatingStackOnScroll)
+        try c.encode(mergeDnsTypes, forKey: .mergeDnsTypes)
     }
 }
 

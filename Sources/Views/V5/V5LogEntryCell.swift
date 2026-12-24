@@ -57,8 +57,9 @@ final class V5LogPillLabel: UILabel {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        clipsToBounds = true
-        layer.masksToBounds = true
+        // v6.27: без masksToBounds/clipsToBounds — фон и рамка слоя сами
+        // скругляются по cornerRadius, а дочерних картинок для обрезки нет:
+        // убираем лишний offscreen-композит на каждой капсуле.
         layer.cornerCurve = .continuous
         textAlignment = .center
         lineBreakMode = .byTruncatingTail
@@ -92,9 +93,14 @@ final class V5LogPillLabel: UILabel {
                       height: ceil(size.height) + insets.top + insets.bottom)
     }
 
+    private var lastRadiusHeight: CGFloat = -1
+
     override func layoutSubviews() {
         super.layoutSubviews()
-        layer.cornerRadius = bounds.height / 2
+        let h = bounds.height
+        guard h != lastRadiusHeight else { return }
+        lastRadiusHeight = h
+        layer.cornerRadius = h / 2
     }
 }
 
@@ -110,9 +116,9 @@ final class V5LogDevicePill: UIControl {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        // v6.27: без masksToBounds — дочерних картинок у края нет (шеврон
+        // с отступом 6 pt внутри скругления), фон и рамка скругляются сами.
         layer.cornerCurve = .continuous
-        layer.masksToBounds = true
-        clipsToBounds = true
 
         label.font = UIFont.systemFont(ofSize: 10.5, weight: .semibold)
         label.textColor = .secondaryLabel
@@ -155,9 +161,14 @@ final class V5LogDevicePill: UIControl {
         fatalError("init(coder:) has not been implemented")
     }
 
+    private var lastRadiusHeight: CGFloat = -1
+
     override func layoutSubviews() {
         super.layoutSubviews()
-        layer.cornerRadius = bounds.height / 2
+        let h = bounds.height
+        guard h != lastRadiusHeight else { return }
+        lastRadiusHeight = h
+        layer.cornerRadius = h / 2
     }
 
     override var isHighlighted: Bool {
@@ -185,9 +196,9 @@ final class V5LogRouteBadgePill: UIView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        // v6.27: без masksToBounds — внутри только UILabel-ы без картинок,
+        // фон и рамка скругляются по cornerRadius без offscreen-композита.
         layer.cornerCurve = .continuous
-        layer.masksToBounds = true
-        clipsToBounds = true
         isUserInteractionEnabled = false
 
         flagLabel.font = UIFont.systemFont(ofSize: 10, weight: .semibold)
@@ -224,14 +235,25 @@ final class V5LogRouteBadgePill: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    private var lastRadiusHeight: CGFloat = -1
+
     override func layoutSubviews() {
         super.layoutSubviews()
-        layer.cornerRadius = bounds.height / 2
+        let h = bounds.height
+        guard h != lastRadiusHeight else { return }
+        lastRadiusHeight = h
+        layer.cornerRadius = h / 2
     }
 
+    /// v6.27: без вложенного Auto Layout (`systemLayoutSizeFitting`) —
+    /// прямая арифметика O(1): флаг (если виден) + отступ стека + текст + поля.
     override var intrinsicContentSize: CGSize {
-        let fit = stack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
-        return CGSize(width: ceil(fit.width) + insetX * 2, height: Self.height)
+        let flagHidden = flagLabel.isHidden
+        let flagWidth = flagHidden ? 0 : ceil(flagLabel.intrinsicContentSize.width)
+        let textWidth = ceil(textLabel.intrinsicContentSize.width)
+        let spacing = flagHidden ? 0 : stack.spacing
+        return CGSize(width: ceil(flagWidth + spacing + textWidth) + insetX * 2,
+                      height: Self.height)
     }
 
     /// Отделяет ведущий флаг-эмодзи (два regional indicator) от текста.
@@ -275,7 +297,8 @@ final class V5LogRouteBadgePill: UIView {
         // v6.26: свой фон капсулы маршрута (если задан), иначе обычная заливка.
         backgroundColor = appearance.capsuleFillColor(tint: tint, group: fillGroup)
         if let border = appearance.capsuleBorderColor(tint: tint) {
-            layer.borderWidth = 0.8
+            // v6.27: рамка — целый пиксель экрана (1 px), без субпикселя.
+            layer.borderWidth = V5LogStyle.pixelBorderWidth(scale: traitCollection.displayScale)
             layer.borderColor = border.cgColor
         } else {
             layer.borderWidth = 0
@@ -337,6 +360,11 @@ final class V5LogEntryCell: UICollectionViewListCell {
     private var iconTask: Task<Void, Never>?
     private var iconRoot = ""
     private var isWideLayout = false
+    /// v6.27: вид и подпись формы последнего `apply` — ключ кэша высот
+    /// (`preferredLayoutAttributesFitting`): быстрый скролл переиспользует
+    /// готовую высоту без полного Auto Layout расчёта.
+    private var currentAppearance: V5LogAppearance?
+    private var layoutSignature = ""
     /// Тап по имени устройства — открыть карточку устройства.
     var onDevice: (() -> Void)?
 
@@ -463,6 +491,8 @@ final class V5LogEntryCell: UICollectionViewListCell {
         detailLabel.textColor = .tertiaryLabel
         detailLabel.textAlignment = .right
         detailLabel.lineBreakMode = .byTruncatingTail
+        // v6.27: длинная подпись «A · AAAA · HTTPS» уступает место домену.
+        detailLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         dotLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .semibold)
         dotLabel.textColor = .quaternaryLabel
         dotLabel.text = "·"
@@ -558,6 +588,7 @@ final class V5LogEntryCell: UICollectionViewListCell {
     func apply(row: V5MergedRow, badgeText: String?, badgeTint: UIColor?, accent: UIColor,
                showsSeparator: Bool, appearance: V5LogAppearance, isHighlighted: Bool) {
         applyGeometry(appearance)
+        currentAppearance = appearance
 
         let blockedColor = appearance.blockedAccentUIColor
         let favorite = appearance.favoriteColorRGB(for: row.domain)
@@ -573,16 +604,15 @@ final class V5LogEntryCell: UICollectionViewListCell {
         } else {
             domainColor = appearance.allowedTextUIColor
         }
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineBreakMode = .byTruncatingTail
-        paragraph.alignment = .natural
-        let attributes: [NSAttributedString.Key: Any] = [
-            .font: domainFont,
-            .foregroundColor: domainColor,
-            .kern: -0.2,
-            .paragraphStyle: paragraph,
-        ]
         if let favorite {
+            // v6.27: NSAttributedString с общей paragraph — только для ★-доменов.
+            let paragraph = Self.tailParagraph
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: domainFont,
+                .foregroundColor: domainColor,
+                .kern: -0.2,
+                .paragraphStyle: paragraph,
+            ]
             let starFont = V5LogFonts.font(size: CGFloat(appearance.domainFontSize) * 0.86,
                                            weight: .bold, design: appearance.fontDesign)
             let text = NSMutableAttributedString(string: "★ ", attributes: [
@@ -593,7 +623,13 @@ final class V5LogEntryCell: UICollectionViewListCell {
             text.append(NSAttributedString(string: row.domain, attributes: attributes))
             domainLabel.attributedText = text
         } else {
-            domainLabel.attributedText = NSAttributedString(string: row.domain, attributes: attributes)
+            // v6.27: обычный домен — без создания NSMutableParagraphStyle и
+            // NSAttributedString на каждой ячейке при каждом реюзе.
+            domainLabel.attributedText = nil
+            domainLabel.text = row.domain
+            domainLabel.font = domainFont
+            domainLabel.textColor = domainColor
+            domainLabel.lineBreakMode = .byTruncatingTail
         }
 
         // Капсулы: источник, устройство, метка маршрута.
@@ -616,7 +652,8 @@ final class V5LogEntryCell: UICollectionViewListCell {
         devicePill.backgroundColor = appearance.capsuleFillColor(tint: appearance.neutralPillTint,
                                                                 group: appearance.deviceCapsuleColor)
         if let border = appearance.capsuleBorderColor(tint: appearance.deviceCapsuleColor?.uiColor ?? appearance.neutralPillTint) {
-            devicePill.layer.borderWidth = 0.8
+            // v6.27: рамка — целый пиксель экрана.
+            devicePill.layer.borderWidth = V5LogStyle.pixelBorderWidth(scale: traitCollection.displayScale)
             devicePill.layer.borderColor = border.cgColor
         } else {
             devicePill.layer.borderWidth = 0
@@ -686,6 +723,33 @@ final class V5LogEntryCell: UICollectionViewListCell {
         }
 
         applyIcon(root: row.iconRoot)
+        // v6.27: подпись формы строки для кэша высот — меняется только когда
+        // высота действительно может измениться.
+        let trailingDetail = !(detailLabel.isHidden && pingLabel.isHidden
+            && portLabel.isHidden && dotLabel.isHidden)
+        layoutSignature = Self.makeLayoutSignature(appearance: appearance,
+                                               ruleHidden: ruleRow.isHidden,
+                                               sourceHidden: sourceLabel.isHidden,
+                                               deviceHidden: devicePill.isHidden,
+                                               badgeHidden: badgePill.isHidden,
+                                               trailingDetail: trailingDetail)
+    }
+
+    /// v6.27: одна общая paragraph-стиль для ★-доменов — не создаётся на ячейку.
+    private static let tailParagraph: NSParagraphStyle = {
+        let p = NSMutableParagraphStyle()
+        p.lineBreakMode = .byTruncatingTail
+        p.alignment = .natural
+        return p
+    }()
+
+    private static func makeLayoutSignature(appearance: V5LogAppearance,
+                                        ruleHidden: Bool,
+                                        sourceHidden: Bool,
+                                        deviceHidden: Bool,
+                                        badgeHidden: Bool,
+                                        trailingDetail: Bool) -> String {
+        "\(appearance.fontDesign.rawValue)|\(appearance.domainFontSize)|\(appearance.captionFontSize)|\(appearance.domainLines.rawValue)|\(appearance.wideDomainLayout ? 1 : 0)|\(appearance.rowSpacing)|\(appearance.iconSize)|\(appearance.iconShape.rawValue)|\(appearance.showSourceCapsule ? 1 : 0)|\(appearance.showDeviceCapsule ? 1 : 0)|\(appearance.showRouteCapsule ? 1 : 0)|\(appearance.showChevron ? 1 : 0)|\(ruleHidden ? 0 : 1)|\(sourceHidden ? 0 : 1)|\(deviceHidden ? 0 : 1)|\(badgeHidden ? 0 : 1)|\(trailingDetail ? 1 : 0)"
     }
 
     private func style(pill: V5LogPillLabel, text: String, tint: UIColor, appearance: V5LogAppearance,
@@ -695,7 +759,8 @@ final class V5LogEntryCell: UICollectionViewListCell {
         pill.textColor = tint
         pill.backgroundColor = appearance.capsuleFillColor(tint: tint, group: group)
         if let border = appearance.capsuleBorderColor(tint: group?.uiColor ?? tint) {
-            pill.layer.borderWidth = 0.8
+            // v6.27: рамка — целый пиксель экрана.
+            pill.layer.borderWidth = V5LogStyle.pixelBorderWidth(scale: traitCollection.displayScale)
             pill.layer.borderColor = border.cgColor
         } else {
             pill.layer.borderWidth = 0
@@ -805,6 +870,32 @@ final class V5LogEntryCell: UICollectionViewListCell {
         onDevice?()
     }
 
+    // MARK: v6.27: кэш высоты строки
+
+    private static var heightCache: [String: CGFloat] = [:]
+
+    override func preferredLayoutAttributesFitting(_ layoutAttributes: UICollectionViewLayoutAttributes) -> UICollectionViewLayoutAttributes {
+        // Кэш только для стандартной однострочной (не wide) раскладки:
+        // 2 строки домена и «Широкий домен» зависят от переноса — штатный расчёт.
+        guard let appearance = currentAppearance,
+              appearance.domainLines == .one,
+              !appearance.wideDomainLayout,
+              !layoutSignature.isEmpty else {
+            return super.preferredLayoutAttributesFitting(layoutAttributes)
+        }
+        let width = layoutAttributes.size.width
+        let key = "\(layoutSignature)|\(Int((width * 100).rounded()))"
+        if let cached = Self.heightCache[key] {
+            let attrs = layoutAttributes.copy() as! UICollectionViewLayoutAttributes
+            attrs.frame.size.height = cached
+            return attrs
+        }
+        let attrs = super.preferredLayoutAttributesFitting(layoutAttributes)
+        if Self.heightCache.count > 512 { Self.heightCache.removeAll(keepingCapacity: true) }
+        Self.heightCache[key] = attrs.frame.size.height
+        return attrs
+    }
+
     // MARK: Цвета
 
     static func sourceTint(_ source: String, accent: UIColor) -> UIColor {
@@ -823,6 +914,13 @@ enum V5LogStyle {
         let scale = UITraitCollection.current.displayScale
         return 1.0 / max(2.0, scale > 0 ? scale : 3.0)
     }()
+
+    /// v6.27: толщина рамки капсул — целое число пикселей экрана
+    /// (1 px: 0.5 pt на 2x, 0.33 pt на 3x) без субпиксельного сглаживания.
+    static func pixelBorderWidth(scale: CGFloat) -> CGFloat {
+        let s = scale > 0 ? scale : 3.0
+        return 1.0 / max(2.0, s)
+    }
 }
 
 // MARK: - Карточка дня (decoration-вью секции)
