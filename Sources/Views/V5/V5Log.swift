@@ -509,6 +509,15 @@ struct LogV5View: View {
     /// v6.20: производные данные собираются в фоне (`Task.detached`) — в `body`
     /// больше нет синхронного `rebuildDerived` на 16 000+ записей.
     @StateObject private var feedStore = V5LogDerivedStore()
+    /// v6.30: пересчёт просили во время прокрутки — выполнить один раз после
+    /// её остановки.
+    @State private var derivedPending = false
+    /// v6.30: задача коалессирующего дебаунса `requestDerived()` (~220 мс).
+    @State private var derivedDebounce: Task<Void, Never>?
+    /// v6.30: номер явного действия пользователя (фильтр/устройство/поиск/
+    /// «Повторить»/pull-to-refresh) — координатор применяет его мгновенно,
+    /// без 300-мс паузы после прокрутки.
+    @State private var actionToken = 0
     /// v6.28: монитор фризов — лист с последними фризами.
     @State private var showHitchSheet = false
     /// Автодогрузка истории: сколько страниц подряд пришло без единой новой
@@ -724,14 +733,33 @@ struct LogV5View: View {
         let ndSig = Self.sourceSignature(frozenNextDNS, live: nextdns.logs,
                                          key: { $0.liveKey })
         let street = client.streetDomains.first.map { "\($0.ts ?? 0)|\($0.domain)" } ?? ""
+        // v6.30: стабильная подпись «улицы» без `last_seen_ts` — он меняется
+        // на каждом фоновом обновлении и гнал лишние derive. Для состава и
+        // порядка строк важны: владелец loopback-записей (id/имя/IP), порядок
+        // онлайн-клиентов и пауза.
+        let streetOwner = V5JournalFeed.activeStreetClient(client.streetClients)
+        let ownerSig = streetOwner.map { "\($0.id):\($0.name):\($0.source_ip ?? "")" } ?? "-"
         let clients = client.streetClients
-            .map { "\($0.id):\($0.isOnline ? 1 : 0):\($0.last_seen_ts ?? 0):\($0.paused == true || client.streetPausedIDs.contains($0.id) ? 1 : 0)" }
+            .map { "\($0.id):\($0.isOnline ? 1 : 0):\($0.paused == true || client.streetPausedIDs.contains($0.id) ? 1 : 0)" }
             .joined(separator: ",")
-        // v6.8: пауза домашних устройств — тумблер в строке журнала должен
-        // сразу перерисоваться после ответа роутера.
-        let pausedHome = tools.devices
-            .map { "\($0.ip):\($0.paused ? 1 : 0)" }
-            .joined(separator: ",")
+        // v6.30: пауза только выбранного устройства (кнопка «Пауза интернета»
+        // в шапке) — вместо карты всех устройств, которая меняется от фоновых
+        // обновлений и не влияет на строки ленты.
+        let selectedPause: String = {
+            let raw = deviceRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if raw.hasPrefix("home|") {
+                let ip = String(raw.dropFirst("home|".count))
+                let paused = tools.devices.first { $0.ip == ip }?.paused ?? false
+                return paused ? "1" : "0"
+            }
+            if raw.hasPrefix("street|") {
+                let id = String(raw.dropFirst("street|".count))
+                let paused = client.streetPausedIDs.contains(id)
+                    || client.streetClients.first { $0.id == id }?.paused == true
+                return paused ? "1" : "0"
+            }
+            return "-"
+        }()
         let filters = client.filtering?.filters?.count ?? 0
         let day = historyDay.map { "d\(Int($0.timeIntervalSince1970))" } ?? "live"
         let dayLog = Self.sourceSignature(frozenDayLog, live: client.dayLogItems,
@@ -739,23 +767,53 @@ struct LogV5View: View {
         // v6.15: история выбранного устройства (серверный фильтр client=<ip>)
         let devHist = client.deviceHistoryClient.isEmpty ? ""
             : "\(client.deviceHistoryClient)|\(client.deviceHistory.count)|\(client.deviceHistory.first?.id ?? "")|\(client.deviceHistoryDone ? 1 : 0)"
-        // v5.3.1: имена с роутера и список онлайн-устройств. Без них ждали
-        // новой записи в `queryLog`, чтобы лента и пикер перестали показывать
-        // IP вместо имён.
+        // v5.3.1: имена с роутера. Без них ждали новой записи в `queryLog`,
+        // чтобы лента и пикер перестали показывать IP вместо имён.
         // v5.3.4: отпечаток — по всем именам (роутер + сохранённые клиенты AGH),
         // иначе имена с диска не перестраивали уже собранную ленту.
-        let names = client.cachedDeviceNames.count + client.routerDeviceNames.count
+        // v6.30: убраны `onlineDevices.count`, `tools.devices.count` и общая
+        // карта пауз — фоновые обновления метаданных не меняют состав/порядок
+        // видимых строк; стабильный отпечаток имён оставлен.
         let namesPrint = client.deviceNamesFingerprint
-        let online = client.onlineDevices.count
-        return "\(flintSig)|\(ndSig)|\(client.streetDomains.count)|\(street)|\(clients)|\(filters)|\(day)|\(dayLog)|h\(devHist)|n\(names)|\(namesPrint)|o\(online)|p\(pausedHome)|\(tools.devices.count)"
+        return "\(flintSig)|\(ndSig)|\(client.streetDomains.count)|\(street)|\(ownerSig)|\(clients)|\(filters)|\(day)|\(dayLog)|h\(devHist)|n\(namesPrint)|s\(selectedPause)"
     }
 
     /// v6.20: запустить фоновый пересчёт производных данных — только при смене
     /// ключа (данные, фильтры, устройство, поиск, день, лимит). Сборка ленты
     /// идёт в `Task.detached` (`V5LogDerivedStore`), поэтому `body` больше не
     /// блокируется на 16 000+ записях; экран читает готовый снимок.
-    private func requestDerived() {
+    private func requestDerived(immediate: Bool = false) {
+        // v6.30: запоминаем ключ, который запрошен (даже до дебаунса) —
+        // `performLoadMore` по нему понимает, ждать ли снимок дальше.
+        feedStore.pendingKeyHint = derivedKey
+        // v6.30: пока лента в прокрутке (палец/инерция) — пересчёт не
+        // запускаем: копим один запрос и выполним его после остановки.
+        if isScrollingActive || V5LogLiveGate.shared.isScrolling {
+            derivedPending = true
+            derivedDebounce?.cancel()
+            derivedDebounce = nil
+            return
+        }
+        derivedDebounce?.cancel()
+        if immediate {
+            // Первичная сборка при открытии Журнала — без ожидания дебаунса.
+            derivedDebounce = nil
+            performDerived()
+            return
+        }
+        // v6.30: лёгкий коалессирующий дебаунс ~220 мс — серия событий
+        // (фильтр/страница/тик/маршруты) даёт один пересчёт, а не 21 подряд.
+        derivedDebounce = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 220_000_000)
+            guard !Task.isCancelled else { return }
+            performDerived()
+        }
+    }
+
+    /// v6.30: сам фоновый пересчёт (после дебаунса/остановки прокрутки).
+    private func performDerived() {
         let key = derivedKey
+        feedStore.pendingKeyHint = key
         guard feedStore.requestedKey != key else { return }
         // Строки AGH пересобираются только если сменились имена устройств
         // или фильтры, а не на каждом живом тике.
@@ -1056,7 +1114,19 @@ struct LogV5View: View {
         V5LogLiveGate.shared.isScrolling = active
         if isScrollingActive == active { return }
         isScrollingActive = active
-        guard !active else { return }
+        guard !active else {
+            // v6.30: старт прокрутки — отменяем ещё не сработавший дебаунс,
+            // пересчёт выполнится один раз после остановки.
+            if derivedDebounce != nil { derivedPending = true }
+            derivedDebounce?.cancel()
+            derivedDebounce = nil
+            return
+        }
+        // v6.30: пока листали, пересчёт откладывался — запускаем один раз.
+        if derivedPending {
+            derivedPending = false
+            requestDerived()
+        }
         if isAtTop && isFrozen {
             unfreezeLive(scrollToTop: false)
         }
@@ -1504,8 +1574,9 @@ struct LogV5View: View {
             // v6.20: сначала дождаться фоновой сборки после поднятия лимита
             // показа — «до» считается по уже применённому лимиту (как раньше),
             // а не по старому снимку.
-            requestDerived()
-            await feedStore.awaitApply()
+            let beforeKey = derivedKey
+            requestDerived(immediate: !auto)
+            await feedStore.awaitApplied(key: beforeKey)
             let shownBefore = rows.count
             // v6.26: пришла ли страница (`ok: true`) — в отличие от сбоя сети
             // или `ok: false`. Нужно, чтобы не ставить ложное «↻ Повторить»,
@@ -1527,8 +1598,11 @@ struct LogV5View: View {
             if state.nextdns { await nextdns.loadMoreLogs() }
             // v6.20: дождаться фоновой сборки новой страницы перед замером
             // (иначе `rows` ещё старый снимок и прирост строк теряется).
-            requestDerived()
-            await feedStore.awaitApply()
+            // v6.30: ждём именно снимок с новым ключом — пересчёт может быть
+            // отложен (прокрутка / дебаунс).
+            let afterKey = derivedKey
+            requestDerived(immediate: !auto)
+            await feedStore.awaitApplied(key: afterKey)
             // Страница могла не принести ни одной строки для текущего вида
             // (у выбранного NextDNS-устройства в ней нет его записей, или
             // фильтр не пропустил ни одной) — считаем такие страницы, чтобы
@@ -1656,6 +1730,7 @@ struct LogV5View: View {
                 appearance: appearance,
                 appearanceToken: appearanceToken,
                 highlightToken: highlightToken,
+                actionToken: actionToken,
                 onShowAll: {
                     Haptics.tap()
                     deviceRaw = ""
@@ -1687,7 +1762,10 @@ struct LogV5View: View {
                 onDevice: { row in
                     activeSheet = .device(device(for: row))
                 },
-                onLoadMore: { performLoadMore() },
+                onLoadMore: {
+                    actionToken += 1
+                    performLoadMore()
+                },
                 onAutoLoad: { performLoadMore(auto: true) },
                 // v6.17: только булево состояние верха — без scrollOffset на кадр.
                 // v6.19: пока идёт прокрутка (инерция), не размораживаем —
@@ -1701,7 +1779,10 @@ struct LogV5View: View {
                     freezeLiveIfNeeded()
                 },
                 onScrollPhaseChange: handleScrollPhase,
-                onRefresh: { await refreshAll() },
+                onRefresh: {
+                    await refreshAll()
+                    actionToken += 1
+                },
                 onPrefetchRoutes: { domains in
                     client.enqueueRouteBatch(domains: domains)
                 }
@@ -1891,6 +1972,7 @@ struct LogV5View: View {
                 }
                 .refreshable {
                     await refreshAll()
+                    actionToken += 1
                 }
                 // 6.1: повторный тап по вкладке «Журнал» — в самое начало
                 // ленты (тот же жест, что у стандартных приложений).
@@ -1918,8 +2000,8 @@ struct LogV5View: View {
                     }
                 }
                 // v6.20: фоновый пересчёт ленты при смене данных/фильтров.
-                .onChange(of: derivedKey, initial: true) { _, _ in
-                    requestDerived()
+                .onChange(of: derivedKey, initial: true) { old, _ in
+                    requestDerived(immediate: old == nil)
                 }
                 // v6.17: .task вместо .onAppear { Task } — отменяется при уходе с экрана.
                 .task {
@@ -2056,12 +2138,14 @@ struct LogV5View: View {
                     visibleLimit = 400
                     unfreezeLive(scrollToTop: false)
                     resetAutoLoad()
+                    actionToken += 1
                     Task { await applyDayFilter(filter) }
                 }
                 .onChange(of: deviceRaw) { _, _ in
                     visibleLimit = 400
                     unfreezeLive(scrollToTop: false)
                     resetAutoLoad()
+                    actionToken += 1
                     // v6.15: выбрано домашнее устройство — сразу подгружаем
                     // его историю (1 запрос с client=<ip>).
                     ensureDeviceHistory()
@@ -2070,8 +2154,12 @@ struct LogV5View: View {
                     visibleLimit = 400
                     unfreezeLive(scrollToTop: false)
                     resetAutoLoad()
+                    actionToken += 1
                 }
-                .onChange(of: search) { _, _ in clearAutoLoadCounters() }
+                .onChange(of: search) { _, _ in
+                    clearAutoLoadCounters()
+                    actionToken += 1
+                }
                 }
             }
         }
@@ -2100,6 +2188,7 @@ struct LogV5View: View {
             if appearance.showHitchLogger { V5LogHitchMonitor.shared.start() }
         }
         .onDisappear {
+            derivedDebounce?.cancel()
             V5LogHitchMonitor.shared.stop()
         }
         .onChange(of: appearance.showHitchLogger) { _, on in

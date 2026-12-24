@@ -31,6 +31,9 @@ struct V5LogSpanRecord {
     let name: String
     let ms: Double
     let endTime: CFTimeInterval
+    /// v6.30: спан фоновой работы (`derive` в `Task.detached`) — не блокирует
+    /// main thread и не может быть причиной фриза кадра.
+    let isBackground: Bool
 }
 
 /// v6.29: потокобезопасный приёмник спанов `beginSpan`/`endSpan`: писать
@@ -74,40 +77,62 @@ final class V5LogSpanRecorder: @unchecked Sendable {
         lock.unlock()
     }
 
-    func record(name: String, ms: Double, endTime: CFTimeInterval) {
+    func record(name: String, ms: Double, endTime: CFTimeInterval, background: Bool = false) {
         lock.lock()
         defer { lock.unlock() }
         guard enabled else { return }
-        recent.append(V5LogSpanRecord(name: name, ms: ms, endTime: endTime))
+        recent.append(V5LogSpanRecord(name: name, ms: ms, endTime: endTime, isBackground: background))
         if recent.count > Self.capacity { recent.removeFirst(recent.count - Self.capacity) }
-        if let prev = phaseMax[name] {
-            if ms > prev { phaseMax[name] = ms }
+        // v6.30: фоновая статистика хранится под префиксом `bg:` — в топ
+        // фаз main thread она не попадает.
+        let statKey = background ? "bg:\(name)" : name
+        if let prev = phaseMax[statKey] {
+            if ms > prev { phaseMax[statKey] = ms }
         } else {
-            phaseMax[name] = ms
+            phaseMax[statKey] = ms
         }
-        phaseTotal[name, default: 0] += ms
-        phaseCount[name, default: 0] += 1
+        phaseTotal[statKey, default: 0] += ms
+        phaseCount[statKey, default: 0] += 1
     }
 
-    /// Самый тяжёлый спан, завершившийся в интервале `(from, to]` — этом кадре.
+    /// Самый тяжёлый спан MAIN-потока, завершившийся в интервале `(from, to]`.
+    /// v6.30: фоновые спаны (`derive`) пропускаются — они не блокируют кадр.
     func heaviestSpan(from: CFTimeInterval, to: CFTimeInterval) -> V5LogSpanRecord? {
         lock.lock()
         defer { lock.unlock() }
         var best: V5LogSpanRecord?
-        for s in recent where s.endTime > from && s.endTime <= to {
+        for s in recent where !s.isBackground && s.endTime > from && s.endTime <= to {
             if best == nil || s.ms > best!.ms { best = s }
         }
         return best
     }
 
     /// Топ фаз по суммарному времени: (имя, максимум, число замеров, сумма).
+    /// v6.30: только main thread (без `bg:`-записей).
     func topPhases(limit: Int = 5) -> [(name: String, maxMs: Double, count: Int, totalMs: Double)] {
         lock.lock()
         defer { lock.unlock() }
-        let rows = phaseTotal.map { (name: $0.key,
-                                     maxMs: phaseMax[$0.key] ?? 0,
-                                     count: phaseCount[$0.key] ?? 0,
-                                     totalMs: $0.value) }
+        let rows = phaseTotal.compactMap { (key, total) -> (name: String, maxMs: Double, count: Int, totalMs: Double)? in
+            guard !key.hasPrefix("bg:") else { return nil }
+            return (name: key,
+                    maxMs: phaseMax[key] ?? 0,
+                    count: phaseCount[key] ?? 0,
+                    totalMs: total)
+        }
+        return Array(rows.sorted { $0.totalMs > $1.totalMs }.prefix(limit))
+    }
+
+    /// v6.30: фоновые фазы (`derive`) — отдельный список для поля `bg:`.
+    func backgroundPhases(limit: Int = 3) -> [(name: String, maxMs: Double, count: Int, totalMs: Double)] {
+        lock.lock()
+        defer { lock.unlock() }
+        let rows = phaseTotal.compactMap { (key, total) -> (name: String, maxMs: Double, count: Int, totalMs: Double)? in
+            guard key.hasPrefix("bg:") else { return nil }
+            return (name: String(key.dropFirst(3)),
+                    maxMs: phaseMax[key] ?? 0,
+                    count: phaseCount[key] ?? 0,
+                    totalMs: total)
+        }
         return Array(rows.sorted { $0.totalMs > $1.totalMs }.prefix(limit))
     }
 }
@@ -167,14 +192,14 @@ final class V5LogHitchMonitor: NSObject, ObservableObject {
 
     /// Закончить замер участка: спан ≥ 2 мс пишется в кольцевой буфер
     /// (последние 16) и в статистику фаз для топа отчёта.
-    nonisolated static func endSpan(_ name: String, start: CFTimeInterval) {
+    nonisolated static func endSpan(_ name: String, start: CFTimeInterval, background: Bool = false) {
         guard start > 0 else { return }
         let recorder = V5LogSpanRecorder.shared
         guard recorder.isEnabled else { return }
         let now = CACurrentMediaTime()
         let ms = (now - start) * 1000
         guard ms >= V5LogSpanRecorder.minSpanMs else { return }
-        recorder.record(name: name, ms: ms, endTime: now)
+        recorder.record(name: name, ms: ms, endTime: now, background: background)
     }
 
     /// Включить монитор (идемпотентно).
@@ -294,7 +319,7 @@ final class V5LogHitchMonitor: NSObject, ObservableObject {
     var report: String {
         let df = Self.timeFormatter
         var lines: [String] = []
-        lines.append("Монитор фризов AdGuard Home Manager 6.29")
+        lines.append("Монитор фризов AdGuard Home Manager 6.30")
         lines.append("Порог: > \(String(format: "%.1f", Self.thresholdMs)) мс (бюджет 120 Гц = 8.33 мс)")
         lines.append("Всего фризов: \(totalCount), максимум: \(String(format: "%.1f", maxMs)) мс")
         if samples.isEmpty {
@@ -309,6 +334,12 @@ final class V5LogHitchMonitor: NSObject, ObservableObject {
         if !top.isEmpty {
             let parts = top.map { "\($0.name) max \(String(format: "%.1f", $0.maxMs)) мс ×\($0.count)" }
             lines.append("Топ: " + parts.joined(separator: " · "))
+        }
+        // v6.30: фоновая сборка `derive` — отдельное поле, не причина фриза.
+        let bg = V5LogSpanRecorder.shared.backgroundPhases(limit: 3)
+        if !bg.isEmpty {
+            let parts = bg.map { "\($0.name) max \(String(format: "%.1f", $0.maxMs)) мс ×\($0.count)" }
+            lines.append("bg: " + parts.joined(separator: " · "))
         }
         return lines.joined(separator: "\n")
     }

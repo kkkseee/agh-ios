@@ -409,6 +409,13 @@ final class V5LogDerivedStore: ObservableObject {
     private var rowCache = V5JournalFeed.RowCache()
     private var generation = 0
     private var buildTask: Task<Void, Never>?
+    /// v6.30: ожидающие применения снимка (`performLoadMore` — «до/после»
+    /// страницы). Продолжения возобновляются, когда приедет снимок с их
+    /// ключом (или ключ устарел из-за нового запроса).
+    private var applyWaiters: [(key: String, cont: CheckedContinuation<Void, Never>)] = []
+    /// v6.30: ключ, запрошенный последним (ещё до дебаунса) — по нему видно,
+    /// ждать ли пересчёт дальше или ключ ожидающего уже устарел.
+    var pendingKeyHint = ""
 
     /// Сменились имена устройств или фильтры — строки Flint 4 собираются заново.
     func resetFlintRowCache(context: String) {
@@ -422,8 +429,44 @@ final class V5LogDerivedStore: ObservableObject {
         await buildTask?.value
     }
 
+    /// v6.30: дождаться снимка с конкретным ключом входа. Нужен, когда
+    /// пересчёт отложен (прокрутка / коалессирующий дебаунс) — тогда
+    /// `buildTask` ещё не создан, а `awaitApply()` вернулся бы раньше времени.
+    func awaitApplied(key: String) async {
+        if snapshot.signature == key { return }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            if snapshot.signature == key {
+                cont.resume()
+            } else {
+                applyWaiters.append((key: key, cont: cont))
+            }
+        }
+    }
+
+    private func resumeWaiters(appliedKey: String) {
+        guard !applyWaiters.isEmpty else { return }
+        let current = requestedKey
+        let hint = pendingKeyHint
+        var ready: [CheckedContinuation<Void, Never>] = []
+        var rest: [(key: String, cont: CheckedContinuation<Void, Never>)] = []
+        for waiter in applyWaiters {
+            // Точное совпадение — снимок для этого ожидающего применён.
+            // Устарел — запрошен/применён уже другой ключ (а не тот, что
+            // ещё ждёт своего дебаунса).
+            let superseded = hint.isEmpty ? (waiter.key != current) : (waiter.key != hint)
+            if waiter.key == appliedKey || superseded {
+                ready.append(waiter.cont)
+            } else {
+                rest.append(waiter)
+            }
+        }
+        applyWaiters = rest
+        for cont in ready { cont.resume() }
+    }
+
     /// Запустить фоновый пересчёт, если ключ входа изменился.
     func reload(input: V5LogDerivedInput) {
+        pendingKeyHint = input.key
         guard input.key != requestedKey else { return }
         requestedKey = input.key
         generation += 1
@@ -437,7 +480,10 @@ final class V5LogDerivedStore: ObservableObject {
             let span = V5LogHitchMonitor.beginSpan("derive")
             var cache = cacheCopy
             let out = V5LogDeriver.derive(input: input, rowCache: &cache)
-            V5LogHitchMonitor.endSpan("derive", start: span)
+            // v6.30: фоновая сборка не блокирует main thread — помечаем
+            // спан как фоновый, чтобы монитор фризов не считал её причиной
+            // фриза кадра (отдельное поле `bgDerive`).
+            V5LogHitchMonitor.endSpan("derive", start: span, background: true)
             if Task.isCancelled { return }
             let finalCache = cache
             await MainActor.run { [weak self] in
@@ -445,6 +491,7 @@ final class V5LogDerivedStore: ObservableObject {
                 V5LogHitchMonitor.shared.mark("derive")
                 self.rowCache = finalCache
                 self.snapshot = out
+                self.resumeWaiters(appliedKey: out.signature)
             }
         }
     }

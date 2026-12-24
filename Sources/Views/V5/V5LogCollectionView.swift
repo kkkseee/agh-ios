@@ -58,6 +58,10 @@ struct V5LogCollectionView: UIViewRepresentable {
     let appearanceToken: String
     /// Толчок подсветки новых строк после тапа по «↑ N новых».
     let highlightToken: Int
+    /// v6.30: номер явного действия пользователя (фильтр/устройство/поиск/
+    /// «Повторить»/pull-to-refresh) — такие обновления применяются мгновенно,
+    /// без 300-мс паузы после прокрутки.
+    let actionToken: Int
 
     let onShowAll: () -> Void
     let onRowTap: (V5MergedRow) -> Void
@@ -104,22 +108,30 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
     private var dayCounts: [String: (total: Int, blocked: Int)] = [:]
 
     private var lastStructural = ""
-    private var lastCounterToken = ""
-    private var lastEmptyToken = ""
-    private var lastFooterToken = ""
+    // v6.30: вместо пересборки строковых токенов — прямые поля для сравнения.
+    private var lastCounterText = ""
+    private var lastSourceSummary = ""
+    private var lastIsLive = false
+    private var lastEmptyText = ""
+    private var lastCanResetDevice = false
+    private var lastFooterModel = V5LogLoadMoreModel()
     private var lastBadgeSignature = ""
     private var lastAccent: Color?
     private var lastScrollToken = 0
     private var lastAppearanceToken = ""
     private var lastHighlightToken = 0
+    private var lastActionToken = 0
     private var lastPageTick = 0
     /// v6.29: дешёвая подпись последних применённых props — если ключевые
     /// поля не изменились, `update` выходит мгновенно.
     private var lastUpdateSignature = ""
 
     /// v6.28: во время прокрутки пришедшие props и структурные снимки
-    /// копятся и применяются сразу после остановки (без рывка «подтыкается»).
+    /// копятся и применяются после остановки (без рывка «подтыкается»).
     private var pendingProps = false
+    /// v6.30: отложенное на 300 мс после остановки прокрутки применение.
+    private var scrollSettlePending = false
+    private var settleWorkItem: DispatchWorkItem?
     /// v6.28: готовая палитра ячеек — пересобирается только при смене вида/темы.
     private var palette = V5LogResolvedPalette(appearance: .defaultAppearance(forDark: false))
     /// v6.28: кэш разобранных меток маршрута (строка → текст + UIColor)
@@ -278,37 +290,34 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         let lm0 = props.loadMore
         lastBadgeSignature = props.badgeSignature
         lastAccent = props.accent
-        lastCounterToken = counterSignature(props)
-        lastEmptyToken = emptySignature(props)
-        lastFooterToken = footerSignature(lm0)
+        lastCounterText = props.counterText
+        lastSourceSummary = props.sourceSummary
+        lastIsLive = props.isLive
+        lastEmptyText = props.emptyText
+        lastCanResetDevice = props.canResetDevice
+        lastFooterModel = lm0
+        lastActionToken = props.actionToken
+        lastScrollToken = props.scrollToTopToken
+        lastHighlightToken = props.highlightToken
+        lastPageTick = props.loadMore.pageTick
         lastUpdateSignature = updateSignature(props)
         return cv
     }
 
-    // MARK: v6.29: дешёвые подписи ключевых полей props
-
-    private func counterSignature(_ props: V5LogCollectionView) -> String {
-        "\(props.counterText)|\(props.sourceSummary)|\(props.isLive)"
-    }
-
-    private func emptySignature(_ props: V5LogCollectionView) -> String {
-        "\(props.emptyText)|\(props.canResetDevice)"
-    }
-
-    private func footerSignature(_ lm: V5LogLoadMoreModel) -> String {
-        "\(lm.title)|\(lm.icon)|\(lm.caption ?? "")|\(lm.disabled)|\(lm.manual)|\(lm.failed)|\(lm.isLoading)|\(lm.deviceDone)|\(lm.isEmpty)"
-    }
+    // MARK: v6.29–6.30: дешёвая подпись ключевых полей props
 
     /// v6.29: всё, что видит лента: токен снимка, счётчик, источники, Live,
-    /// метки маршрута, вид/тема, подсветка, прокрутка к верху, пусто/сброс и
-    /// все поля низа ленты. Акцент проверяется отдельно (`Color`).
+    /// метки маршрута, вид/тема, подсветка, прокрутка к верху, пусто/сброс,
+    /// низ ленты и явное действие пользователя. Акцент проверяется отдельно.
     private func updateSignature(_ props: V5LogCollectionView) -> String {
         let lm = props.loadMore
         return props.token
-            + "|\(counterSignature(props))|\(emptySignature(props))|\(footerSignature(lm))"
+            + "|\(props.counterText)|\(props.sourceSummary)|\(props.isLive)"
+            + "|\(props.emptyText)|\(props.canResetDevice)"
+            + "|\(lm.title)|\(lm.icon)|\(lm.caption ?? "")|\(lm.disabled)|\(lm.manual)|\(lm.failed)|\(lm.isLoading)|\(lm.deviceDone)|\(lm.isEmpty)"
             + "|\(props.badgeSignature)|\(props.appearanceToken)"
             + "|\(props.highlightToken)|\(props.scrollToTopToken)|\(props.scrollToTopAnimated ? 1 : 0)"
-            + "|\(lm.pageTick)"
+            + "|\(lm.pageTick)|\(props.actionToken)"
     }
 
     private func structuralToken(_ props: V5LogCollectionView) -> String {
@@ -336,12 +345,35 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         // observeTick и пересчёта токенов.
         let sig = updateSignature(props)
         if sig == lastUpdateSignature && lastAccent == props.accent { return }
-        observeTick(props.tick)
-        if isScrolling {
+        let explicit = isExplicitAction(props)
+        if explicit {
+            // v6.30: явное действие (фильтр/устройство/вид/«↑ N новых»/
+            // «Повторить»/pull-to-refresh/scrollToTop) — мгновенно, без паузы.
+            settleWorkItem?.cancel()
+            settleWorkItem = nil
+            scrollSettlePending = false
+            pendingProps = false
+            observeTick(props.tick)
+            applyUpdate(props: props)
+            return
+        }
+        // v6.30: во время прокрутки и 300-мс паузы после неё обновления
+        // копим — применим одним проходом после остановки.
+        if isScrolling || scrollSettlePending {
             pendingProps = true
             return
         }
+        observeTick(props.tick)
         applyUpdate(props: props)
+    }
+
+    /// v6.30: пришло ли обновление от явного действия пользователя.
+    private func isExplicitAction(_ props: V5LogCollectionView) -> Bool {
+        props.scrollToTopToken != lastScrollToken
+            || props.appearanceToken != lastAppearanceToken
+            || props.highlightToken != lastHighlightToken
+            || props.actionToken != lastActionToken
+            || props.loadMore.pageTick != lastPageTick
     }
 
     private func applyUpdate(props: V5LogCollectionView) {
@@ -387,41 +419,34 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
             applySnapshot(props: props)
         }
 
-        // v6.28: всё, что изменилось, — одним `reconfigureItems` и одним
-        // `apply(false)` за обновление (без reloadData и без N применений).
-        var toReconfigure: [V5LogItemID] = []
-
-        let counterToken = counterSignature(props)
-        let counterChanged = counterToken != lastCounterToken
-        if counterChanged { lastCounterToken = counterToken }
-
-        let emptyToken = emptySignature(props)
-        let emptyChanged = emptyToken != lastEmptyToken
-        if emptyChanged { lastEmptyToken = emptyToken }
-
         let lm = props.loadMore
-        let footerToken = footerSignature(lm)
-        let footerChanged = footerToken != lastFooterToken
-        if footerChanged { lastFooterToken = footerToken }
+        lastActionToken = props.actionToken
 
-        // v6.28: при структурном изменении `applySnapshot` уже обновил все
-        // видимые ячейки и футер в ТОМ ЖЕ `dataSource.apply` (reconfigureItems
-        // внутри нового снимка) — второй `dataSource.apply` не нужен.
+        // v6.30: если структура не менялась — не собираем строковые токены,
+        // сравниваем поля напрямую и перекрашиваем только видимые ячейки
+        // (~10) через cellForItem(at:) — без reconfigureItems/dataSource.apply.
         if !structuralChanged {
-            if accentChanged || counterChanged { toReconfigure.append(.counter) }
-            if accentChanged || emptyChanged { toReconfigure.append(.empty) }
-            if accentChanged || footerChanged { toReconfigure.append(.footer) }
-            if accentChanged || badgeChanged {
-                // Только видимые строки — при прокрутке новые ячейки получат свежую
-                // метку при обычной конфигурации (cellRegistration).
-                for ip in collectionView.indexPathsForVisibleItems {
-                    if let item = dataSource.itemIdentifier(for: ip), case .row = item {
-                        toReconfigure.append(item)
-                    }
-                }
+            let counterChanged = props.counterText != lastCounterText
+                || props.sourceSummary != lastSourceSummary
+                || props.isLive != lastIsLive
+            let emptyChanged = props.emptyText != lastEmptyText
+                || props.canResetDevice != lastCanResetDevice
+            let footerChanged = footerModelChanged(lm, lastFooterModel)
+            let rowsChanged = accentChanged || badgeChanged
+            if rowsChanged || counterChanged || emptyChanged || footerChanged || accentChanged {
+                repaintVisible(rows: rowsChanged,
+                               counter: accentChanged || counterChanged,
+                               empty: accentChanged || emptyChanged,
+                               footer: accentChanged || footerChanged)
             }
-            reconfigure(toReconfigure)
         }
+        // Запоминаем применённые значения для следующего сравнения.
+        lastCounterText = props.counterText
+        lastSourceSummary = props.sourceSummary
+        lastIsLive = props.isLive
+        lastEmptyText = props.emptyText
+        lastCanResetDevice = props.canResetDevice
+        lastFooterModel = lm
 
         // v6.28: стабильный маячок — после очередной страницы (`pageTick`)
         // автодогрузка продолжается, если маячок всё ещё виден у низа.
@@ -434,6 +459,38 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
             lastScrollToken = props.scrollToTopToken
             V5LogHitchMonitor.shared.mark("scrollToTop")
             scrollToTop(animated: props.scrollToTopAnimated)
+        }
+    }
+
+    /// v6.30: изменилось ли что-то в нижней ячейке (кроме `pageTick`).
+    private func footerModelChanged(_ a: V5LogLoadMoreModel, _ b: V5LogLoadMoreModel) -> Bool {
+        a.title != b.title || a.icon != b.icon || a.caption != b.caption
+            || a.disabled != b.disabled || a.manual != b.manual || a.failed != b.failed
+            || a.isLoading != b.isLoading || a.deviceDone != b.deviceDone
+            || a.isEmpty != b.isEmpty
+    }
+
+    /// v6.30: прямая перекраска только видимых ячеек (≈10) — O(видимых), ноль
+    /// диффинга и ноль вызовов `dataSource.apply`/`reconfigureItems`.
+    private func repaintVisible(rows: Bool, counter: Bool, empty: Bool, footer: Bool) {
+        guard rows || counter || empty || footer else { return }
+        let span = V5LogHitchMonitor.beginSpan("repaintVisible")
+        defer { V5LogHitchMonitor.endSpan("repaintVisible", start: span) }
+        for ip in collectionView.indexPathsForVisibleItems {
+            guard let item = dataSource.itemIdentifier(for: ip),
+                  let cell = collectionView.cellForItem(at: ip) else { continue }
+            switch item {
+            case .row where rows:
+                if let entry = cell as? V5LogEntryCell { configureEntry(cell: entry, item: item) }
+            case .counter where counter:
+                if let c = cell as? V5LogCounterCell { configureCounter(cell: c, item: item) }
+            case .empty where empty:
+                if let c = cell as? V5LogEmptyCell { configureEmpty(cell: c, item: item) }
+            case .footer where footer:
+                if let c = cell as? V5LogFooterCell { configureFooter(cell: c, item: item) }
+            default:
+                break
+            }
         }
     }
 
@@ -568,6 +625,7 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         defer { V5LogHitchMonitor.endSpan("applySnapshot", start: span) }
         let anchor = !atTop ? captureAnchor() : nil
         let oldItems = currentItemSet
+        let oldOrder = snapshot.itemIdentifiers
 
         var snap = NSDiffableDataSourceSnapshot<V5LogSectionKind, V5LogItemID>()
         var rows: [V5LogItemID: V5MergedRow] = [:]
@@ -634,23 +692,17 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         dayCounts = counts
         rowMap = rows
         lastRowItems = lastItems
-        let newItems = Set(snap.itemIdentifiers)
+        let newOrder = snap.itemIdentifiers
+        let newItems = Set(newOrder)
         currentItemSet = newItems
         snapshot = snap
-        // v6.28: один `dataSource.apply` — новые ячейки конфигурируются
-        // регистрацией, оставшиеся видимые (счётчик, пусто, футер, строки)
-        // перекрашиваются через `reconfigureItems` в ЭТОМ ЖЕ снимке.
-        var refresh: [V5LogItemID] = []
-        if oldItems.contains(.counter), newItems.contains(.counter) { refresh.append(.counter) }
-        if oldItems.contains(.empty), newItems.contains(.empty) { refresh.append(.empty) }
-        if oldItems.contains(.footer), newItems.contains(.footer) { refresh.append(.footer) }
-        for ip in collectionView.indexPathsForVisibleItems {
-            if let item = dataSource.itemIdentifier(for: ip), case .row = item,
-               oldItems.contains(item), newItems.contains(item) {
-                refresh.append(item)
-            }
+        // v6.30: состав и порядок ID не изменились — поменялись только данные
+        // (статус/пинг/текст). Полный `dataSource.apply` не нужен: обновляем
+        // видимые ячейки напрямую (~10) через cellForItem(at:).
+        if !sectionsChanged && oldOrder == newOrder {
+            repaintVisible(rows: true, counter: true, empty: true, footer: true)
+            return
         }
-        if !refresh.isEmpty { snap.reconfigureItems(refresh) }
         if let anchor {
             // v6.24: пока пользователь не наверху — жёстко держим верхнюю
             // видимую строку на том же месте (новые запросы сверху, автодогрузка,
@@ -665,6 +717,9 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
             if sectionsChanged { collectionView.collectionViewLayout.invalidateLayout() }
         }
         applyCardStyleToVisible()
+        // v6.30: без `reconfigureItems` в снимке — пережившие apply видимые
+        // ячейки перекрашиваем напрямую (новые уже собраны регистрацией).
+        repaintVisible(rows: true, counter: true, empty: true, footer: true)
     }
 
     private func armHighlight(_ items: Set<V5LogItemID>) {
@@ -674,29 +729,9 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             guard !Task.isCancelled, let self else { return }
             self.highlightedItems.removeAll()
-            var visible: [V5LogItemID] = []
-            for ip in self.collectionView.indexPathsForVisibleItems {
-                if let item = self.dataSource.itemIdentifier(for: ip), case .row = item {
-                    visible.append(item)
-                }
-            }
-            self.reconfigure(visible)
+            // v6.30: снять подсветку — прямой перекраской видимых строк.
+            self.repaintVisible(rows: true, counter: false, empty: false, footer: false)
         }
-    }
-
-    /// v6.20: без `reloadData` — только `reconfigureItems` и применение без
-    /// анимации (NetNewsWire: `snapshot.reconfigureItems([...])` + `apply(false)`).
-    private func reconfigure(_ candidates: [V5LogItemID]) {
-        var seen = Set<V5LogItemID>()
-        let valid = candidates.filter { currentItemSet.contains($0) && seen.insert($0).inserted }
-        guard !valid.isEmpty else { return }
-        V5LogHitchMonitor.shared.mark("reconfigure")
-        let span = V5LogHitchMonitor.beginSpan("reconfigure")
-        defer { V5LogHitchMonitor.endSpan("reconfigure", start: span) }
-        var snap = snapshot
-        snap.reconfigureItems(valid)
-        snapshot = snap
-        dataSource.apply(snap, animatingDifferences: false)
     }
 
     private func footerItems(_ loadMore: V5LogLoadMoreModel) -> [V5LogItemID] {
@@ -847,6 +882,11 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        // v6.30: свайп начался — отменяем отложенное применение (внутри
+        // setScrolling(true)); после его остановки будет новый 300-мс таймер.
+        settleWorkItem?.cancel()
+        settleWorkItem = nil
+        scrollSettlePending = false
         setScrolling(true)
     }
 
@@ -868,20 +908,44 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         // v6.29: синхронно сообщаем Live-циклу (он спит, пока идёт прокрутка).
         V5LogLiveGate.shared.isScrolling = active
         V5LogHitchMonitor.shared.mark("scrollPhase")
+        if active {
+            // v6.30: новый свайп во время 300-мс паузы — отменяем отложенное
+            // применение (оно случится после остановки уже этого свайпа).
+            settleWorkItem?.cancel()
+            settleWorkItem = nil
+            scrollSettlePending = false
+        } else {
+            // v6.30: не бьём applySnapshot в ту же миллисекунду после останова
+            // пальца/инерции — планируем через ~300 мс.
+            scrollSettlePending = true
+            scheduleSettle()
+        }
         // v6.28: не мутируем @State экрана синхронно внутри делегата UIKit
         // (это давало рывок на старте свайпа) — только со следующим витком
-        // главного потока. После остановки прокрутки там же применяем
-        // накопленные props (отложенные снимки и restoreAnchor).
+        // главного потока.
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             self.props?.onScrollPhaseChange(active)
-            if !active, self.pendingProps {
+        }
+    }
+
+    /// v6.30: применение накопленных props через 300 мс после остановки.
+    private func scheduleSettle() {
+        settleWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.settleWorkItem = nil
+            self.scrollSettlePending = false
+            guard !self.isScrolling else { return }
+            if self.pendingProps {
                 self.pendingProps = false
                 if let latest = self.props {
                     self.applyUpdate(props: latest)
                 }
             }
         }
+        settleWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: work)
     }
 
     @objc private func handleRefresh() {
