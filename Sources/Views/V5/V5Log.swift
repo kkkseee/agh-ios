@@ -516,7 +516,7 @@ struct LogV5View: View {
     @State private var derivedDebounce: Task<Void, Never>?
     /// v6.30: номер явного действия пользователя (фильтр/устройство/поиск/
     /// «Повторить»/pull-to-refresh) — координатор применяет его мгновенно,
-    /// без 300-мс паузы после прокрутки.
+    /// без паузы оседания после прокрутки (v6.32: 500 мс).
     @State private var actionToken = 0
     /// v6.28: монитор фризов — лист с последними фризами.
     @State private var showHitchSheet = false
@@ -1190,7 +1190,9 @@ struct LogV5View: View {
 
     /// v6.25: единая плавающая пилюля Журнала — одинаковая высота 32 pt,
     /// `Capsule()`, шрифт 13 pt semibold, одинаковые поля 13 pt, иконка слева
-    /// и мягкая тень. Цвета семантические: `destructive` — акцентная зелёная
+    /// и чёткий контур 0.8 pt без мягкой тени (v6.32: drop-shadow заставлял
+    /// перекомпоновывать весь прокручиваемый список под кнопками на каждом
+    /// кадре 120 Гц). Цвета семантические: `destructive` — акцентная зелёная
     /// для «↑ N новых», остальные — стекло системной подложки (акцентная
     /// обводка, когда фильтр/шапка активны).
     private func floatingPill(icon: String, title: String, active: Bool = false,
@@ -1199,11 +1201,11 @@ struct LogV5View: View {
                               action: @escaping () -> Void) -> some View {
         let fill: Color = destructive
             ? accent
-            : Color(uiColor: .secondarySystemGroupedBackground).opacity(0.94)
+            : Color(uiColor: .secondarySystemGroupedBackground).opacity(0.97)
         let foreground: Color = destructive ? .white : (active ? accent : Color.primary)
         let border: Color = destructive
-            ? Color.white.opacity(0.30)
-            : (active ? accent : Color.primary).opacity(active ? 0.45 : 0.10)
+            ? Color.white.opacity(0.38)
+            : (active ? accent : Color.primary).opacity(active ? 0.50 : 0.16)
         return Button(action: action) {
             HStack(spacing: 5) {
                 Image(systemName: icon)
@@ -1217,8 +1219,7 @@ struct LogV5View: View {
             .padding(.horizontal, 13)
             .frame(height: 32)
             .background(fill, in: Capsule())
-            .overlay(Capsule().strokeBorder(border, lineWidth: 0.7))
-            .shadow(color: .black.opacity(0.16), radius: 6, y: 2)
+            .overlay(Capsule().strokeBorder(border, lineWidth: 0.8))
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
@@ -1251,10 +1252,9 @@ struct LogV5View: View {
                             .font(.system(size: 13, weight: .bold))
                             .foregroundStyle(Color.primary)
                             .frame(width: 32, height: 32)
-                            .background(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.94),
+                            .background(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.97),
                                         in: Circle())
-                            .overlay(Circle().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.7))
-                            .shadow(color: .black.opacity(0.16), radius: 6, y: 2)
+                            .overlay(Circle().strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.8))
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
@@ -1285,9 +1285,8 @@ struct LogV5View: View {
                     .font(.system(size: 13, weight: .bold))
                     .foregroundStyle(Color.primary)
                     .frame(width: 36, height: 36)
-                    .background(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.94), in: Circle())
-                    .overlay(Circle().strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.7))
-                    .shadow(color: .black.opacity(0.16), radius: 6, y: 2)
+                    .background(Color(uiColor: .secondarySystemGroupedBackground).opacity(0.97), in: Circle())
+                    .overlay(Circle().strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.8))
                 if count > 0 {
                     Text(count > 99 ? "99+" : "\(count)")
                         .font(.system(size: 9, weight: .bold).monospacedDigit())
@@ -1722,6 +1721,7 @@ struct LogV5View: View {
             V5LogCollectionView(
                 token: feedToken,
                 sections: daySections,
+                totalRows: allRows.count,
                 counterText: counterText,
                 sourceSummary: sourceSummary,
                 isLive: isLive,
@@ -1872,6 +1872,9 @@ struct LogV5View: View {
     // MARK: - Экран
 
     var body: some View {
+        // v6.32: лёгкий счётчик пересборок LogV5View.body для отчёта монитора
+        // фризов (при выключенном мониторе — одна проверка флага).
+        let _ = V5LogHitchMonitor.noteBodyTick()
         VStack(spacing: 0) {
             // v6.25: ручное сворачивание шапки — только кнопкой «Свернуть»
             // в плавающем стеке; автоскрытие при скролле убрано.
@@ -1893,9 +1896,10 @@ struct LogV5View: View {
                     // v6.26: во время прокрутки стек плавно прячется (тумблер
                     // `hideFloatingStackOnScroll`, по умолчанию включён).
                     floatingStack
-                        // v6.28: стек с тенями — один композитный слой; при скрытии
-                        // на старте драга прячем мгновенно (без анимации opacity
-                        // поверх динамических теней), показываем плавно.
+                        // v6.32: без drop-shadow (чёткий контур 0.8 pt) — стек
+                        // больше не перекомпоновывает список под кнопками на
+                        // каждом кадре; при скрытии на старте драга прячем
+                        // мгновенно, показываем плавно.
                         .compositingGroup()
                         .opacity(floatingStackHiddenByScroll ? 0 : 1)
                         .allowsHitTesting(!floatingStackHiddenByScroll)

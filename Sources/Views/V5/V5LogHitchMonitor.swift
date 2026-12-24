@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import QuartzCore
+import Darwin
 
 // MARK: - v6.28–6.29: лёгкий монитор фризов Журнала (CADisplayLink, 120 Гц)
 
@@ -16,12 +17,37 @@ struct V5LogHitchSample: Identifiable {
     /// v6.29: точная длительность этого спана в миллисекундах (nil — спанов
     /// в кадре не было).
     let spanMs: Double?
+    /// v6.32: ВСЕ main-thread спаны кадра (список `name:X.X`), а не только
+    /// самый тяжёлый.
+    let spans: [String]
+    /// v6.32: фаза прокрутки в момент кадра — `drag` / `decel` / `idle`.
+    let phase: String
+    /// v6.32: скорость прокрутки ленты, pt/s.
+    let speed: Double
+    /// v6.32: contentOffset.y ленты в момент кадра.
+    let offsetY: Double
+    /// v6.32: реальная частота этого кадра из `targetTimestamp - timestamp`, Гц.
+    let hz: Int
+    /// v6.32: сколько раз пересобрался `LogV5View.body` с прошлого кадра.
+    let bodyDelta: Int
     /// Готовая строка причины: «applySnapshot (31.4 мс)» или «frame».
     var reason: String {
         if let spanMs, spanName != "frame" {
             return "\(spanName) (\(String(format: "%.1f", spanMs)) мс)"
         }
         return "frame"
+    }
+
+    /// v6.32: подробная строка диагностики кадра для отчёта: фаза, скорость,
+    /// offset, частота, `body+N` (если N > 0) и все спаны кадра.
+    var detail: String {
+        var parts: [String] = [
+            "\(phase) \(String(format: "%.0f", speed))pt/s y=\(String(format: "%.1f", offsetY))",
+            "\(hz)Гц",
+        ]
+        if bodyDelta > 0 { parts.append("body+\(bodyDelta)") }
+        parts.append(spans.isEmpty ? "frame" : spans.joined(separator: " "))
+        return parts.joined(separator: " · ")
     }
 }
 
@@ -43,8 +69,9 @@ final class V5LogSpanRecorder: @unchecked Sendable {
     static let shared = V5LogSpanRecorder()
     /// Спаны короче 2 мс не записываются — не интересны и не копятся.
     static let minSpanMs: Double = 2.0
-    /// Кольцевой буфер последних спанов.
-    private static let capacity = 16
+    /// Кольцевой буфер последних спанов (v6.32: 32 вместо 16 — чтобы в кадр
+    /// с applySnapshot поместились все спаны, а не только последние 16).
+    private static let capacity = 32
 
     private let lock = NSLock()
     private var enabled = false
@@ -52,6 +79,8 @@ final class V5LogSpanRecorder: @unchecked Sendable {
     private var phaseMax: [String: Double] = [:]
     private var phaseTotal: [String: Double] = [:]
     private var phaseCount: [String: Int] = [:]
+    /// v6.32: число пересборок `LogV5View.body` с момента включения/сброса.
+    private var bodyCount = 0
 
     private init() {}
 
@@ -74,7 +103,24 @@ final class V5LogSpanRecorder: @unchecked Sendable {
         phaseMax.removeAll()
         phaseTotal.removeAll()
         phaseCount.removeAll()
+        bodyCount = 0
         lock.unlock()
+    }
+
+    /// v6.32: лёгкий инкремент пересборки `LogV5View.body`. Выключенный
+    /// монитор ничего не пишет — одна проверка флага, без аллокаций.
+    func noteBodyTick() {
+        lock.lock()
+        if enabled { bodyCount += 1 }
+        lock.unlock()
+    }
+
+    /// v6.32: текущее число пересборок `LogV5View.body`.
+    func bodyCountSnapshot() -> Int {
+        lock.lock()
+        let c = bodyCount
+        lock.unlock()
+        return c
     }
 
     func record(name: String, ms: Double, endTime: CFTimeInterval, background: Bool = false) {
@@ -105,6 +151,14 @@ final class V5LogSpanRecorder: @unchecked Sendable {
             if best == nil || s.ms > best!.ms { best = s }
         }
         return best
+    }
+
+    /// v6.32: ВСЕ main-thread спаны, завершившиеся в интервале `(from, to]`,
+    /// в порядке завершения — для списка `name:X.X` в отчёте.
+    func mainSpans(from: CFTimeInterval, to: CFTimeInterval) -> [V5LogSpanRecord] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recent.filter { !$0.isBackground && $0.endTime > from && $0.endTime <= to }
     }
 
     /// Топ фаз по суммарному времени: (имя, максимум, число замеров, сумма).
@@ -159,6 +213,9 @@ final class V5LogHitchMonitor: NSObject, ObservableObject {
     /// (штатные 80 Гц = 12.5 мс так не считаются).
     static let severeThresholdMs: Double = 20.0
     private static let capacity = 30
+    /// v6.32: худшие реальные просадки > 20 мс за сессию (топ-10) — их не
+    /// вытесняют кадры 12.5 мс от 80 Гц из кольцевого буфера `samples`.
+    private static let worstCapacity = 10
 
     /// v6.29: единственный `@Published` — тик отрисовки чипа и листа. Меняется
     /// максимум раз в секунду и только когда поменялся totalCount/maxMs/частота.
@@ -166,13 +223,29 @@ final class V5LogHitchMonitor: NSObject, ObservableObject {
 
     // Рабочие значения (меняются без @Published — копятся до отрисовки).
     private(set) var samples: [V5LogHitchSample] = []
+    /// v6.32: худшие просадки > 20 мс, отсортированы по убыванию `ms`.
+    private(set) var worstSamples: [V5LogHitchSample] = []
     private(set) var totalCount = 0
     /// v6.31: сколько кадров дольше 20 мс (реальные пропущенные кадры).
     private(set) var severeCount = 0
     private(set) var maxMs: Double = 0
     /// Фактическая частота кадров (120 / 90 / 60 Гц) — для подписи чипа.
     private(set) var averageHz: Int = 120
+    /// v6.32: частота экрана из `link.targetTimestamp - link.timestamp`.
+    private(set) var screenHz: Int = 120
     private(set) var isRunning = false
+
+    /// v6.32: контекст ленты для шапки отчёта (заполняется в applySnapshot —
+    /// не в скролле; три Int без аллокаций).
+    private(set) var contextRows = 0
+    private(set) var contextSections = 0
+    private(set) var contextTotalRows = 0
+
+    /// v6.32: слабый указатель на ленту — из него в кадре читаются фаза,
+    /// скорость и contentOffset.y (в scrollViewDidScroll ничего не делаем).
+    private weak var scrollView: UIScrollView?
+    private var lastScrollY: Double = 0
+    private var lastBodySeen = 0
 
     private var link: CADisplayLink?
     private var lastTimestamp: CFTimeInterval = 0
@@ -185,6 +258,27 @@ final class V5LogHitchMonitor: NSObject, ObservableObject {
     private var dirty = false
 
     private override init() { super.init() }
+
+    /// v6.32: лёгкий инкремент пересборки `LogV5View.body` — безопасно звать
+    /// из любого потока; при выключенном мониторе ничего не происходит.
+    nonisolated static func noteBodyTick() {
+        V5LogSpanRecorder.shared.noteBodyTick()
+    }
+
+    /// v6.32: контекст ленты из `applySnapshot`: видимые строки, секции и
+    /// всего строк (до фильтра/лимита).
+    func setContext(rows: Int, sections: Int, total: Int) {
+        contextRows = rows
+        contextSections = sections
+        contextTotalRows = total
+    }
+
+    /// v6.32: привязать ленту (UICollectionView) для чтения фазы/скорости/offset
+    /// в коллбэке CADisplayLink. Слабый указатель — вью держится сама.
+    func attachScrollView(_ view: UIScrollView?) {
+        scrollView = view
+        lastScrollY = Double(view?.contentOffset.y ?? 0)
+    }
 
     // MARK: v6.29: парные замеры длительности фаз
 
@@ -221,6 +315,8 @@ final class V5LogHitchMonitor: NSObject, ObservableObject {
         frameTimeSum = 0
         lastFlush = 0
         dirty = false
+        lastScrollY = Double(scrollView?.contentOffset.y ?? 0)
+        lastBodySeen = V5LogSpanRecorder.shared.bodyCountSnapshot()
         V5LogSpanRecorder.shared.setEnabled(true)
         isRunning = true
     }
@@ -243,29 +339,56 @@ final class V5LogHitchMonitor: NSObject, ObservableObject {
 
     func reset() {
         samples.removeAll()
+        worstSamples.removeAll()
         totalCount = 0
         severeCount = 0
         maxMs = 0
         averageHz = 120
+        screenHz = 120
         frameCount = 0
         frameTimeSum = 0
         lastMarkName = "frame"
         lastMarkTime = 0
         lastFlush = 0
         dirty = false
+        lastBodySeen = 0
         V5LogSpanRecorder.shared.reset()
         revision &+= 1
     }
 
     @objc private func tick(_ link: CADisplayLink) {
         let now = CACurrentMediaTime()
+        // v6.32: частота экрана — из расписания CADisplayLink (120 / 80 / 60 Гц).
+        let targetInterval = link.targetTimestamp - link.timestamp
+        if targetInterval > 0.0001 {
+            screenHz = max(1, Int((1.0 / targetInterval).rounded()))
+        }
+        let frameHz = screenHz
+        // v6.32: фаза, скорость и offset — из слабого указателя на ленту,
+        // без DispatchQueue и @Published.
+        let sv = scrollView
+        let y = Double(sv?.contentOffset.y ?? 0)
+        let phase: String
+        if sv?.isDragging == true {
+            phase = "drag"
+        } else if sv?.isDecelerating == true {
+            phase = "decel"
+        } else {
+            phase = "idle"
+        }
+        let bodyNow = V5LogSpanRecorder.shared.bodyCountSnapshot()
+        let bodyDelta = max(0, bodyNow - lastBodySeen)
+        lastBodySeen = bodyNow
         guard lastTimestamp > 0 else {
             lastTimestamp = now
+            lastScrollY = y
             return
         }
         let delta = now - lastTimestamp
         let prev = lastTimestamp
         lastTimestamp = now
+        let speed = delta > 0 ? (y - lastScrollY) / delta : 0
+        lastScrollY = y
         // Пришёл из фона / был сон — это не фриз прокрутки.
         if delta > 0.5 { return }
         frameCount += 1
@@ -285,16 +408,35 @@ final class V5LogHitchMonitor: NSObject, ObservableObject {
         }
         // v6.29: кадр дольше порога — фриз. Причина — самый тяжёлый спан,
         // завершившийся в этом кадре; если спанов не было — `frame`.
+        // v6.32: сохраняем ВСЕ main-thread спаны кадра, фазу, скорость,
+        // offset, реальную частоту кадра и дельту bodyCount.
         if delta * 1000 > Self.thresholdMs {
             let ms = delta * 1000
-            let span = V5LogSpanRecorder.shared.heaviestSpan(from: prev, to: now)
+            let records = V5LogSpanRecorder.shared.mainSpans(from: prev, to: now)
+            let span = records.max { $0.ms < $1.ms }
+            let spans = records.map { "\($0.name):\(String(format: "%.1f", $0.ms))" }
             let sample = V5LogHitchSample(date: Date(), ms: ms,
                                           spanName: span?.name ?? "frame",
-                                          spanMs: span?.ms)
+                                          spanMs: span?.ms,
+                                          spans: spans,
+                                          phase: phase,
+                                          speed: speed,
+                                          offsetY: y,
+                                          hz: frameHz,
+                                          bodyDelta: bodyDelta)
             samples.append(sample)
             if samples.count > Self.capacity { samples.removeFirst(samples.count - Self.capacity) }
             totalCount += 1
-            if ms > Self.severeThresholdMs { severeCount += 1 }
+            if ms > Self.severeThresholdMs {
+                severeCount += 1
+                // v6.32: худшие > 20 мс — в отдельный топ по убыванию, чтобы
+                // штатные 12.5 мс от 80 Гц не вытесняли их из буфера.
+                worstSamples.append(sample)
+                worstSamples.sort { $0.ms > $1.ms }
+                if worstSamples.count > Self.worstCapacity {
+                    worstSamples.removeLast(worstSamples.count - Self.worstCapacity)
+                }
+            }
             if ms > maxMs { maxMs = ms }
             dirty = true
         }
@@ -326,16 +468,37 @@ final class V5LogHitchMonitor: NSObject, ObservableObject {
     var report: String {
         let df = Self.timeFormatter
         var lines: [String] = []
-        lines.append("Монитор фризов AdGuard Home Manager 6.31")
+        lines.append("Монитор фризов AdGuard Home Manager 6.32")
+        lines.append("Лента: видимых строк \(contextRows) · секций \(contextSections) · всего строк \(contextTotalRows)")
+        if let mb = Self.footprintMB() {
+            lines.append("Память процесса: \(String(format: "%.1f", mb)) МБ (phys_footprint)")
+        } else {
+            lines.append("Память процесса: н/д (phys_footprint)")
+        }
+        lines.append("Частота экрана: \(screenHz) Гц (targetTimestamp), средняя: \(averageHz) Гц")
+        lines.append("Пересборок LogV5View.body: \(V5LogSpanRecorder.shared.bodyCountSnapshot())")
         lines.append("Порог: > \(String(format: "%.1f", Self.thresholdMs)) мс (бюджет 120 Гц = 8.33 мс)")
         lines.append("Всего фризов: \(totalCount), максимум: \(String(format: "%.1f", maxMs)) мс")
         lines.append("> 20 мс: \(severeCount) (реальных фризов)")
-        if samples.isEmpty {
-            lines.append("Фризов нет.")
+        // v6.32: сначала худшие реальные просадки > 20 мс — отдельный блок,
+        // отсортированный по убыванию (12.5 мс от 80 Гц сюда не попадают).
+        lines.append("Топ > 20 мс (худшие 10):")
+        if worstSamples.isEmpty {
+            lines.append("  нет")
         } else {
-            lines.append("Последние \(samples.count):")
-            for s in samples.reversed() {
-                lines.append("  \(df.string(from: s.date))  \(String(format: "%5.1f", s.ms)) мс  \(s.reason)")
+            for s in worstSamples {
+                lines.append("  \(df.string(from: s.date))  \(String(format: "%5.1f", s.ms)) мс  \(s.detail)")
+            }
+        }
+        // v6.32: потом последние 20 кадров со всеми спанами, фазой, скоростью,
+        // Hz и body+N.
+        let recent = Array(samples.suffix(20).reversed())
+        if recent.isEmpty {
+            lines.append("Последние 20: фризов нет")
+        } else {
+            lines.append("Последние 20:")
+            for s in recent {
+                lines.append("  \(df.string(from: s.date))  \(String(format: "%5.1f", s.ms)) мс  \(s.detail)")
             }
         }
         let top = V5LogSpanRecorder.shared.topPhases(limit: 5)
@@ -350,6 +513,21 @@ final class V5LogHitchMonitor: NSObject, ObservableObject {
             lines.append("bg: " + parts.joined(separator: " · "))
         }
         return lines.joined(separator: "\n")
+    }
+
+    /// v6.32: текущая память процесса (`phys_footprint` из `task_vm_info`) в МБ.
+    /// Снимается только в момент копирования отчёта — не в кадре.
+    private static func footprintMB() -> Double? {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size
+                                            / MemoryLayout<natural_t>.size)
+        let kr: kern_return_t = withUnsafeMutablePointer(to: &info) { ptr in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { intPtr in
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), intPtr, &count)
+            }
+        }
+        guard kr == KERN_SUCCESS else { return nil }
+        return Double(info.phys_footprint) / 1_048_576.0
     }
 
     private static let timeFormatter: DateFormatter = {

@@ -1001,7 +1001,12 @@ final class V5LogDayCardView: UICollectionReusableView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         layer.cornerCurve = .continuous
-        layer.masksToBounds = true
+        // v6.32: у decoration-фона целого дня нет дочерних subviews —
+        // masksToBounds = true вместе с cornerRadius + borderWidth вызывал
+        // offscreen render pass на каждом кадре 120 Гц. Без маски фон и
+        // контур по-прежнему рисуются скруглёнными (cornerRadius применяется
+        // и к backgroundColor/border, маска клипует только sublayers).
+        layer.masksToBounds = false
         backgroundColor = .clear
         apply(style: V5LogStyleRuntime.cardStyle)
     }

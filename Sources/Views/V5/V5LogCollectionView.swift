@@ -40,6 +40,8 @@ struct V5LogCollectionView: UIViewRepresentable {
     /// Дешёвая подпись содержимого ленты (новый снимок производных данных).
     let token: String
     let sections: [V5LogDaySection]
+    /// v6.32: всего строк до фильтра/лимита — для шапки отчёта монитора.
+    let totalRows: Int
     let counterText: String
     let sourceSummary: String
     let isLive: Bool
@@ -60,7 +62,7 @@ struct V5LogCollectionView: UIViewRepresentable {
     let highlightToken: Int
     /// v6.30: номер явного действия пользователя (фильтр/устройство/поиск/
     /// «Повторить»/pull-to-refresh) — такие обновления применяются мгновенно,
-    /// без 300-мс паузы после прокрутки.
+    /// без паузы оседания после прокрутки (v6.32: 500 мс).
     let actionToken: Int
 
     let onShowAll: () -> Void
@@ -129,7 +131,9 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
     /// v6.28: во время прокрутки пришедшие props и структурные снимки
     /// копятся и применяются после остановки (без рывка «подтыкается»).
     private var pendingProps = false
-    /// v6.30: отложенное на 300 мс после остановки прокрутки применение.
+    /// v6.30: отложенное на 500 мс после остановки прокрутки применение
+    /// (v6.32: поднято с 300 мс, чтобы applySnapshot не бил между короткими
+    /// паузами пальца).
     private var scrollSettlePending = false
     private var settleWorkItem: DispatchWorkItem?
     /// v6.28: готовая палитра ячеек — пересобирается только при смене вида/темы.
@@ -246,6 +250,9 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         cv.delegate = self
         cv.prefetchDataSource = self
         collectionView = cv
+        // v6.32: слабый указатель для монитора фризов — фаза/скорость/offset
+        // читаются в CADisplayLink, в scrollViewDidScroll ничего не добавлено.
+        V5LogHitchMonitor.shared.attachScrollView(cv)
 
         // v6.21: ВСЕ регистрации (ячейки и заголовок дня) материализуем здесь,
         // до создания data source и назначения провайдеров. UIKit запрещает
@@ -357,7 +364,7 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
             applyUpdate(props: props)
             return
         }
-        // v6.30: во время прокрутки и 300-мс паузы после неё обновления
+        // v6.30: во время прокрутки и 500-мс паузы после неё обновления
         // копим — применим одним проходом после остановки.
         if isScrolling || scrollSettlePending {
             pendingProps = true
@@ -692,6 +699,11 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         dayCounts = counts
         rowMap = rows
         lastRowItems = lastItems
+        // v6.32: лёгкий контекст для шапки отчёта монитора — только здесь,
+        // при применении снимка (не в скролле), три Int без аллокаций.
+        V5LogHitchMonitor.shared.setContext(rows: rows.count,
+                                            sections: props.sections.count,
+                                            total: props.totalRows)
         let newOrder = snap.itemIdentifiers
         let newItems = Set(newOrder)
         currentItemSet = newItems
@@ -883,7 +895,7 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         // v6.30: свайп начался — отменяем отложенное применение (внутри
-        // setScrolling(true)); после его остановки будет новый 300-мс таймер.
+        // setScrolling(true)); после его остановки будет новый 500-мс таймер.
         settleWorkItem?.cancel()
         settleWorkItem = nil
         scrollSettlePending = false
@@ -909,14 +921,14 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         V5LogLiveGate.shared.isScrolling = active
         V5LogHitchMonitor.shared.mark("scrollPhase")
         if active {
-            // v6.30: новый свайп во время 300-мс паузы — отменяем отложенное
+            // v6.30: новый свайп во время 500-мс паузы — отменяем отложенное
             // применение (оно случится после остановки уже этого свайпа).
             settleWorkItem?.cancel()
             settleWorkItem = nil
             scrollSettlePending = false
         } else {
             // v6.30: не бьём applySnapshot в ту же миллисекунду после останова
-            // пальца/инерции — планируем через ~300 мс.
+            // пальца/инерции — планируем через ~500 мс.
             scrollSettlePending = true
             scheduleSettle()
         }
@@ -929,7 +941,9 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         }
     }
 
-    /// v6.30: применение накопленных props через 300 мс после остановки.
+    /// v6.30: применение накопленных props через 500 мс после остановки
+    /// (v6.32: было 300 мс — не бьём applySnapshot между короткими паузами
+    /// пальца).
     private func scheduleSettle() {
         settleWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
@@ -945,7 +959,7 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
             }
         }
         settleWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.30, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.50, execute: work)
     }
 
     @objc private func handleRefresh() {
