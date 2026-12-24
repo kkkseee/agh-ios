@@ -194,7 +194,7 @@ struct QueryLogView: View {
                     }
                     .onAppear {
                         if item.id == filtered.last?.id {
-                            Task { await client.loadMoreQueryLog() }
+                            Task { _ = await client.loadMoreQueryLog() }
                         }
                     }
                     .contextMenu {
@@ -270,7 +270,7 @@ struct QueryLogView: View {
                 } else if filtered.count >= 40 {
                     Button {
                         Haptics.tap()
-                        Task { await client.loadMoreQueryLog() }
+                        Task { _ = await client.loadMoreQueryLog() }
                     } label: {
                         HStack(spacing: 6) {
                             Image(systemName: "arrow.down.circle")

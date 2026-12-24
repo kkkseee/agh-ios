@@ -31,6 +31,7 @@ enum V5LogItemID: Hashable {
     case sentinel(Int)
     case loading
     case retry
+    case more
     case done
 }
 
@@ -188,7 +189,10 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
                 // редактора вида (`cardSideMargin`, `cardSpacing`).
                 section.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: metrics.side, bottom: 0, trailing: metrics.side)
                 let card = NSCollectionLayoutDecorationItem.background(elementKind: V5LogDayCardView.elementKind)
-                card.contentInsets = NSDirectionalEdgeInsets(top: V5LogDayHeaderView.preferredHeight,
+                // v6.26: высота шапки дня зависит от размера шрифта из редактора.
+                let headerHeight = V5LogDayHeaderView.height(
+                    for: self?.currentAppearance ?? V5LogAppearance.defaultAppearance(forDark: false))
+                card.contentInsets = NSDirectionalEdgeInsets(top: headerHeight,
                                                             leading: metrics.side, bottom: metrics.cardSpacing, trailing: metrics.side)
                 section.decorationItems = [card]
             case .top:
@@ -203,6 +207,8 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         let cv = UICollectionView(frame: .zero, collectionViewLayout: layout)
         cv.backgroundColor = .clear
         cv.alwaysBounceVertical = true
+        // v6.26: системные цвета ячеек (.label/.secondaryLabel) — под тему Журнала.
+        cv.overrideUserInterfaceStyle = props.appearance.isDarkTheme ? .dark : .light
         // Авто-инсеты: если SwiftUI отдал всю высоту — учтём safe area сами;
         // если уже врезал в safe area — insets у вью нулевые, лишнего не будет.
         cv.contentInsetAdjustmentBehavior = .automatic
@@ -233,7 +239,7 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
                 return cv.dequeueConfiguredReusableCell(using: entryReg, for: indexPath, item: item)
             case .sentinel:
                 return cv.dequeueConfiguredReusableCell(using: sentinelReg, for: indexPath, item: item)
-            case .loading, .retry, .done:
+            case .loading, .retry, .more, .done:
                 return cv.dequeueConfiguredReusableCell(using: footerReg, for: indexPath, item: item)
             }
         }
@@ -254,7 +260,7 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
 
     private func structuralToken(_ props: V5LogCollectionView) -> String {
         props.token
-            + "|\(props.loadMore.isEmpty)|\(props.loadMore.deviceDone)|\(props.loadMore.isLoading)|\(props.loadMore.failed)|\(props.loadMore.pageTick)"
+            + "|\(props.loadMore.isEmpty)|\(props.loadMore.deviceDone)|\(props.loadMore.isLoading)|\(props.loadMore.failed)|\(props.loadMore.manual)|\(props.loadMore.pageTick)"
             + "|\(props.sections.isEmpty)|\(props.canResetDevice)"
     }
 
@@ -302,7 +308,7 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
             toReconfigure.append(.empty)
         }
 
-        let footerToken = "\(props.loadMore.title)|\(props.loadMore.icon)|\(props.loadMore.caption ?? "")|\(props.loadMore.disabled)"
+        let footerToken = "\(props.loadMore.title)|\(props.loadMore.icon)|\(props.loadMore.caption ?? "")|\(props.loadMore.disabled)|\(props.loadMore.manual)|\(props.loadMore.failed)"
         if structuralChanged || accentChanged || footerToken != lastFooterToken {
             lastFooterToken = footerToken
             toReconfigure.append(contentsOf: footerItems(props.loadMore))
@@ -333,6 +339,12 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         let appearance = props.appearance
         currentAppearance = appearance
         lastAccent = props.accent
+        // v6.26: системные цвета UIKit-ячеек и заголовков — под выбранную тему
+        // Журнала (живой предпросмотр «Светлая / Тёмная» в листе редактора).
+        let uiStyle: UIUserInterfaceStyle = appearance.isDarkTheme ? .dark : .light
+        if collectionView.overrideUserInterfaceStyle != uiStyle {
+            collectionView.overrideUserInterfaceStyle = uiStyle
+        }
 
         let newMetrics = V5LogLayoutMetrics(appearance: appearance)
         layoutMetrics = newMetrics
@@ -343,7 +355,7 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         for ip in collectionView.indexPathsForVisibleItems {
             guard let item = dataSource.itemIdentifier(for: ip) else { continue }
             switch item {
-            case .row, .counter, .empty, .loading, .retry, .done:
+            case .row, .counter, .empty, .loading, .retry, .more, .done:
                 visible.append(item)
             case .sentinel:
                 break
@@ -369,7 +381,7 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
     /// Рекурсивно обновить заголовки видимых дней (шапки — supplementary-вью).
     private func applyHeaderTitles(in view: UIView) {
         if let header = view as? V5LogDayHeaderView, let id = header.sectionID {
-            header.apply(title: headerTitle(for: id))
+            header.apply(title: headerTitle(for: id), appearance: currentAppearance)
         }
         for sub in view.subviews {
             applyHeaderTitles(in: sub)
@@ -545,6 +557,8 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
             items.append(.loading)
         } else if loadMore.failed {
             items.append(.retry)
+        } else if loadMore.manual {
+            items.append(.more)
         }
         return items
     }
@@ -595,6 +609,7 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         switch item {
         case .done: mode = .done
         case .retry: mode = .retry
+        case .more: mode = .more
         default: mode = .loading
         }
         cell.apply(mode: mode, loadMore: props.loadMore, accent: UIColor(props.accent))
@@ -604,10 +619,10 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         let kind = sectionKind(at: indexPath.section)
         if case .day(let id) = kind {
             header.sectionID = id
-            header.apply(title: headerTitle(for: id))
+            header.apply(title: headerTitle(for: id), appearance: currentAppearance)
         } else {
             header.sectionID = nil
-            header.apply(title: "")
+            header.apply(title: "", appearance: currentAppearance)
         }
     }
 
@@ -617,7 +632,8 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         if currentAppearance.showDayCounts {
             let total = dayCounts[id]?.total ?? 0
             let blocked = dayCounts[id]?.blocked ?? 0
-            title += " · \(total)"
+            // v6.26: понятнее — «· 25 запр.» (число показанных запросов дня).
+            title += " · \(total) запр."
             if blocked > 0 { title += " · \(blocked) блок." }
         }
         return title
@@ -720,7 +736,7 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         switch item {
         case .row:
             if let row = rowMap[item] { props.onRowTap(row) }
-        case .retry:
+        case .retry, .more:
             if !props.loadMore.disabled { props.onLoadMore() }
         default:
             break

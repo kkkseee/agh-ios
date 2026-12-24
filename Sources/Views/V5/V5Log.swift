@@ -59,6 +59,11 @@ struct V5MergedRow: Identifiable, Equatable {
     /// v6.20: корень домена для иконки (eTLD+1) — считается один раз при сборке
     /// строки в фоне, чтобы UIKit-ячейка не разбирала URL на каждом показе.
     var iconRoot: String = ""
+    /// v6.26: порт `:443` соединения, склеенного с этой DNS-строкой тумблером
+    /// `mergeDnsAndTcp` («A · 0.8 мс · :443»), и само соединение — для
+    /// карточки подробностей при тапе.
+    var mergedPort: String? = nil
+    var mergedConnection: String? = nil
 }
 
 extension V5MergedRow {
@@ -366,6 +371,10 @@ struct V5LogLoadMoreModel: Equatable {
     var isLoading = false
     /// v6.17: страница не пришла/ничего не добавила — кнопка «Повторить».
     var failed = false
+    /// v6.26: страница пришла (`ok: true`, `done: false`), но в ней не было
+    /// новых строк устройства — честная кнопка «Загрузить ещё» вместо
+    /// ложного «Повторить».
+    var manual = false
 }
 
 /// v6.16: время последнего опроса «Журнала» вынесено в маленькую модель —
@@ -465,6 +474,9 @@ struct LogV5View: View {
     @State private var pausingDeviceID: String?
     /// v6.17: последняя попытка догрузки ничего не дала — покажем «Повторить».
     @State private var loadMoreFailed = false
+    /// v6.26: автодогрузка встала после 3 пустых для этого устройства страниц,
+    /// но источник ещё не исчерпан — показываем «Загрузить ещё» (не ошибка).
+    @State private var loadMorePaused = false
     /// v6.17: пользователь у самого верха ленты (виден верхний якорь).
     /// Меняется только при уходе с верха/возврате — без scrollOffset на кадр.
     @State private var isAtTop = true
@@ -485,17 +497,37 @@ struct LogV5View: View {
 
     private var accent: Color { theme.accent ?? Color(red: 0.41, green: 0.76, blue: 0.49) }
 
+    /// v6.26: тёмная ли тема Журнала СЕЙЧАС.
+    ///  * открыт лист «Вид Журнала» → показываем ровно ту тему, что выбрана в
+    ///    пикере `editDark` (живой предпросмотр «Светлая / Тёмная»);
+    ///  * иначе — режим темы Журнала из настроек: «Как в iPhone» / всегда
+    ///    светлая / всегда тёмная (можно включить тёмный Журнал при светлой
+    ///    системе).
+    private var effectiveIsDark: Bool {
+        if case .style? = activeSheet { return styleStore.editDark }
+        return styleStore.resolvedIsDark(systemIsDark: colorScheme == .dark)
+    }
+
     /// v6.24: вид Журнала для текущей темы (светлая/тёмная настраиваются отдельно).
     private var appearance: V5LogAppearance {
-        styleStore.appearance(forDark: colorScheme == .dark)
+        styleStore.appearance(forDark: effectiveIsDark)
+    }
+
+    /// v6.26: схема оформления окна для `.preferredColorScheme`: `nil` —
+    /// следовать iPhone («Как в iPhone» и лист закрыт), иначе выбранная тема
+    /// Журнала (или живой предпросмотр темы в открытом листе «Вид Журнала»),
+    /// чтобы вместе с Журналом переключались строка состояния и таббар.
+    private var journalPreferredScheme: ColorScheme? {
+        if case .style? = activeSheet { return styleStore.editDark ? .dark : .light }
+        return styleStore.themeMode.preferredColorScheme
     }
 
     /// Лёгкий токен смены вида для UIKit-ленты.
     private var appearanceToken: String {
-        "\(styleStore.revision)|\(colorScheme == .dark ? "d" : "l")"
+        "\(styleStore.revision)|\(effectiveIsDark ? "d" : "l")|\(styleStore.themeMode.rawValue)"
     }
 
-    private var journalIsDark: Bool { colorScheme == .dark }
+    private var journalIsDark: Bool { effectiveIsDark }
 
     /// v6.20: непрозрачная подложка ряда фильтров в тоне Aurora — вместо
     /// живого `.ultraThinMaterial` (блюр прокручиваемого контента на каждом кадре).
@@ -529,7 +561,7 @@ struct LogV5View: View {
         // `cacheKey` (замороженная подпись совпадает с живой, пока видимый
         // набор тот же). Иначе заморозка на старте свайпа меняла ключ и
         // пересобирала `List` прямо под пальцем.
-        "\(cacheKey)|\(deviceRaw)|\(logFilterKey)|\(search)|\(visibleLimit)|\(dateFilter.cacheKey)"
+        "\(cacheKey)|\(deviceRaw)|\(logFilterKey)|\(search)|\(visibleLimit)|\(dateFilter.cacheKey)|\(appearance.mergeDnsAndTcp ? 1 : 0)"
     }
 
     private var logFilterKey: String {
@@ -562,7 +594,7 @@ struct LogV5View: View {
             // добавляется его история, загруженная серверным фильтром
             // `client=<ip>` (вплоть до 11 декабря). Храним её отдельно
             // от `client.queryLog`, чтобы не трогать ленту «Все устройства».
-            if let ip = homeDeviceIP, client.deviceHistoryClient == ip,
+            if let ip = deviceHistoryClient, client.deviceHistoryClient == ip,
                !client.deviceHistory.isEmpty {
                 let liveIDs = Set(live.map { $0.id })
                 var merged = live
@@ -576,18 +608,28 @@ struct LogV5View: View {
         return frozenDayLogWithTail
     }
 
-    /// v6.15: IP выбранного домашнего устройства (`home|192.168.8.106`).
+    /// v6.15: ключ серверного фильтра `client=` выбранного устройства для
+    /// истории с роутера (`/cgi-bin/qlog?action=older&client=…`).
     /// Считаем из `deviceRaw`, а не из `selectedDevice`: `selectedDevice`
-    /// зависит от `feed`, а лента (`flintItems`) — от этого IP; так нет цикла.
-    private var homeDeviceIP: String? {
+    /// зависит от `feed`, а лента (`flintItems`) — от этого ключа; так нет цикла.
+    ///
+    /// v6.26: для устройств «С улицы» (`street|<id клиента>`)
+    /// возвращаем `127.0.0.1`: `xray_sr` спрашивает DNS на loopback, поэтому в
+    /// журнале AGH все их запросы лежат под `127.0.0.1` (по `CID`-профилю CGI
+    /// отдаёт 0). Дальше лента сама раздаёт эти записи клиентам по сокету
+    /// (`V5JournalFeed.build`), а маппинг на профиль остаётся в `deviceRaw`.
+    private var deviceHistoryClient: String? {
         let raw = deviceRaw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard raw.hasPrefix("home|") else { return nil }
-        let ip = String(raw.dropFirst("home|".count)).trimmingCharacters(in: .whitespaces)
-        let parts = ip.split(separator: ".")
-        guard parts.count == 4,
-              parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy { $0.isNumber } }),
-              !V5JournalFeed.isLoopback(ip) else { return nil }
-        return ip
+        if raw.hasPrefix("home|") {
+            let ip = String(raw.dropFirst("home|".count)).trimmingCharacters(in: .whitespaces)
+            let parts = ip.split(separator: ".")
+            guard parts.count == 4,
+                  parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy { $0.isNumber } }),
+                  !V5JournalFeed.isLoopback(ip) else { return nil }
+            return ip
+        }
+        if raw.hasPrefix("street|") { return "127.0.0.1" }
+        return nil
     }
 
     /// v6.19: подпись источника для `cacheKey` — живая или замороженная.
@@ -677,7 +719,8 @@ struct LogV5View: View {
             logFilter: logFilter,
             search: search,
             visibleLimit: visibleLimit,
-            dateFilter: dateFilter)
+            dateFilter: dateFilter,
+            mergeDnsAndTcp: appearance.mergeDnsAndTcp)
         feedStore.reload(input: input)
     }
 
@@ -1051,6 +1094,12 @@ struct LogV5View: View {
     /// Идея 7.1: при тумблере `showFloatingStackToggle` сверху есть компактный
     /// кружок «•••» — по тапу весь стек плавно сворачивается в этот кружок
     /// с маленьким числовым бейджем новых запросов; повторный тап разворачивает.
+    /// v6.26: прятать ли правый плавающий стек сейчас — идёт прокрутка ленты
+    /// и включён тумблер «Скрывать кнопки при прокрутке».
+    private var floatingStackHiddenByScroll: Bool {
+        appearance.hideFloatingStackOnScroll && isScrollingActive
+    }
+
     private var floatingStack: some View {
         VStack(alignment: .trailing, spacing: 6) {
             if appearance.showFloatingStackToggle && floatingStackCollapsed {
@@ -1201,6 +1250,7 @@ struct LogV5View: View {
         model.pageTick = pageTick
         model.isLoading = isLoadingMore
         model.failed = loadMoreFailed
+        model.manual = loadMorePaused
         return model
     }
 
@@ -1213,7 +1263,7 @@ struct LogV5View: View {
         // v6.15: у выбранного домашнего устройства история тянется с роутера
         // серверным фильтром `client=<ip>` (отдельный курсор). Пока история
         // не загружена или сервер не сказал `done` — есть что догружать.
-        if let ip = homeDeviceIP {
+        if let ip = deviceHistoryClient {
             if client.isLoadingDeviceHistory { return true }
             if client.deviceHistoryClient != ip { return true }
             return !client.deviceHistoryDone
@@ -1264,7 +1314,7 @@ struct LogV5View: View {
         if kind != .nextdns {
             if historyDay != nil {
                 state.flintDay = canLoadDeeper || client.isLoadingDayLog
-            } else if let ip = homeDeviceIP,
+            } else if let ip = deviceHistoryClient,
                       client.deviceHistoryClient == ip,
                       client.deviceHistoryDone,
                       !client.isLoadingDeviceHistory {
@@ -1294,7 +1344,7 @@ struct LogV5View: View {
     private var loadMoreTitle: String {
         if isLoadingMore {
             // v6.15: для устройства — честный статус первичной загрузки.
-            return homeDeviceIP != nil ? "Загружаю историю…" : "Загружаю…"
+            return deviceHistoryClient != nil ? "Загружаю историю…" : "Загружаю…"
         }
         let state = loadMoreState
         if state.nextdns && (state.flint || state.flintDay) { return "Загрузить ещё" }
@@ -1337,7 +1387,7 @@ struct LogV5View: View {
         let state = loadMoreState
         if state.flint {
             if state.deviceDone || client.isLoadingDeviceHistory || client.isLoadingMoreLog { return false }
-            if let ip = homeDeviceIP {
+            if let ip = deviceHistoryClient {
                 // История устройства грузится своим курсором `client=<ip>`:
                 // не стартуем, пока первичная загрузка ещё идёт.
                 guard client.deviceHistoryClient == ip else { return false }
@@ -1378,6 +1428,7 @@ struct LogV5View: View {
             Haptics.tap()
         }
         loadMoreFailed = false
+        loadMorePaused = false
         isLoadingPage = true
         if state.flint { visibleLimit += 500 }
         if state.nextdns && selectedDevice == nil { visibleLimit += 150 }
@@ -1388,12 +1439,18 @@ struct LogV5View: View {
             requestDerived()
             await feedStore.awaitApply()
             let shownBefore = rows.count
+            // v6.26: пришла ли страница (`ok: true`) — в отличие от сбоя сети
+            // или `ok: false`. Нужно, чтобы не ставить ложное «↻ Повторить»,
+            // когда страница ok, но в ней не оказалось строк выбранного
+            // устройства (уличные записи под 127.0.0.1 раздаются по сокету).
+            var pageOK = true
             if state.flint {
-                if let ip = homeDeviceIP {
-                    // v6.15: страница истории устройства серверным фильтром.
-                    await client.loadMoreDeviceHistory(ip: ip)
+                if let ip = deviceHistoryClient {
+                    // v6.15: страница истории устройства серверным фильтром
+                    // (`client=<ip>`, для улицы — `127.0.0.1`).
+                    pageOK = await client.loadMoreDeviceHistory(ip: ip)
                 } else {
-                    await client.loadMoreQueryLog()
+                    pageOK = await client.loadMoreQueryLog()
                 }
             }
             if state.flintDay, let day = historyDay {
@@ -1416,12 +1473,27 @@ struct LogV5View: View {
                 if grew {
                     emptyAutoPages = 0
                     loadMoreFailed = false
+                    loadMorePaused = false
                 } else {
                     emptyAutoPages += 1
                     let after = loadMoreState
-                    // Источник ещё не исчерпан, а строк не прибавилось —
-                    // это сбой или пустая страница: покажем «Повторить».
-                    loadMoreFailed = !after.isEmpty && !after.deviceDone
+                    if !pageOK {
+                        // Настоящий сбой (сеть / `ok: false`) — «Повторить».
+                        loadMoreFailed = !after.isEmpty && !after.deviceDone
+                        loadMorePaused = false
+                    } else if auto && emptyAutoPages < 3 && autoPagesRun < 40
+                                && !after.isEmpty && !after.deviceDone {
+                        // v6.26: страница ok, просто в ней нет строк этого
+                        // устройства — ложное «Повторить» не ставим: маячок
+                        // сделает следующий авто-шаг сам (до лимита попыток).
+                        loadMoreFailed = false
+                        loadMorePaused = false
+                    } else {
+                        // Страница ok, но автодогрузка встала — честная
+                        // кнопка «Загрузить ещё» (это не ошибка).
+                        loadMoreFailed = false
+                        loadMorePaused = !after.isEmpty && !after.deviceDone
+                    }
                 }
                 isLoadingPage = false
                 pageTick += 1
@@ -1429,12 +1501,12 @@ struct LogV5View: View {
         }
     }
 
-    /// v6.15: выбрано домашнее устройство — сразу одним запросом тянем его
-    /// историю с роутера (`client=<ip>`), вплоть до 11 декабря.
+    /// v6.15: выбрано устройство — сразу одним запросом тянем его историю
+    /// с роутера (`client=<ip>`; для улицы — `127.0.0.1`).
     private func ensureDeviceHistory() {
-        guard let ip = homeDeviceIP else { return }
+        guard let ip = deviceHistoryClient else { return }
         guard client.deviceHistoryClient != ip else { return }
-        Task { await client.loadDeviceHistory(ip: ip, before: client.queryLogOldest) }
+        Task { _ = await client.loadDeviceHistory(ip: ip, before: client.queryLogOldest) }
     }
 
     /// Сброс автодогрузки: смена устройства, фильтра, дня, поиска и ручное
@@ -1442,6 +1514,7 @@ struct LogV5View: View {
     private func resetAutoLoad() {
         clearAutoLoadCounters()
         loadMoreFailed = false
+        loadMorePaused = false
         pageTick += 1
     }
 
@@ -1507,6 +1580,7 @@ struct LogV5View: View {
                 canResetDevice: selectedDevice != nil,
                 loadMore: feedLoadMore,
                 accent: accent,
+                appearance: appearance,
                 tick: tickModel,
                 badgeSignature: routeBadgeSignature,
                 badgeFor: { row in routeBadgeInfo(for: row) },
@@ -1575,6 +1649,7 @@ struct LogV5View: View {
                         canResetDevice: selectedDevice != nil,
                         loadMore: feedLoadMore,
                         accent: accent,
+                        appearance: appearance,
                         tick: tickModel,
                         badgeSignature: routeBadgeSignature,
                         badgeFor: { row in routeBadgeInfo(for: row) },
@@ -1660,7 +1735,12 @@ struct LogV5View: View {
                 .overlay(alignment: .topTrailing) {
                     // v6.25: единый правый плавающий стек: «•••» (если включён),
                     // «↑ N новых», «Свернуть / Показать», «Дата».
+                    // v6.26: во время прокрутки стек плавно прячется (тумблер
+                    // `hideFloatingStackOnScroll`, по умолчанию включён).
                     floatingStack
+                        .opacity(floatingStackHiddenByScroll ? 0 : 1)
+                        .allowsHitTesting(!floatingStackHiddenByScroll)
+                        .animation(appearance.uiAnimation, value: floatingStackHiddenByScroll)
                 }
                 .miniPlayerInset()
                 .glassListBackground()
@@ -1690,6 +1770,9 @@ struct LogV5View: View {
                             // «Пауза интернета» (компактная иконка-слайдеры).
                             Button {
                                 if appearance.hapticsEnabled { Haptics.tap() }
+                                // v6.26: пикер «Тема» стартует с той темы, что
+                                // сейчас показана (режим темы Журнала).
+                                styleStore.editDark = effectiveIsDark
                                 activeSheet = .style
                             } label: {
                                 Image(systemName: "slider.horizontal.3")
@@ -1781,7 +1864,7 @@ struct LogV5View: View {
                     let needStreet = client.streetDomains.isEmpty
                     let needOnline = client.onlineDevices.isEmpty || tools.devices.isEmpty
                     let needDevices = tools.devices.isEmpty
-                    let historyIP = homeDeviceIP
+                    let historyIP = deviceHistoryClient
                     let historyBefore = client.queryLogOldest
                     let needHistory = historyIP != nil && client.deviceHistoryClient != historyIP
                     await withTaskGroup(of: Void.self) { group in
@@ -1800,7 +1883,7 @@ struct LogV5View: View {
                         // (сохранено в AppStorage), сразу тянем его историю
                         // серверным фильтром client=<ip> — вплоть до 11 декабря.
                         if needHistory, let ip = historyIP {
-                            group.addTask { await client.loadDeviceHistory(ip: ip, before: historyBefore) }
+                            group.addTask { _ = await client.loadDeviceHistory(ip: ip, before: historyBefore) }
                         }
                     }
                     tickModel.at = Date()
@@ -1837,7 +1920,10 @@ struct LogV5View: View {
                 .sheet(item: $activeSheet) { item in
                     switch item {
                     case .style:
+                        // v6.26: пока лист открыт, Журнал (и сам лист) живьём
+                        // показывает тему, выбранную в пикере «Тема» (`editDark`).
                         V5LogStyleSheet(accent: accent, routeLabels: styleRouteLabels)
+                            .environment(\.colorScheme, styleStore.editDark ? .dark : .light)
                             .presentationDetents([.medium, .large])
                             .presentationBackgroundInteraction(.enabled)
                             .presentationBackground(.ultraThinMaterial)
@@ -1904,6 +1990,13 @@ struct LogV5View: View {
             journalBackground
                 .ignoresSafeArea()
         }
+        // v6.26: тема Журнала — режим из редактора («Как в iPhone» / всегда
+        // светлая / всегда тёмная) или живой предпросмотр темы в открытом листе
+        // «Вид Журнала». Меняем окружение только для Журнала, чтобы системные
+        // цвета (.label/.secondaryLabel) и UIKit-лента (overrideUserInterfaceStyle)
+        // совпадали с выбранной темой.
+        .environment(\.colorScheme, effectiveIsDark ? .dark : .light)
+        .preferredColorScheme(journalPreferredScheme)
         .animation(appearance.uiAnimation, value: headerCollapsed)
         .onChange(of: appearance.showFloatingStackToggle) { _, on in
             if !on { floatingStackCollapsed = false }
@@ -2531,6 +2624,8 @@ private struct V5LogFeedList: View, Equatable {
     let canResetDevice: Bool
     let loadMore: V5LogLoadMoreModel
     let accent: Color
+    /// v6.26: вид Журнала — для шапки дня и капсул в SwiftUI-ленте.
+    let appearance: V5LogAppearance
     let tick: V5LogTickModel
     let badgeSignature: String
     let badgeFor: (V5MergedRow) -> (text: String?, tint: Color)
@@ -2559,6 +2654,7 @@ private struct V5LogFeedList: View, Equatable {
             && lhs.canResetDevice == rhs.canResetDevice
             && lhs.loadMore == rhs.loadMore
             && lhs.accent == rhs.accent
+            && lhs.appearance == rhs.appearance
             && lhs.badgeSignature == rhs.badgeSignature
     }
 
@@ -2732,6 +2828,30 @@ private struct V5LogFeedList: View, Equatable {
                             .disabled(loadMore.disabled)
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
+                        } else if loadMore.manual {
+                            // v6.26: страница пришла, но новых строк этого
+                            // устройства в ней не было — это не ошибка,
+                            // а честная кнопка «Загрузить ещё».
+                            Button(action: onLoadMore) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "arrow.down.circle")
+                                        .font(.system(size: 12, weight: .semibold))
+                                    Text("Загрузить ещё")
+                                        .font(.system(size: 12, weight: .semibold))
+                                    Spacer(minLength: 0)
+                                    if let caption = loadMore.caption {
+                                        Text(verbatim: caption)
+                                            .font(.system(size: 10).monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                                .foregroundStyle(accent)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(loadMore.disabled)
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
                         }
                     }
                 }
@@ -2744,7 +2864,7 @@ private struct V5LogFeedList: View, Equatable {
     /// живой тик и метки маршрута не перерисовывают строки без изменений.
     private func rowCell(_ row: V5MergedRow) -> some View {
         let badge = badgeFor(row)
-        return V5LogRowContent(row: row, accent: accent,
+        return V5LogRowContent(row: row, accent: accent, appearance: appearance,
                                badgeText: badge.text, badgeTint: badge.tint) {
             Haptics.tap()
             onDevice(row)
@@ -2752,29 +2872,57 @@ private struct V5LogFeedList: View, Equatable {
         .equatable()
     }
 
-    /// 6.13: разделитель дня — тонкие линии и дата по центру. В v6.16 стал
-    /// заголовком `Section`, внешний вид прежний («Сегодня · 22 декабря 2026»,
-    /// «Вчера · 21 декабря 2026», «20 декабря 2026»).
+    /// 6.13: разделитель дня — тонкие линии и дата по центру.
+    /// v6.26: вид шапки дня из редактора (`dayHeader*`): по центру/слева,
+    /// размер 12–17 pt, жирность, цвет (основной `.label` по умолчанию),
+    /// тонкие линии по бокам (тумблер).
     private func daySeparator(_ day: Date) -> some View {
-        HStack(spacing: 8) {
-            Rectangle()
-                .fill(Color.primary.opacity(0.10))
-                .frame(height: 0.7)
-                .frame(maxWidth: .infinity)
-            Text(verbatim: V5LogDayTitle.title(for: day))
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-            Rectangle()
-                .fill(Color.primary.opacity(0.10))
-                .frame(height: 0.7)
-                .frame(maxWidth: .infinity)
+        let centered = appearance.dayHeaderAlignment == .center
+        let showLines = appearance.dayHeaderSideLines && centered
+        let text = V5LogDayTitle.title(for: day)
+            + dayCountSuffix(for: day)
+        let label = Text(verbatim: text)
+            .font(.system(size: CGFloat(appearance.dayHeaderFontSize),
+                          weight: appearance.dayHeaderFontWeight))
+            .foregroundStyle(appearance.dayHeaderTextColor)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+        return HStack(spacing: 8) {
+            if showLines {
+                Rectangle()
+                    .fill(Color.primary.opacity(0.14))
+                    .frame(height: 0.7)
+                    .frame(maxWidth: .infinity)
+            }
+            label
+            if showLines {
+                Rectangle()
+                    .fill(Color.primary.opacity(0.14))
+                    .frame(height: 0.7)
+                    .frame(maxWidth: .infinity)
+            }
+            if !centered {
+                Spacer(minLength: 0)
+            }
         }
         .padding(.vertical, 4)
         .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 2, trailing: 16))
         .listRowSeparator(.hidden)
         .textCase(nil)
+    }
+
+    /// v6.26: « · 25 запр. · 2 блок.» в шапке дня, если включён счётчик.
+    private func dayCountSuffix(for day: Date) -> String {
+        guard appearance.showDayCounts else { return "" }
+        let rows = sections.first { s in
+            guard let d = s.day else { return false }
+            return Calendar.current.isDate(d, inSameDayAs: day)
+        }?.rows ?? []
+        let total = rows.count
+        let blocked = rows.filter { $0.blocked }.count
+        var out = " · \(total) запр."
+        if blocked > 0 { out += " · \(blocked) блок." }
+        return out
     }
 }
 
@@ -2815,12 +2963,15 @@ private struct V5LogCounterRow: View {
 private struct V5LogRowContent: View, Equatable {
     let row: V5MergedRow
     let accent: Color
+    /// v6.26: вид Журнала — тумблеры и цвета фона капсул.
+    let appearance: V5LogAppearance
     let badgeText: String?
     let badgeTint: Color
     let onDevice: () -> Void
 
     static func == (lhs: V5LogRowContent, rhs: V5LogRowContent) -> Bool {
         lhs.row == rhs.row && lhs.accent == rhs.accent
+            && lhs.appearance == rhs.appearance
             && lhs.badgeText == rhs.badgeText && lhs.badgeTint == rhs.badgeTint
     }
 
@@ -2864,24 +3015,32 @@ private struct V5LogRowContent: View, Equatable {
                         .lineLimit(1)
                 }
                 HStack(spacing: 5) {
-                    Text(verbatim: row.source)
-                        .font(.system(size: 8.5, weight: .bold))
-                        .lineLimit(1)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 1)
-                        .foregroundStyle(sourceTint(row.source))
-                        .background(Self.badgeFill(sourceTint(row.source)), in: Capsule())
-                    deviceButton
+                    if appearance.showSourceCapsule {
+                        Text(verbatim: row.source)
+                            .font(.system(size: 8.5, weight: .bold))
+                            .lineLimit(1)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .foregroundStyle(sourceTint(row.source))
+                            .background(Color(uiColor: appearance.capsuleFillColor(
+                                tint: UIColor(sourceTint(row.source)),
+                                group: appearance.sourceCapsuleColor)), in: Capsule())
+                    }
+                    if appearance.showDeviceCapsule {
+                        deviceButton
+                    }
                     // v6.9: метка маршрута (узел прокси / DIRECT / REJECT)
                     // в нижней строке после источника и имени устройства.
-                    if let text = badgeText {
+                    if appearance.showRouteCapsule, let text = badgeText {
                         Text(verbatim: text)
                             .font(.system(size: 8, weight: .bold))
                             .lineLimit(1)
                             .padding(.horizontal, 4)
                             .padding(.vertical, 1)
                             .foregroundStyle(badgeTint)
-                            .background(Self.badgeFill(badgeTint), in: Capsule())
+                            .background(Color(uiColor: appearance.capsuleFillColor(
+                                tint: UIColor(badgeTint),
+                                group: appearance.routeCapsuleColor)), in: Capsule())
                     }
                 }
                 if let rule = row.rule, !rule.isEmpty {
@@ -2921,6 +3080,18 @@ private struct V5LogRowContent: View, Equatable {
                         Text(verbatim: latency)
                             .font(.system(size: 8.5, weight: .semibold).monospacedDigit())
                             .foregroundStyle(row.elapsedTint)
+                            .lineLimit(1)
+                    }
+                    // v6.26: склеенная с DNS-строкой TCP-подпись «:443».
+                    if let port = row.mergedPort {
+                        if row.detailText != nil || row.elapsedLabel != nil {
+                            Text("·")
+                                .font(.system(size: 8.5, weight: .semibold))
+                                .foregroundStyle(.quaternary)
+                        }
+                        Text(verbatim: port)
+                            .font(.system(size: 8.5, weight: .semibold).monospacedDigit())
+                            .foregroundStyle(.tertiary)
                             .lineLimit(1)
                     }
                 }
@@ -3089,6 +3260,10 @@ struct V5LogDetailSheet: View {
             InfoRow(name: "Источник", value: row.source)
             if let connection = row.connection {
                 InfoRow(name: "Соединение", value: connection, mono: true)
+            }
+            // v6.26: склейка DNS + TCP :443 — второе соединение сохранено здесь.
+            if let merged = row.mergedConnection, !merged.isEmpty {
+                InfoRow(name: "Соединение (склеено)", value: merged, mono: true)
             }
             if let qtype = row.qtype, !qtype.isEmpty {
                 InfoRow(name: "Тип записи", value: qtype, mono: true)

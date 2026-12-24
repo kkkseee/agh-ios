@@ -56,6 +56,9 @@ struct V5LogStyleSheet: View {
     }
 
     private static let allSections: [StyleSection] = [
+        StyleSection(id: "theme", title: "Тема Журнала", controls: [
+            StyleControl(id: "themeMode", title: "Режим темы Журнала", keywords: "тема режим тёмная светлая как в iphone система всегда"),
+        ]),
         StyleSection(id: "fonts", title: "Шрифты и раскладка", controls: [
             StyleControl(id: "fontDesign", title: "Гарнитура шрифта", keywords: "шрифт гарнитура sf pro rounded monospaced"),
             StyleControl(id: "domainFontSize", title: "Размер шрифта доменов", keywords: "шрифт домен размер 12 20 pt"),
@@ -89,11 +92,26 @@ struct V5LogStyleSheet: View {
         StyleSection(id: "capsules", title: "Капсулы и маршруты", controls: [
             StyleControl(id: "capsuleStyle", title: "Стиль капсул", keywords: "капсулы стиль мягкий контурный яркий"),
             StyleControl(id: "capsuleFill", title: "Заливка капсул", keywords: "капсулы заливка 8 30"),
+            StyleControl(id: "showSourceCapsule", title: "Капсула источника", keywords: "капсула источник flint 4 с улицы nextdns тумблер показать скрыть"),
+            StyleControl(id: "showDeviceCapsule", title: "Капсула названия устройства", keywords: "капсула устройство iphone ler yeelight имя тумблер показать скрыть"),
+            StyleControl(id: "showRouteCapsule", title: "Капсула маршрута", keywords: "капсула маршрут сервер direct se #1 finland тумблер показать скрыть"),
+            StyleControl(id: "sourceCapsuleColor", title: "Цвет фона капсулы источника", keywords: "цвет фон капсула источник"),
+            StyleControl(id: "deviceCapsuleColor", title: "Цвет фона капсулы устройства", keywords: "цвет фон капсула устройство"),
+            StyleControl(id: "routeCapsuleColor", title: "Цвет фона капсулы маршрута", keywords: "цвет фон капсула маршрут"),
             StyleControl(id: "routeColors", title: "Цвета маршрутов", keywords: "маршрут цвет капсула direct с улицы se monaco finland andorra albania latvia"),
             StyleControl(id: "showRouteFlags", title: "Флаги стран в капсулах", keywords: "флаги стран капсулы маршрут"),
         ]),
+        StyleSection(id: "dayHeader", title: "Шапка дня", controls: [
+            StyleControl(id: "dayHeaderAlignment", title: "Выравнивание заголовка дня", keywords: "шапка дня дата выравнивание слева по центру"),
+            StyleControl(id: "dayHeaderFontSize", title: "Размер шрифта заголовка дня", keywords: "шапка дня дата размер шрифт 12 17 pt"),
+            StyleControl(id: "dayHeaderWeight", title: "Жирность заголовка дня", keywords: "шапка дня дата жирность начертание обычный полужирный жирный"),
+            StyleControl(id: "dayHeaderColor", title: "Цвет текста заголовка дня", keywords: "шапка дня дата цвет текст"),
+            StyleControl(id: "dayHeaderSideLines", title: "Тонкие линии по бокам заголовка", keywords: "шапка дня линии полоски разделитель по бокам"),
+        ]),
         StyleSection(id: "behavior", title: "Шапка дня и поведение", controls: [
-            StyleControl(id: "showDayCounts", title: "Счётчик событий в шапке дня", keywords: "счётчик шапка день события блок"),
+            StyleControl(id: "showDayCounts", title: "Счётчик событий в шапке дня", keywords: "счётчик шапка день события запросы блок"),
+            StyleControl(id: "hideFloatingStackOnScroll", title: "Скрывать правые кнопки при прокрутке", keywords: "скрыть правые кнопки плавающие стек прокрутка скролл"),
+            StyleControl(id: "mergeDnsAndTcp", title: "Склеивать DNS и TCP :443", keywords: "склейка dns tcp 443 a aaaa https одна строка домен соединение"),
             StyleControl(id: "showFloatingStackToggle", title: "Кнопка скрытия правых кнопок", keywords: "плавающие кнопки стек свернуть скрыть кружок ellipsis точки"),
             StyleControl(id: "hapticsEnabled", title: "Haptic (тактильный отклик)", keywords: "haptic вибрация отклик тактильный"),
             StyleControl(id: "animationStyle", title: "Стиль анимации", keywords: "анимация плавная мгновенная без анимаций"),
@@ -450,6 +468,49 @@ struct V5LogStyleSheet: View {
     @ViewBuilder
     private func controlView(_ id: String) -> some View {
         switch id {
+        case "themeMode":
+            // v6.26: тема Журнала при светлой/тёмной системе — применяется
+            // сразу (LogV5View читает themeMode из стора).
+            block("Режим темы Журнала",
+                  caption: "«Как в iPhone» — следовать системе; «Всегда тёмная» включает тёмный Журнал даже при светлом iPhone. Пока лист открыт, Журнал показывает тему, выбранную в пикере «Тема» выше.") {
+                choiceRow(options: V5LogThemeMode.allCases.map { ($0.title, $0) },
+                          selection: Binding(get: { store.themeMode },
+                                             set: { newValue in
+                                                 tapHaptic()
+                                                 store.themeMode = newValue
+                                                 // Живой предпросмотр: «Всегда тёмная/светлая»
+                                                 // сразу переключает пикер «Тема» (editDark).
+                                                 if newValue == .dark { store.editDark = true }
+                                                 if newValue == .light { store.editDark = false }
+                                             }))
+            }
+
+        case "dayHeaderAlignment":
+            block("Выравнивание заголовка дня", caption: "«По центру» — как по умолчанию: `─── 14 декабря 2026 ───`; «Слева» — как в 6.24.") {
+                choiceRow(options: V5LogDayHeaderAlignment.allCases.map { ($0.title, $0) },
+                          selection: binding(\.dayHeaderAlignment))
+            }
+
+        case "dayHeaderFontSize":
+            sliderControl("Размер шрифта заголовка дня", keyPath: \.dayHeaderFontSize, range: 12...17, step: 0.5,
+                          format: { String(format: "%.1f pt", $0) })
+
+        case "dayHeaderWeight":
+            block("Жирность заголовка дня") {
+                choiceRow(options: V5LogDayHeaderWeight.allCases.map { ($0.title, $0) },
+                          selection: binding(\.dayHeaderWeight))
+            }
+
+        case "dayHeaderColor":
+            optionalColorControl("Цвет текста заголовка дня", keyPath: \.dayHeaderColor,
+                                 fallback: V5LogRGB(uiColor: appearance.dayHeaderTextUIColor),
+                                 caption: "По умолчанию — яркий основной цвет (.label), а не бледный вторичный.")
+
+        case "dayHeaderSideLines":
+            toggleControl("Тонкие линии по бокам заголовка",
+                          caption: "─── 14 декабря 2026 ───: тонкие линии слева и справа от даты (только при выравнивании «По центру»).",
+                          keyPath: \.dayHeaderSideLines)
+
         case "fontDesign":
             block("Гарнитура шрифта", caption: "SF Pro — системная, Rounded — мягкая, Monospaced — техническая.") {
                 choiceRow(options: V5LogFontDesign.allCases.map { ($0.title, $0) },
@@ -581,6 +642,36 @@ struct V5LogStyleSheet: View {
             sliderControl("Заливка капсул", keyPath: \.capsuleFill, range: 0.08...0.30, step: 0.01,
                           format: { String(format: "%.0f%%", $0 * 100) })
 
+        case "showSourceCapsule":
+            toggleControl("Капсула источника",
+                          caption: "Показывать капсулу источника запроса: «Flint 4» / «С улицы» / «NextDNS».",
+                          keyPath: \.showSourceCapsule)
+
+        case "showDeviceCapsule":
+            toggleControl("Капсула названия устройства",
+                          caption: "Показывать капсулу устройства: «iPhone Ler ›», «Yeelight Lamp ›» и т. п.",
+                          keyPath: \.showDeviceCapsule)
+
+        case "showRouteCapsule":
+            toggleControl("Капсула маршрута",
+                          caption: "Показывать капсулу маршрута/сервера: «SE #1», «DIRECT», «Finland-AWG» и т. п.",
+                          keyPath: \.showRouteCapsule)
+
+        case "sourceCapsuleColor":
+            optionalColorControl("Цвет фона капсулы источника", keyPath: \.sourceCapsuleColor,
+                                 fallback: V5LogRGB(uiColor: .secondarySystemGroupedBackground),
+                                 caption: "Свой фон капсулы источника; текст остаётся цветом источника.")
+
+        case "deviceCapsuleColor":
+            optionalColorControl("Цвет фона капсулы устройства", keyPath: \.deviceCapsuleColor,
+                                 fallback: V5LogRGB(uiColor: .secondarySystemGroupedBackground),
+                                 caption: "Свой фон капсулы названия устройства.")
+
+        case "routeCapsuleColor":
+            optionalColorControl("Цвет фона капсулы маршрута", keyPath: \.routeCapsuleColor,
+                                 fallback: V5LogRGB(uiColor: .secondarySystemGroupedBackground),
+                                 caption: "Свой фон капсулы маршрута (индивидуальная окраска текста маршрутов сохраняется).")
+
         case "routeColors":
             routeColorsControl()
 
@@ -591,8 +682,18 @@ struct V5LogStyleSheet: View {
 
         case "showDayCounts":
             toggleControl("Счётчик событий в шапке дня",
-                          caption: "Показывать в заголовке дня число событий и блокировок: «Сегодня · 23 декабря 2026 · 142 · 18 блок.».",
+                          caption: "Показывать в заголовке дня число показанных запросов и блокировок: «Сегодня · 23 декабря 2026 · 142 запр. · 18 блок.».",
                           keyPath: \.showDayCounts)
+
+        case "hideFloatingStackOnScroll":
+            toggleControl("Скрывать правые кнопки при прокрутке",
+                          caption: "Во время прокрутки ленты правый плавающий стек (•••, ↑ N новых, Свернуть/Показать, Дата) плавно прячется, после остановки — возвращается.",
+                          keyPath: \.hideFloatingStackOnScroll)
+
+        case "mergeDnsAndTcp":
+            toggleControl("Склеивать DNS и TCP :443",
+                          caption: "Если у одного домена и устройства рядом (0–3 с) есть DNS-запись A/AAAA/HTTPS и соединение TCP :443 — показывать одной строкой: «A · 0.8 мс · :443». Подробности соединения — в карточке по тапу.",
+                          keyPath: \.mergeDnsAndTcp)
 
         case "showFloatingStackToggle":
             toggleControl("Кнопка скрытия правых кнопок",

@@ -216,6 +216,67 @@ enum V5LogAnimationStyle: String, Codable, CaseIterable, Identifiable {
     var title: String { self == .smooth ? "Плавная (iOS)" : "Мгновенная" }
 }
 
+// MARK: - v6.26: шапка дня и тема Журнала
+
+/// Выравнивание заголовка дня (`14 декабря 2026`): по центру (по умолчанию) или слева.
+enum V5LogDayHeaderAlignment: String, Codable, CaseIterable, Identifiable {
+    case left
+    case center
+
+    var id: String { rawValue }
+    var title: String { self == .left ? "Слева" : "По центру" }
+}
+
+/// Жирность заголовка дня.
+enum V5LogDayHeaderWeight: String, Codable, CaseIterable, Identifiable {
+    case regular
+    case semibold
+    case bold
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .regular: return "Обычный"
+        case .semibold: return "Полужирный"
+        case .bold: return "Жирный"
+        }
+    }
+
+    var uiWeight: UIFont.Weight {
+        switch self {
+        case .regular: return .regular
+        case .semibold: return .semibold
+        case .bold: return .bold
+        }
+    }
+}
+
+/// v6.26: режим темы Журнала — следовать iPhone или всегда светлая / тёмная.
+enum V5LogThemeMode: String, Codable, CaseIterable, Identifiable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .system: return "Как в iPhone"
+        case .light: return "Всегда светлая"
+        case .dark: return "Всегда тёмная"
+        }
+    }
+
+    var preferredColorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+}
+
 /// Избранный домен: всегда выделяется в ленте звёздочкой и своим цветом.
 struct V5LogFavorite: Codable, Equatable, Identifiable {
     var domain: String
@@ -348,9 +409,31 @@ struct V5LogAppearance: Codable, Equatable {
     var routeColors: [String: V5LogRGB] = [:]
     /// Флаги стран в капсулах маршрутов (🇸🇪 SE #1, 🇷🇺 DIRECT…).
     var showRouteFlags: Bool = false
+    /// v6.26: три отдельных тумблера показа капсул (по умолчанию включены).
+    var showSourceCapsule: Bool = true
+    var showDeviceCapsule: Bool = true
+    var showRouteCapsule: Bool = true
+    /// v6.26: свой цвет фона капсул каждой группы (`nil` — стандартная заливка).
+    var sourceCapsuleColor: V5LogRGB? = nil
+    var deviceCapsuleColor: V5LogRGB? = nil
+    var routeCapsuleColor: V5LogRGB? = nil
 
     // — Шапка дня и поведение —
     var showDayCounts: Bool = true
+    /// v6.26: полная настройка заголовка дня — по центру, жирнее, ярче.
+    var dayHeaderAlignment: V5LogDayHeaderAlignment = .center
+    /// Размер шрифта заголовка дня, 12–17 pt.
+    var dayHeaderFontSize: Double = 13
+    var dayHeaderWeight: V5LogDayHeaderWeight = .semibold
+    /// Цвет текста заголовка дня (`nil` — системный `.label` — яркий основной).
+    var dayHeaderColor: V5LogRGB? = nil
+    /// Тонкие линии по бокам: `─── 14 декабря 2026 ───`.
+    var dayHeaderSideLines: Bool = true
+    /// v6.26: склейка DNS-записи (`A`/`AAAA`/`HTTPS`) и `TCP :443` одного
+    /// домена и устройства рядом по времени (0–3 с) в одну строку.
+    var mergeDnsAndTcp: Bool = false
+    /// v6.26: прятать правый плавающий стек кнопок во время прокрутки.
+    var hideFloatingStackOnScroll: Bool = true
     /// v6.24: устаревшее — автоскрытие шапки при скролле убрано в 6.25
     /// (шапка сворачивается только кнопкой «Свернуть / Показать»). Поле
     /// оставлено для обратной совместимости старых JSON.
@@ -388,10 +471,15 @@ struct V5LogAppearance: Codable, Equatable {
         c.iconSize = min(max(iconSize, 24), 38)
         c.blockedRowFill = min(max(blockedRowFill, 0), 0.12)
         c.capsuleFill = min(max(capsuleFill, 0.08), 0.30)
+        c.dayHeaderFontSize = min(max(dayHeaderFontSize, 12), 17)
         c.customBackground = customBackground.clamped()
         c.blockedAccentCustom = blockedAccentCustom.clamped()
         if let iconFillColor { c.iconFillColor = iconFillColor.clamped() }
         if let allowedTextColor { c.allowedTextColor = allowedTextColor.clamped() }
+        if let dayHeaderColor { c.dayHeaderColor = dayHeaderColor.clamped() }
+        if let sourceCapsuleColor { c.sourceCapsuleColor = sourceCapsuleColor.clamped() }
+        if let deviceCapsuleColor { c.deviceCapsuleColor = deviceCapsuleColor.clamped() }
+        if let routeCapsuleColor { c.routeCapsuleColor = routeCapsuleColor.clamped() }
         c.favorites = favorites.map {
             V5LogFavorite(domain: $0.domain.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
                           color: $0.color.clamped())
@@ -438,6 +526,36 @@ struct V5LogAppearance: Codable, Equatable {
 
     var ruleFont: UIFont {
         V5LogFonts.font(size: CGFloat(captionFontSize), weight: .medium, design: fontDesign)
+    }
+
+    /// v6.26: шрифт заголовка дня (размер 12–17 pt, жирность из настроек).
+    var dayHeaderFont: UIFont {
+        V5LogFonts.font(size: CGFloat(dayHeaderFontSize), weight: dayHeaderWeight.uiWeight,
+                        design: fontDesign)
+    }
+
+    /// v6.26: цвет заголовка дня — свой RGB или яркий основной `.label`.
+    var dayHeaderTextUIColor: UIColor {
+        dayHeaderColor?.uiColor ?? resolved(.label)
+    }
+
+    /// v6.26: жирность заголовка дня для SwiftUI-ленты (отката).
+    var dayHeaderFontWeight: Font.Weight {
+        switch dayHeaderWeight {
+        case .regular: return .regular
+        case .semibold: return .semibold
+        case .bold: return .bold
+        }
+    }
+
+    /// v6.26: цвет заголовка дня для SwiftUI-ленты (отката).
+    var dayHeaderTextColor: Color {
+        Color(uiColor: dayHeaderTextUIColor)
+    }
+
+    /// v6.26: цвет тонких линий по бокам заголовка дня.
+    var dayHeaderLineUIColor: UIColor {
+        resolved(.label).withAlphaComponent(0.14)
     }
 
     /// Цвет заблокированных строк (текст домена, правило, иконка).
@@ -519,6 +637,15 @@ struct V5LogAppearance: Codable, Equatable {
         return v5LogMix(baseColor, tintColor, fraction: fraction)
     }
 
+    /// v6.26: заливка капсулы с учётом своего фона группы (источник / устройство /
+    /// маршрут). Если цвет группы не задан — обычная заливка от `tint`.
+    func capsuleFillColor(tint: UIColor, group: V5LogRGB?, base: UIColor? = nil) -> UIColor {
+        if let group {
+            return capsuleFillColor(tint: group.uiColor, base: base)
+        }
+        return capsuleFillColor(tint: tint, base: base)
+    }
+
     /// Рамка капсулы — только у «Контурного» стиля.
     func capsuleBorderColor(tint: UIColor) -> UIColor? {
         guard capsuleStyle == .outlined else { return nil }
@@ -576,6 +703,11 @@ extension V5LogAppearance {
         case capsuleStyle, capsuleFill, routeColors, showRouteFlags
         case showDayCounts, collapseHeaderOnScroll, showFloatingStackToggle
         case hapticsEnabled, animationStyle
+        // v6.26
+        case dayHeaderAlignment, dayHeaderFontSize, dayHeaderWeight, dayHeaderColor, dayHeaderSideLines
+        case showSourceCapsule, showDeviceCapsule, showRouteCapsule
+        case sourceCapsuleColor, deviceCapsuleColor, routeCapsuleColor
+        case mergeDnsAndTcp, hideFloatingStackOnScroll
     }
 
     init(from decoder: Decoder) throws {
@@ -615,6 +747,20 @@ extension V5LogAppearance {
         showFloatingStackToggle = try c.decodeIfPresent(Bool.self, forKey: .showFloatingStackToggle) ?? d.showFloatingStackToggle
         hapticsEnabled = try c.decodeIfPresent(Bool.self, forKey: .hapticsEnabled) ?? d.hapticsEnabled
         animationStyle = try c.decodeIfPresent(V5LogAnimationStyle.self, forKey: .animationStyle) ?? d.animationStyle
+        // v6.26: старые JSON (6.24 / 6.25) без этих полей читаются с дефолтами.
+        dayHeaderAlignment = try c.decodeIfPresent(V5LogDayHeaderAlignment.self, forKey: .dayHeaderAlignment) ?? d.dayHeaderAlignment
+        dayHeaderFontSize = try c.decodeIfPresent(Double.self, forKey: .dayHeaderFontSize) ?? d.dayHeaderFontSize
+        dayHeaderWeight = try c.decodeIfPresent(V5LogDayHeaderWeight.self, forKey: .dayHeaderWeight) ?? d.dayHeaderWeight
+        dayHeaderColor = try c.decodeIfPresent(V5LogRGB.self, forKey: .dayHeaderColor)
+        dayHeaderSideLines = try c.decodeIfPresent(Bool.self, forKey: .dayHeaderSideLines) ?? d.dayHeaderSideLines
+        showSourceCapsule = try c.decodeIfPresent(Bool.self, forKey: .showSourceCapsule) ?? d.showSourceCapsule
+        showDeviceCapsule = try c.decodeIfPresent(Bool.self, forKey: .showDeviceCapsule) ?? d.showDeviceCapsule
+        showRouteCapsule = try c.decodeIfPresent(Bool.self, forKey: .showRouteCapsule) ?? d.showRouteCapsule
+        sourceCapsuleColor = try c.decodeIfPresent(V5LogRGB.self, forKey: .sourceCapsuleColor)
+        deviceCapsuleColor = try c.decodeIfPresent(V5LogRGB.self, forKey: .deviceCapsuleColor)
+        routeCapsuleColor = try c.decodeIfPresent(V5LogRGB.self, forKey: .routeCapsuleColor)
+        mergeDnsAndTcp = try c.decodeIfPresent(Bool.self, forKey: .mergeDnsAndTcp) ?? d.mergeDnsAndTcp
+        hideFloatingStackOnScroll = try c.decodeIfPresent(Bool.self, forKey: .hideFloatingStackOnScroll) ?? d.hideFloatingStackOnScroll
     }
 
     func encode(to encoder: Encoder) throws {
@@ -653,6 +799,19 @@ extension V5LogAppearance {
         try c.encode(showFloatingStackToggle, forKey: .showFloatingStackToggle)
         try c.encode(hapticsEnabled, forKey: .hapticsEnabled)
         try c.encode(animationStyle, forKey: .animationStyle)
+        try c.encode(dayHeaderAlignment, forKey: .dayHeaderAlignment)
+        try c.encode(dayHeaderFontSize, forKey: .dayHeaderFontSize)
+        try c.encode(dayHeaderWeight, forKey: .dayHeaderWeight)
+        try c.encodeIfPresent(dayHeaderColor, forKey: .dayHeaderColor)
+        try c.encode(dayHeaderSideLines, forKey: .dayHeaderSideLines)
+        try c.encode(showSourceCapsule, forKey: .showSourceCapsule)
+        try c.encode(showDeviceCapsule, forKey: .showDeviceCapsule)
+        try c.encode(showRouteCapsule, forKey: .showRouteCapsule)
+        try c.encodeIfPresent(sourceCapsuleColor, forKey: .sourceCapsuleColor)
+        try c.encodeIfPresent(deviceCapsuleColor, forKey: .deviceCapsuleColor)
+        try c.encodeIfPresent(routeCapsuleColor, forKey: .routeCapsuleColor)
+        try c.encode(mergeDnsAndTcp, forKey: .mergeDnsAndTcp)
+        try c.encode(hideFloatingStackOnScroll, forKey: .hideFloatingStackOnScroll)
     }
 }
 
@@ -707,6 +866,7 @@ final class V5LogAppearanceStore: ObservableObject {
         static let savedLight = "v5_log_appearance_saved_light_v1"
         static let savedDark = "v5_log_appearance_saved_dark_v1"
         static let editDark = "v5_log_appearance_edit_dark"
+        static let themeMode = "v5_log_theme_mode_v1"
     }
 
     @Published var light: V5LogAppearance
@@ -714,6 +874,10 @@ final class V5LogAppearanceStore: ObservableObject {
     /// Какую тему сейчас правит лист редактора («Светлая / Тёмная»).
     @Published var editDark: Bool {
         didSet { defaults.set(editDark, forKey: Key.editDark) }
+    }
+    /// v6.26: режим темы Журнала — как в iPhone / всегда светлая / всегда тёмная.
+    @Published var themeMode: V5LogThemeMode {
+        didSet { defaults.set(themeMode.rawValue, forKey: Key.themeMode) }
     }
     /// Лёгкий токен изменений: по нему экран понимает, что пора перекрасить ленту.
     @Published private(set) var revision: Int = 0
@@ -751,6 +915,16 @@ final class V5LogAppearanceStore: ObservableObject {
             savedDark = a
         }
         editDark = UserDefaults.standard.bool(forKey: Key.editDark)
+        themeMode = V5LogThemeMode(rawValue: UserDefaults.standard.string(forKey: Key.themeMode) ?? "") ?? .system
+    }
+
+    /// v6.26: тёмная ли тема Журнала сейчас: режим из настроек или системная.
+    func resolvedIsDark(systemIsDark: Bool) -> Bool {
+        switch themeMode {
+        case .system: return systemIsDark
+        case .light: return false
+        case .dark: return true
+        }
     }
 
     // MARK: Чтение

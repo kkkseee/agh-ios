@@ -259,6 +259,12 @@ final class DomainIconStore {
         let task = Task<UIImage?, Never> { [session] in
             await self.acquireSlot()
             defer { self.releaseSlot() }
+            // v6.26: иконка, почти целиком белая на прозрачном фоне
+            // (Google s2 для signal.org отдаёт белый логотип), невидима на
+            // светлой подложке. Такую картинку источника пропускаем и пробуем
+            // следующий (Yandex favicon v2 — синий #3B45FD). Если светлее
+            // нет ни у кого — оставляем её: в тёмной теме она читается.
+            var paleFallback: UIImage?
             for candidate in DomainIconStore.sources(key) {
                 guard let url = URL(string: candidate) else { continue }
                 do {
@@ -269,13 +275,18 @@ final class DomainIconStore {
                         // v6.16: уменьшаем и декодируем иконку здесь, в фоновой
                         // задаче (preparingThumbnail + preparingForDisplay),
                         // а не в теле строки при прокрутке Журнала.
-                        return await DomainIconStore.decoded(image)
+                        let ready = await DomainIconStore.decoded(image)
+                        if DomainIconStore.isPaleOnTransparent(ready) {
+                            if paleFallback == nil { paleFallback = ready }
+                            continue
+                        }
+                        return ready
                     }
                 } catch {
                     continue
                 }
             }
-            return nil
+            return paleFallback
         }
         inFlight[key] = task
         let image = await task.value
@@ -306,6 +317,41 @@ final class DomainIconStore {
             return ready
         }
         return current
+    }
+
+    /// v6.26: почти белая (или пустая) иконка на прозрачном фоне — средняя
+    /// яркость видимых пикселей ≥ 0.90 и нет ни одного тёмного/насыщенного
+    /// пикселя. Нужна, чтобы не показывать белый логотип `signal.org` из
+    /// Google s2 на светлой карточке, а взять цветной из Yandex.
+    nonisolated static func isPaleOnTransparent(_ image: UIImage) -> Bool {
+        guard let cg = image.cgImage else { return false }
+        let w = 16, h = 16
+        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(data: &pixels, width: w, height: h, bitsPerComponent: 8,
+                                  bytesPerRow: w * 4, space: colorSpace,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+            return false
+        }
+        ctx.interpolationQuality = .low
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        var visible = 0
+        var darkOrColorful = 0
+        var lumSum = 0.0
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            let a = Double(pixels[i + 3]) / 255.0
+            guard a > 0.15 else { continue }
+            visible += 1
+            let r = min(1.0, Double(pixels[i]) / 255.0 / a)
+            let g = min(1.0, Double(pixels[i + 1]) / 255.0 / a)
+            let b = min(1.0, Double(pixels[i + 2]) / 255.0 / a)
+            let mx = max(r, g, b), mn = min(r, g, b)
+            let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            if lum < 0.82 || (mx - mn) > 0.22 { darkOrColorful += 1 }
+            lumSum += lum
+        }
+        guard visible > 0 else { return true }
+        return (lumSum / Double(visible)) >= 0.90 && darkOrColorful == 0
     }
 
     /// Google s2 (128 px) → DuckDuckGo (.ico) → Yandex favicon v2 (32 px).

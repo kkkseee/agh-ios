@@ -253,7 +253,8 @@ final class V5LogRouteBadgePill: UIView {
         return (nil, raw)
     }
 
-    func apply(text: String?, tint: UIColor, appearance: V5LogAppearance) {
+    func apply(text: String?, tint: UIColor, appearance: V5LogAppearance,
+               fillGroup: V5LogRGB? = nil) {
         guard let text, !text.isEmpty else {
             isHidden = true
             flagLabel.isHidden = true
@@ -271,7 +272,8 @@ final class V5LogRouteBadgePill: UIView {
         textLabel.text = parts.rest
         flagLabel.textColor = tint
         textLabel.textColor = tint
-        backgroundColor = appearance.capsuleFillColor(tint: tint)
+        // v6.26: свой фон капсулы маршрута (если задан), иначе обычная заливка.
+        backgroundColor = appearance.capsuleFillColor(tint: tint, group: fillGroup)
         if let border = appearance.capsuleBorderColor(tint: tint) {
             layer.borderWidth = 0.8
             layer.borderColor = border.cgColor
@@ -309,6 +311,9 @@ final class V5LogEntryCell: UICollectionViewListCell {
     private let detailLabel = UILabel()
     private let dotLabel = UILabel()
     private let pingLabel = UILabel()
+    /// v6.26: «· :443» — порт TCP-соединения, склеенного с DNS-строкой.
+    private let portDotLabel = UILabel()
+    private let portLabel = UILabel()
     private let detailRow = UIStackView()
     private let trailingStack = UIStackView()
     private let chevronView = UIImageView()
@@ -464,12 +469,21 @@ final class V5LogEntryCell: UICollectionViewListCell {
         pingLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
         pingLabel.textAlignment = .right
         pingLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        portDotLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .semibold)
+        portDotLabel.textColor = .quaternaryLabel
+        portDotLabel.text = "·"
+        portDotLabel.isHidden = true
+        portLabel.font = UIFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
+        portLabel.textColor = .tertiaryLabel
+        portLabel.textAlignment = .right
+        portLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        portLabel.isHidden = true
         detailRow.axis = .horizontal
         detailRow.alignment = .center
         detailRow.spacing = 3
         detailRow.setContentHuggingPriority(.required, for: .horizontal)
         detailRow.setContentCompressionResistancePriority(.required, for: .horizontal)
-        [detailLabel, dotLabel, pingLabel].forEach { detailRow.addArrangedSubview($0) }
+        [detailLabel, dotLabel, pingLabel, portDotLabel, portLabel].forEach { detailRow.addArrangedSubview($0) }
 
         trailingStack.axis = .vertical
         trailingStack.alignment = .trailing
@@ -589,14 +603,19 @@ final class V5LogEntryCell: UICollectionViewListCell {
         } else {
             sourceTint = Self.sourceTint(row.source, accent: accent)
         }
-        style(pill: sourceLabel, text: row.source, tint: sourceTint, appearance: appearance)
+        // v6.26: три отдельных тумблера показа капсул и свой фон каждой группы.
+        sourceLabel.isHidden = !appearance.showSourceCapsule
+        style(pill: sourceLabel, text: row.source, tint: sourceTint, appearance: appearance,
+              group: appearance.sourceCapsuleColor)
 
+        devicePill.isHidden = !appearance.showDeviceCapsule
         devicePill.label.font = appearance.capsuleFont
         devicePill.label.text = row.device
         devicePill.label.textColor = .secondaryLabel
         devicePill.chevron.tintColor = .secondaryLabel
-        devicePill.backgroundColor = appearance.capsuleFillColor(tint: appearance.neutralPillTint)
-        if let border = appearance.capsuleBorderColor(tint: appearance.neutralPillTint) {
+        devicePill.backgroundColor = appearance.capsuleFillColor(tint: appearance.neutralPillTint,
+                                                                group: appearance.deviceCapsuleColor)
+        if let border = appearance.capsuleBorderColor(tint: appearance.deviceCapsuleColor?.uiColor ?? appearance.neutralPillTint) {
             devicePill.layer.borderWidth = 0.8
             devicePill.layer.borderColor = border.cgColor
         } else {
@@ -606,7 +625,9 @@ final class V5LogEntryCell: UICollectionViewListCell {
         devicePill.accessibilityLabel = "Устройство \(row.device), открыть карточку"
 
         // v6.25: флаг-эмодзи и текст метки маршрута — отдельными UILabel в капсуле.
-        badgePill.apply(text: badgeText, tint: badgeTint ?? accent, appearance: appearance)
+        badgePill.apply(text: badgeText, tint: badgeTint ?? accent, appearance: appearance,
+                        fillGroup: appearance.routeCapsuleColor)
+        if !appearance.showRouteCapsule { badgePill.isHidden = true }
 
         // Правило блокировки.
         ruleIcon.tintColor = blockedColor
@@ -635,6 +656,18 @@ final class V5LogEntryCell: UICollectionViewListCell {
         pingLabel.isHidden = ping == nil
         pingLabel.textColor = appearance.pingColor(for: row.elapsedValue)
         dotLabel.isHidden = (detail == nil || ping == nil)
+        // v6.26: «A · 0.8 мс · :443» — склеенная с DNS-строкой TCP-подпись.
+        portDotLabel.font = appearance.captionStrongFont
+        portLabel.font = appearance.captionStrongFont
+        if let port = row.mergedPort, appearance.mergeDnsAndTcp {
+            portLabel.text = port
+            portLabel.isHidden = false
+            portDotLabel.isHidden = (detail == nil && ping == nil)
+        } else {
+            portLabel.text = nil
+            portLabel.isHidden = true
+            portDotLabel.isHidden = true
+        }
 
         // Разделитель.
         separator.backgroundColor = appearance.hairlineColor
@@ -655,12 +688,13 @@ final class V5LogEntryCell: UICollectionViewListCell {
         applyIcon(root: row.iconRoot)
     }
 
-    private func style(pill: V5LogPillLabel, text: String, tint: UIColor, appearance: V5LogAppearance) {
+    private func style(pill: V5LogPillLabel, text: String, tint: UIColor, appearance: V5LogAppearance,
+                       group: V5LogRGB? = nil) {
         pill.font = appearance.capsuleFont
         pill.text = text
         pill.textColor = tint
-        pill.backgroundColor = appearance.capsuleFillColor(tint: tint)
-        if let border = appearance.capsuleBorderColor(tint: tint) {
+        pill.backgroundColor = appearance.capsuleFillColor(tint: tint, group: group)
+        if let border = appearance.capsuleBorderColor(tint: group?.uiColor ?? tint) {
             pill.layer.borderWidth = 0.8
             pill.layer.borderColor = border.cgColor
         } else {
@@ -970,6 +1004,9 @@ enum V5LogFooterMode {
     case loading
     case retry
     case done
+    /// v6.26: страница ok, но новых строк устройства в ней не было — честная
+    /// кнопка «Загрузить ещё» (не ошибка).
+    case more
 }
 
 @MainActor
@@ -1046,6 +1083,16 @@ final class V5LogFooterCell: UICollectionViewListCell {
             titleLabel.text = "Повторить"
             titleLabel.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
             titleLabel.textColor = accent
+        case .more:
+            spinner.stopAnimating()
+            spinner.isHidden = true
+            iconView.isHidden = false
+            iconView.image = UIImage(systemName: "arrow.down.circle",
+                                     withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
+            iconView.tintColor = accent
+            titleLabel.text = "Загрузить ещё"
+            titleLabel.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+            titleLabel.textColor = accent
         }
         captionLabel.text = loadMore.caption
         captionLabel.isHidden = loadMore.caption == nil
@@ -1085,19 +1132,30 @@ final class V5LogSentinelCell: UICollectionViewListCell {
 // MARK: - Заголовок дня (iOS grouped header)
 
 /// «Сегодня · 23 декабря 2026» / «Вчера · 21 декабря 2026» / «20 декабря 2026»
-/// (v6.24: с счётчиком «· 142 · 18 блок.», если включён тумблер в редакторе
-/// вида) — чистый заголовок слева над скруглённой карточкой дня: 13 pt semibold,
-/// приглушённый цвет, 16 pt сверху и 7 pt до карточки (высота 39 pt).
+/// (v6.26: с счётчиком «· 25 запр. · 2 блок.», если включён тумблер в редакторе
+/// вида). По умолчанию — по центру, жирнее (`semibold`) и ярче (основной `.label`),
+/// с тонкими линиями по бокам (`─── 14 декабря 2026 ───`). Полная настройка
+/// (выравнивание, размер 12–17 pt, жирность, цвет, линии) — из `V5LogAppearance`.
 @MainActor
 final class V5LogDayHeaderView: UICollectionReusableView {
     static let topPadding: CGFloat = 16
     static let bottomPadding: CGFloat = 7
-    static let titleFont = UIFont.systemFont(ofSize: 13, weight: .semibold)
-    static let titleLineHeight: CGFloat = ceil(UIFont.systemFont(ofSize: 13, weight: .semibold).lineHeight)
-    /// Высота шапки — её же получает верхний отступ decoration-карточки.
-    static let preferredHeight: CGFloat = topPadding + titleLineHeight + bottomPadding
+    static let sideInset: CGFloat = 6
+    static let lineHeight: CGFloat = 0.7
+
+    /// Высота шапки под данный вид — её же получает верхний отступ decoration-карточки.
+    static func height(for appearance: V5LogAppearance) -> CGFloat {
+        topPadding + ceil(appearance.dayHeaderFont.lineHeight) + bottomPadding
+    }
+
+    /// Высота по умолчанию (13 pt semibold — как в 6.24).
+    static let preferredHeight: CGFloat = height(for: .defaultAppearance(forDark: false))
 
     private let titleLabel = UILabel()
+    private let leftLine = UIView()
+    private let rightLine = UIView()
+    private let row = UIStackView()
+    private var heightConstraint: NSLayoutConstraint!
     /// v6.24: id секции дня — чтобы координатор мог обновить счётчик в шапке
     /// без пересоздания вью.
     var sectionID: String?
@@ -1106,21 +1164,48 @@ final class V5LogDayHeaderView: UICollectionReusableView {
         super.init(frame: frame)
         backgroundColor = .clear
 
-        titleLabel.font = Self.titleFont
-        titleLabel.textColor = .secondaryLabel
-        titleLabel.textAlignment = .natural
+        titleLabel.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+        titleLabel.textColor = .label
+        titleLabel.textAlignment = .center
         titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.numberOfLines = 1
         titleLabel.setContentHuggingPriority(.required, for: .horizontal)
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(titleLabel)
+        [leftLine, rightLine].forEach { line in
+            line.translatesAutoresizingMaskIntoConstraints = false
+            line.backgroundColor = UIColor.label.withAlphaComponent(0.14)
+            line.layer.cornerRadius = Self.lineHeight / 2
+            line.setContentHuggingPriority(UILayoutPriority(1), for: .horizontal)
+            line.setContentCompressionResistancePriority(UILayoutPriority(1), for: .horizontal)
+        }
+        leftLine.isHidden = true
+        rightLine.isHidden = true
 
+        row.axis = .horizontal
+        row.alignment = .center
+        row.spacing = 8
+        row.distribution = .fill
+        row.translatesAutoresizingMaskIntoConstraints = false
+        [leftLine, titleLabel, rightLine].forEach { row.addArrangedSubview($0) }
+        addSubview(row)
+
+        heightConstraint = heightAnchor.constraint(equalToConstant: Self.preferredHeight)
+        let leftHeight = leftLine.heightAnchor.constraint(equalToConstant: Self.lineHeight)
+        let rightHeight = rightLine.heightAnchor.constraint(equalToConstant: Self.lineHeight)
+        // Приоритет ниже required — иначе конфликт с UISV-hiding (высота 0)
+        // у скрытой линии в UIStackView.
+        leftHeight.priority = UILayoutPriority(750)
+        rightHeight.priority = UILayoutPriority(750)
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: Self.preferredHeight),
-            titleLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -6),
-            titleLabel.centerYAnchor.constraint(equalTo: topAnchor, constant: Self.topPadding + Self.titleLineHeight / 2),
+            heightConstraint,
+            leftHeight,
+            rightHeight,
+            leftLine.widthAnchor.constraint(equalTo: rightLine.widthAnchor),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.sideInset),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.sideInset),
+            row.topAnchor.constraint(equalTo: topAnchor, constant: Self.topPadding),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -Self.bottomPadding),
         ])
     }
 
@@ -1128,8 +1213,19 @@ final class V5LogDayHeaderView: UICollectionReusableView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func apply(title: String) {
+    func apply(title: String, appearance: V5LogAppearance) {
         titleLabel.text = title
+        titleLabel.font = appearance.dayHeaderFont
+        titleLabel.textColor = appearance.dayHeaderTextUIColor
+        let centered = appearance.dayHeaderAlignment == .center
+        titleLabel.textAlignment = centered ? .center : .left
+        let showLines = centered && appearance.dayHeaderSideLines
+        leftLine.isHidden = !showLines
+        rightLine.isHidden = !showLines
+        leftLine.backgroundColor = appearance.dayHeaderLineUIColor
+        rightLine.backgroundColor = appearance.dayHeaderLineUIColor
+        row.spacing = showLines ? 8 : 0
+        heightConstraint.constant = Self.height(for: appearance)
     }
 
     override func prepareForReuse() {

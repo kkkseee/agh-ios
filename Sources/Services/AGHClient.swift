@@ -441,22 +441,25 @@ final class AGHClient: ObservableObject {
     /// списком даже за пять минут (проверено 17-12-2026), поэтому старые
     /// записи берём из своего CGI `/cgi-bin/qlog?action=older`, который читает
     /// тот же журнал AGH с SSD. Ответ — в формате `/control/querylog`.
-    func loadMoreQueryLog() async {
+    /// v6.26: возвращает `true`, если страница пришла (`ok: true`) — даже
+    /// пустая, чтобы экран не ставил ложное «↻ Повторить».
+    @discardableResult
+    func loadMoreQueryLog() async -> Bool {
         guard !isLoadingMoreLog,
               let oldest = queryLogOldest,
               !oldest.isEmpty else {
-            return
+            return false
         }
         isLoadingMoreLog = true
         defer { isLoadingMoreLog = false }
         let path = "/cgi-bin/qlog?action=older&before=\(Self.queryEncoded(oldest))&limit=500"
-        guard let page = try? await routerGet(QLogPage.self, path) else { return }
-        if page.ok == false { return }
+        guard let page = try? await routerGet(QLogPage.self, path) else { return false }
+        if page.ok == false { return false }
         let existingIDs = Set(self.queryLog.map { $0.id })
         let older = page.data.filter { !existingIDs.contains($0.id) }
         if older.isEmpty && (page.done ?? true) {
             if queryLogOldest != "" { queryLogOldest = "" }
-            return
+            return true
         }
         Self.withoutAnimation {
             if !older.isEmpty {
@@ -467,6 +470,7 @@ final class AGHClient: ObservableObject {
                 self.queryLogOldest = next
             }
         }
+        return true
     }
 
     // MARK: - v6.15: история выбранного устройства одним запросом
@@ -477,9 +481,10 @@ final class AGHClient: ObservableObject {
     /// `querylog.json` по IP прямо при чтении с конца, поэтому редкое
     /// устройство (Yeelight Lamp) сразу получает все свои записи вплоть до
     /// начала журнала (11 декабря) одним запросом, без десятков нажатий.
-    func loadDeviceHistory(ip: String, before: String? = nil) async {
+    @discardableResult
+    func loadDeviceHistory(ip: String, before: String? = nil) async -> Bool {
         let clean = ip.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty else { return }
+        guard !clean.isEmpty else { return false }
         if deviceHistoryClient != clean {
             deviceHistoryClient = clean
             deviceHistory = []
@@ -488,37 +493,39 @@ final class AGHClient: ObservableObject {
         }
         let cursor = (before ?? queryLogOldest ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let start = cursor.isEmpty ? Self.aghTimestamp(Date()) : cursor
-        await fetchDeviceHistoryPage(ip: clean, before: start)
+        return await fetchDeviceHistoryPage(ip: clean, before: start)
     }
 
     /// Следующая страница истории устройства (автодогрузка при прокрутке до низа).
     /// Пустой ответ CGI или `done` ставит флаг «больше нет» для этого устройства.
-    func loadMoreDeviceHistory(ip: String) async {
+    /// v6.26: возвращает `true`, если страница пришла (`ok: true`) — даже если
+    /// в ней не было записей выбранного устройства (улица под `127.0.0.1`).
+    @discardableResult
+    func loadMoreDeviceHistory(ip: String) async -> Bool {
         let clean = ip.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty else { return }
+        guard !clean.isEmpty else { return false }
         if deviceHistoryClient != clean {
-            await loadDeviceHistory(ip: clean, before: queryLogOldest)
-            return
+            return await loadDeviceHistory(ip: clean, before: queryLogOldest)
         }
-        guard !deviceHistoryDone else { return }
+        guard !deviceHistoryDone else { return true }
         let cursor = (deviceHistoryOldest ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let start = cursor.isEmpty ? (queryLogOldest ?? Self.aghTimestamp(Date())) : cursor
-        await fetchDeviceHistoryPage(ip: clean, before: start)
+        return await fetchDeviceHistoryPage(ip: clean, before: start)
     }
 
     /// Одна страница истории устройства: `client=<ip>`, до 500 записей.
     /// Без `guard isLoadingDeviceHistory`: при быстрой смене устройства новый
     /// запрос не ждёт старый, а ответ старого отбрасывает токен.
-    private func fetchDeviceHistoryPage(ip: String, before: String) async {
+    private func fetchDeviceHistoryPage(ip: String, before: String) async -> Bool {
         let token = UUID()
         deviceHistoryToken = token
         isLoadingDeviceHistory = true
         defer { if deviceHistoryToken == token { isLoadingDeviceHistory = false } }
         let path = "/cgi-bin/qlog?action=older&before=\(Self.queryEncoded(before))"
             + "&limit=500&client=\(Self.queryEncoded(ip))"
-        guard let page = try? await routerGet(QLogPage.self, path, timeout: 45) else { return }
-        if deviceHistoryToken != token { return }
-        if page.ok == false { return }
+        guard let page = try? await routerGet(QLogPage.self, path, timeout: 45) else { return false }
+        if deviceHistoryToken != token { return false }
+        if page.ok == false { return false }
         let existingIDs = Set(self.deviceHistory.map { $0.id })
         let fresh = page.data.filter { !existingIDs.contains($0.id) }
         Self.withoutAnimation {
@@ -533,6 +540,7 @@ final class AGHClient: ObservableObject {
                 self.deviceHistoryDone = true
             }
         }
+        return true
     }
 
     // MARK: - v6.5: журнал за день из своего CGI (AGH не умеет `older_than`)

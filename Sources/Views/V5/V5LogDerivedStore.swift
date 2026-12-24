@@ -30,6 +30,9 @@ struct V5LogDerivedInput: Sendable {
     let search: String
     let visibleLimit: Int
     let dateFilter: V5LogDayFilter
+    /// v6.26: склейка DNS-записи (`A`/`AAAA`/`HTTPS`) и `TCP :443` одного
+    /// домена и устройства рядом по времени (0–3 с) в одну строку.
+    let mergeDnsAndTcp: Bool
 }
 
 /// Чистая сборка производных данных Журнала. Выполняется вне главного
@@ -69,6 +72,12 @@ enum V5LogDeriver {
                     || (row.ip ?? "").contains(q) else { continue }
             }
             filtered.append(row)
+        }
+        // v6.26: склейка «A + TCP :443» одного домена и устройства (тумблер
+        // `mergeDnsAndTcp`) — до лимита показа, чтобы склеенная строка не
+        // выпадала за край ленты.
+        if input.mergeDnsAndTcp {
+            filtered = V5LogDeriver.mergeDnsTCP(filtered)
         }
         out.matchingCount = filtered.count
 
@@ -125,9 +134,11 @@ enum V5LogDeriver {
             out.routeKey = "\(domains.count)|\(hasher.finalize())"
         }
 
-        // 5. Из каких источников собрана лента — для строки счётчика.
+        // 5. v6.26: из каких источников собрана ТЕКУЩАЯ отфильтрованная лента —
+        // для подписи справа сверху (у «iPhone Ler» честно «Flint 4», а не
+        // «Flint 4 · NextDNS · С улицы» со всего дома).
         var hasFlint = false, hasNextDNS = false, hasStreet = false
-        for row in all {
+        for row in limited {
             switch row.source {
             case "Flint 4": hasFlint = true
             case "NextDNS": hasNextDNS = true
@@ -141,6 +152,66 @@ enum V5LogDeriver {
         if hasNextDNS { parts.append("NextDNS") }
         if hasStreet { parts.append("С улицы") }
         out.sourceSummary = parts.joined(separator: " · ")
+        return out
+    }
+}
+
+extension V5LogDeriver {
+    /// Порт `TCP :443` из подписи соединения с улицы («TCP :443» → «:443»).
+    static func tcp443Port(_ connection: String) -> String? {
+        let s = connection.trimmingCharacters(in: .whitespaces)
+        guard s.uppercased().hasPrefix("TCP") else { return nil }
+        guard let r = s.range(of: ":443") else { return nil }
+        let after = s[r.upperBound...]
+        if let first = after.first, first.isNumber { return nil }
+        return ":443"
+    }
+
+    /// v6.26: склейка DNS-записи (`A`/`AAAA`/`HTTPS`) и `TCP :443` одного
+    /// домена и устройства, если они рядом по времени (0–3 с). Остаётся
+    /// DNS-строка (у неё правило, ответ и задержка), а к ней приклеивается
+    /// подпись `:443` и само соединение — для карточки подробностей.
+    static func mergeDnsTCP(_ rows: [V5MergedRow]) -> [V5MergedRow] {
+        let dnsTypes: Set<String> = ["A", "AAAA", "HTTPS"]
+        // Первый проход: для каждой DNS-строки ищем ближайшее TCP :443
+        // того же домена и устройства в окне 3 с (один к одному).
+        var partner = [Int: Int]()      // индекс DNS-строки → индекс TCP-строки
+        var used = Set<Int>()
+        for i in rows.indices {
+            let row = rows[i]
+            guard row.connection == nil,
+                  let qt = row.qtype?.uppercased(), dnsTypes.contains(qt),
+                  let date = row.date else { continue }
+            let ts = date.timeIntervalSince1970
+            var best: (idx: Int, delta: Double)? = nil
+            for j in rows.indices where j != i && !used.contains(j) {
+                let other = rows[j]
+                guard let conn = other.connection, tcp443Port(conn) != nil,
+                      other.deviceID == row.deviceID,
+                      other.domain.lowercased() == row.domain.lowercased(),
+                      let od = other.date else { continue }
+                let delta = abs(od.timeIntervalSince1970 - ts)
+                guard delta <= 3.0 else { continue }
+                if best == nil || delta < best!.delta { best = (j, delta) }
+            }
+            if let best {
+                partner[i] = best.idx
+                used.insert(best.idx)
+            }
+        }
+        // Второй проход: DNS-строка остаётся одна со склеенной подписью,
+        // её TCP-партнёр в ленту не попадает.
+        var out: [V5MergedRow] = []
+        out.reserveCapacity(rows.count)
+        for i in rows.indices {
+            if used.contains(i) { continue }
+            var row = rows[i]
+            if let p = partner[i], let conn = rows[p].connection {
+                row.mergedConnection = conn
+                row.mergedPort = ":443"
+            }
+            out.append(row)
+        }
         return out
     }
 }
