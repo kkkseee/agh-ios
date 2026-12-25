@@ -47,6 +47,33 @@
       "minOS": "16.0",
       "license": "GPL-3.0",
       "sourceURL": "https://github.com/huami1314/Facet"
+    },
+    {
+      "name": "ByeTunes",
+      "bundleIdentifier": "com.EduAlexxis.MusicManager",
+      "developerName": "EduAlexxis",
+      "subtitle": "Музыка в медиатеку iPhone без iTunes: MP3, FLAC, M4A; подбор метаданных, плейлисты, бэкапы",
+      "version": "3.0",
+      "versionDate": "2026-12-07T05:28:22Z",
+      "versionDescription": "ByeTunes v3.0 — загрузка музыки (MP3, M4A, FLAC, WAV, Opus) прямо в медиатеку iPhone без iTunes: «Pair This iPhone» на iOS 27 (спаривание без ПК и файла), режим мобильных данных, поддержка iPhone Duo, обновление внутри приложения, до 3 треков одновременно, исправления Recently Added и Clean & Repair.",
+      "downloadURL": "https://github.com/EduAlexxis/ByeTunes/releases/download/v3.0/ByeTunes-3.0.ipa",
+      "localizedDescription": "ByeTunes v3.0 — загрузка музыки (MP3, M4A, FLAC, WAV, Opus) прямо в медиатеку iPhone без iTunes: «Pair This iPhone» на iOS 27 (спаривание без ПК и файла), режим мобильных данных, поддержка iPhone Duo, обновление внутри приложения, до 3 треков одновременно, исправления Recently Added и Clean & Repair.",
+      "iconURL": "http://192.168.8.1:8089/byetunes_icon.png",
+      "tintColor": "B32B41",
+      "size": 16509640,
+      "minOS": "16.0",
+      "license": "MIT",
+      "sourceURL": "https://github.com/EduAlexxis/ByeTunes",
+      "versions": [
+        {
+          "version": "3.0",
+          "buildVersion": "2.2",
+          "date": "2026-12-07T05:28:22Z",
+          "size": 16509640,
+          "downloadURL": "https://github.com/EduAlexxis/ByeTunes/releases/download/v3.0/ByeTunes-3.0.ipa",
+          "localizedDescription": "ByeTunes v3.0 — загрузка музыки (MP3, M4A, FLAC, WAV, Opus) прямо в медиатеку iPhone без iTunes: «Pair This iPhone» на iOS 27 (спаривание без ПК и файла), режим мобильных данных, поддержка iPhone Duo, обновление внутри приложения, до 3 треков одновременно, исправления Recently Added и Clean & Repair."
+        }
+      ]
     }
   ]
 }
