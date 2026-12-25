@@ -288,7 +288,7 @@ final class V5LogRouteBadgePill: UIView {
         }
         // v6.35: 🏠 / 🔒 и подобные значки (без regional indicator).
         if let first = raw.first {
-            let after = raw.index(after: first)
+            let after = raw.index(after: raw.startIndex)
             let rest = String(raw[after...]).trimmingCharacters(in: .whitespaces)
             if !rest.isEmpty, isLeadingGlyph(String(first)) {
                 return (String(first), rest)
