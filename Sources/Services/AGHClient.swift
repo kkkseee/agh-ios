@@ -1028,6 +1028,7 @@ final class AGHClient: ObservableObject {
         if let direct = decoded.direct { self.routeDirectIP = direct.exitIP }
         if let match = decoded.match {
             self.routeMatches[key] = match
+            if match.shortLabel != nil { clearRouteAutoRetry(key) }
         }
         routeMapLoadedAt[key] = Date()
     }
@@ -1150,6 +1151,128 @@ final class AGHClient: ObservableObject {
     private var routeFlushScheduled = false
     private var routeFlushRunning = false
 
+    // MARK: v6.36: ограниченный автоповтор пустых меток маршрута
+
+    /// Домен, не получивший метку в пачке (таймаут 12 с, пустой ответ,
+    /// `kind = none`), ждёт ограниченного автоповтора: пауза, затем повтор.
+    private struct RouteAutoRetryState {
+        /// Не раньше этого времени — пауза перед автоповтором.
+        var notBefore: Date
+        /// Строка была видимой на экране: повтор вперёд очереди и с короткой паузой.
+        var priority: Bool
+        /// Пачка не ответила целиком — повтор собирается мелкой пачкой (до 20).
+        var small: Bool
+    }
+    /// Домены, ждущие паузу перед автоповтором (ключ — `routeDomainKey`).
+    private var routeAutoRetries: [String: RouteAutoRetryState] = [:]
+    /// Сколько автоповторов уже запланировано на домен (сбрасывается, когда
+    /// метка пришла). Держится отдельно: запись из `routeAutoRetries` уходит
+    /// при возврате домена в очередь.
+    private var routeAutoRetryCounts: [String: Int] = [:]
+    /// Ключи из целиком не ответившей пачки — их повтор идёт мелкими пачками.
+    private var routeRetrySmall: Set<String> = []
+    /// Одна отложенная задача на ближайшую паузу автоповтора.
+    private var routeRetryTask: Task<Void, Never>?
+    private var routeRetryScheduledAt: Date?
+    /// Сколько раз автоматически повторяем домен без метки (первичная пачка не в счёт).
+    static let routeAutoRetryLimit = 2
+    /// Пауза перед автоповтором: видимые на экране строки — короче.
+    static let routeAutoRetryPauseVisible: TimeInterval = 1.5
+    static let routeAutoRetryPauseRegular: TimeInterval = 4
+    /// Размер мелкой пачки при повторе после таймаута всей пачки.
+    static let routeAutoRetrySmallChunk = 20
+
+    /// v6.36: метка получена (или домен больше не нужен) — снять автоповтор.
+    private func clearRouteAutoRetry(_ key: String) {
+        routeAutoRetries.removeValue(forKey: key)
+        routeAutoRetryCounts.removeValue(forKey: key)
+        routeRetrySmall.remove(key)
+    }
+
+    /// v6.36: домен не получил метку в пачке — запланировать ограниченный
+    /// автоповтор: не больше `routeAutoRetryLimit` раз, с паузой (видимые
+    /// строки — вперёд и быстрее). Когда попытки кончились, дальше работает
+    /// прежний 20-секундный цикл `routeBatchAttemptedAt`.
+    private func scheduleRouteAutoRetry(for key: String, visible: Bool,
+                                       wholeChunkFailed: Bool, now: Date) {
+        guard !routeMapSkipsKey(key) else { return }
+        if let at = routeMapLoadedAt[key], now.timeIntervalSince(at) < Self.routeBatchTTL {
+            clearRouteAutoRetry(key)
+            return
+        }
+        if let match = routeMatches[key], match.shortLabel != nil {
+            clearRouteAutoRetry(key)
+            return
+        }
+        let done = routeAutoRetryCounts[key] ?? 0
+        guard done < Self.routeAutoRetryLimit else {
+            routeRetrySmall.remove(key)
+            routeAutoRetryCounts.removeValue(forKey: key)
+            return
+        }
+        routeAutoRetryCounts[key] = done + 1
+        var state = routeAutoRetries[key]
+            ?? RouteAutoRetryState(notBefore: now, priority: false, small: false)
+        state.priority = state.priority || visible
+        state.small = state.small || wholeChunkFailed
+        let base = state.priority ? Self.routeAutoRetryPauseVisible
+                                  : Self.routeAutoRetryPauseRegular
+        // Пауза растёт: 1.5 → 3 с у видимых строк, 4 → 8 с у остальных.
+        let pause = done == 0 ? base : base * 2
+        state.notBefore = now.addingTimeInterval(pause)
+        routeAutoRetries[key] = state
+        if state.small { routeRetrySmall.insert(key) }
+    }
+
+    /// v6.36: пауза автоповтора прошла — вернуть домены в очередь меток
+    /// (видимые строки — в приоритетную, остальные — в хвост).
+    private func promoteDueRouteAutoRetries(now: Date) {
+        guard !routeAutoRetries.isEmpty else { return }
+        let dueKeys = routeAutoRetries.compactMap {
+            $0.value.notBefore <= now ? $0.key : nil
+        }
+        for key in dueKeys {
+            guard let state = routeAutoRetries.removeValue(forKey: key) else { continue }
+            if routeMapSkipsKey(key) {
+                clearRouteAutoRetry(key)
+                continue
+            }
+            if let at = routeMapLoadedAt[key], now.timeIntervalSince(at) < Self.routeBatchTTL {
+                clearRouteAutoRetry(key)
+                continue
+            }
+            if let match = routeMatches[key], match.shortLabel != nil {
+                clearRouteAutoRetry(key)
+                continue
+            }
+            // Снимаем 20-секундную заслонку — домен идёт на автоповтор.
+            routeBatchAttemptedAt.removeValue(forKey: key)
+            if state.priority {
+                routePendingDomains.remove(key)
+                routePriorityDomains.insert(key)
+            } else if !routePriorityDomains.contains(key) {
+                routePendingDomains.insert(key)
+            }
+        }
+    }
+
+    /// v6.36: одна отложенная задача на ближайшую паузу автоповтора —
+    /// без шторма: все ждущие домены возвращаются одной общей пачкой.
+    private func scheduleRouteRetryFlush() {
+        guard let due = routeAutoRetries.values.map({ $0.notBefore }).min() else { return }
+        if let scheduled = routeRetryScheduledAt, scheduled <= due { return }
+        routeRetryTask?.cancel()
+        routeRetryScheduledAt = due
+        let delay = max(0.05, due.timeIntervalSinceNow)
+        routeRetryTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            self.routeRetryTask = nil
+            self.routeRetryScheduledAt = nil
+            await self.flushRouteBatchQueue()
+        }
+    }
+
     /// v6.10: попросить метку маршрута для домена строки журнала
     /// (`onAppear`). Свежий кэш (TTL 5 минут) не трогаем, а накопленные
     /// домены уходят в `route_map?action=batch` пачками по 60.
@@ -1180,15 +1303,31 @@ final class AGHClient: ObservableObject {
             // `*.local`, `*.lan`, `home.arpa`) не спрашиваем — он забивал
             // пачки по 60 и тормозил реальные домены.
             if routeMapSkipsKey(key) { continue }
+            // v6.36: домен уже ждёт автоповтора — видимая строка поднимает
+            // его в приоритет и сокращает паузу, но дублировать не надо.
+            if var retry = routeAutoRetries[key] {
+                if priority {
+                    retry.priority = true
+                    let soon = now.addingTimeInterval(Self.routeAutoRetryPauseVisible)
+                    if soon < retry.notBefore { retry.notBefore = soon }
+                    routeAutoRetries[key] = retry
+                    scheduleRouteRetryFlush()
+                }
+                continue
+            }
             if let at = routeMapLoadedAt[key], now.timeIntervalSince(at) < Self.routeBatchTTL { continue }
             if let tried = routeBatchAttemptedAt[key], now.timeIntervalSince(tried) < 20 { continue }
             if priority {
                 routePendingDomains.remove(key)
-                if routePriorityDomains.insert(key).inserted { added = true }
+                if routePriorityDomains.insert(key).inserted {
+                    routeAutoRetryCounts.removeValue(forKey: key)
+                    added = true
+                }
             } else if routePriorityDomains.contains(key) {
                 // уже в приоритетной очереди — не дублируем
                 continue
             } else if routePendingDomains.insert(key).inserted {
+                routeAutoRetryCounts.removeValue(forKey: key)
                 added = true
             }
         }
@@ -1210,7 +1349,12 @@ final class AGHClient: ObservableObject {
     /// v6.34: взять следующую пачку (до `limit` доменов) для запроса:
     /// сначала видимые строки из приоритетной очереди, затем остальные.
     /// Свежие (TTL) и недавно пробованные домены пропускаются.
-    private func takeNextRouteChunk(limit: Int, now: Date) -> [String] {
+    /// v6.36: домены из целиком не ответившей пачки (`routeRetrySmall`)
+    /// собираются отдельной мелкой пачкой (до 20) и не смешиваются с общей —
+    /// большая пачка снова не успела бы за таймаут 12 с. Возвращает ключи
+    /// пачки и множество видимых на экране строк (для приоритета автоповтора).
+    private func takeNextRouteChunk(limit: Int, now: Date)
+        -> (keys: [String], visible: Set<String>) {
         func eligible(_ key: String) -> Bool {
             if routeMapSkipsKey(key) { return false }
             if let at = routeMapLoadedAt[key], now.timeIntervalSince(at) < Self.routeBatchTTL { return false }
@@ -1218,22 +1362,32 @@ final class AGHClient: ObservableObject {
             return true
         }
         var out: [String] = []
+        var visible = Set<String>()
         out.reserveCapacity(limit)
-        let priority = routePriorityDomains.sorted()
-        for key in priority {
+        var ordered: [(key: String, priority: Bool)] = []
+        ordered.reserveCapacity(routePriorityDomains.count + routePendingDomains.count)
+        for key in routePriorityDomains.sorted() { ordered.append((key, true)) }
+        for key in routePendingDomains.sorted() { ordered.append((key, false)) }
+        var smallChunk: Bool?
+        for item in ordered {
             if out.count >= limit { break }
-            routePriorityDomains.remove(key)
-            if eligible(key) { out.append(key) }
-        }
-        if out.count < limit {
-            let regular = routePendingDomains.sorted()
-            for key in regular {
-                if out.count >= limit { break }
-                routePendingDomains.remove(key)
-                if eligible(key) { out.append(key) }
+            let small = routeRetrySmall.contains(item.key)
+            if let mode = smallChunk {
+                if small != mode { continue }
+            } else {
+                smallChunk = small
             }
+            if small, out.count >= Self.routeAutoRetrySmallChunk { break }
+            if item.priority {
+                routePriorityDomains.remove(item.key)
+            } else {
+                routePendingDomains.remove(item.key)
+            }
+            guard eligible(item.key) else { continue }
+            out.append(item.key)
+            if item.priority { visible.insert(item.key) }
         }
-        return out
+        return (out, visible)
     }
 
     /// v6.10: разобрать очередь пачками по 60 уникальных доменов, которых
@@ -1245,23 +1399,45 @@ final class AGHClient: ObservableObject {
     /// прокрутки `publishRouteMatches` копит их в `deferredRouteUpdates` —
     /// одна публикация после остановки (`flushDeferredRouteMatches()`).
     /// Видимые строки (`priority`) всегда впереди остальной очереди.
+    /// v6.36: домен без метки в пачке (таймаут, пустой ответ, `kind = none`) —
+    /// ограниченный автоповтор (до 2 раз, с паузой; видимые строки вперёд и
+    /// раньше). Публикация прежняя: в скролле копится в `deferredRouteUpdates`,
+    /// так что autoretur не пересобирает `LogV5View.body` в прокрутке.
     func flushRouteBatchQueue() async {
         guard !routeFlushRunning else { return }
         routeFlushRunning = true
         defer { routeFlushRunning = false }
-        while !routePendingDomains.isEmpty || !routePriorityDomains.isEmpty {
+        while true {
             if Task.isCancelled { break }
+            // v6.36: пауза автоповтора прошла — вернуть домены в очередь.
+            promoteDueRouteAutoRetries(now: Date())
+            guard !routePendingDomains.isEmpty || !routePriorityDomains.isEmpty else { break }
             let chunk = takeNextRouteChunk(limit: 60, now: Date())
-            if chunk.isEmpty { break }
+            let keys = chunk.keys
+            if keys.isEmpty { break }
             let attemptStamp = Date()
-            for key in chunk { routeBatchAttemptedAt[key] = attemptStamp }
-            let fetched = await fetchRouteChunk(chunk)
+            for key in keys { routeBatchAttemptedAt[key] = attemptStamp }
+            let fetched = await fetchRouteChunk(keys)
             let loadedAt = Date()
-            for key in fetched.matched { routeMapLoadedAt[key] = loadedAt }
+            for key in fetched.matched {
+                routeMapLoadedAt[key] = loadedAt
+                clearRouteAutoRetry(key)
+            }
             if !fetched.updates.isEmpty {
                 // v6.14: пачка — одна публикация routeMatches.
                 // v6.34: в idle — сразу после пачки.
                 publishRouteMatches(fetched.updates)
+            }
+            // v6.36: не получившие метку — ограниченный автоповтор.
+            let missed = keys.filter { !fetched.matched.contains($0) }
+            if !missed.isEmpty {
+                let wholeChunkFailed = fetched.matched.isEmpty
+                for key in missed {
+                    scheduleRouteAutoRetry(for: key,
+                                           visible: chunk.visible.contains(key),
+                                           wholeChunkFailed: wholeChunkFailed,
+                                           now: loadedAt)
+                }
             }
             if !routePendingDomains.isEmpty || !routePriorityDomains.isEmpty {
                 // как раньше: короткая пауза между пачками, чтобы CGI не
@@ -1269,6 +1445,8 @@ final class AGHClient: ObservableObject {
                 try? await Task.sleep(nanoseconds: 80_000_000)
             }
         }
+        // v6.36: остались домены на паузе — одна отложенная задача.
+        scheduleRouteRetryFlush()
     }
 
     /// Разбор ответа пакетного режима: `{domain: {kind,target,node}}` или
@@ -1315,7 +1493,10 @@ final class AGHClient: ObservableObject {
                                        chain: chain, exitIP: e["exit_ip"] as? String,
                                        exitAt: e["exit_at"] as? Double)
                 updates[key] = match
-                done.insert(key)
+                // v6.36: `kind = none` — метки нет (правило не нашлось, например
+                // Clash API на миг не отдал список правил). В `matched` не идёт:
+                // домен получит ограниченный автоповтор, а не застынет без бейджа.
+                if kind != "none" { done.insert(key) }
             } else if let text = value as? String, !text.isEmpty {
                 let upper = text.uppercased()
                 let kind: String

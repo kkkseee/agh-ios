@@ -2216,6 +2216,12 @@ struct LogV5View: View, Equatable {
                 .toolbar {
                     ToolbarItem(placement: .principal) {
                         HStack(spacing: 7) {
+                            // v6.36: верхняя шапка свёрнута — слева от имени
+                            // устройства компактная кнопка выбора устройства
+                            // (открывает тот же список, что и селектор в шапке).
+                            if headerCollapsed {
+                                compactDevicePickerButton
+                            }
                             Text(selectedDevice?.name ?? "Все устройства")
                                 .font(.system(size: 20, weight: .bold))
                                 .lineLimit(1)
@@ -2761,6 +2767,30 @@ struct LogV5View: View, Equatable {
             .background((selectedDevice?.tint ?? accent).opacity(0.12),
                         in: RoundedRectangle(cornerRadius: 12, style: .continuous))
             .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(selectedDevice == nil
+                            ? "Все устройства, выбрать устройство"
+                            : "Выбрано устройство \(selectedDevice?.name ?? ""), изменить")
+    }
+
+    /// v6.36: кнопка выбора устройства слева от названия в свёрнутой шапке
+    /// (когда верхняя панель скрыта кнопкой «Свернуть» — `headerCollapsed`).
+    /// Та же форма и цвет, что у кнопки настроек вида справа; открывает тот
+    /// же список устройств `V5LogDevicePickerSheet`, что и селектор в шапке.
+    private var compactDevicePickerButton: some View {
+        Button {
+            if appearance.hapticsEnabled { Haptics.tap() }
+            tagBody("ui")
+            activeSheet = .devices
+        } label: {
+            Image(systemName: "chevron.down")
+                .font(.system(size: 11, weight: .bold))
+                .frame(width: 28, height: 26)
+                .foregroundStyle(selectedDevice?.tint ?? accent)
+                .background((selectedDevice?.tint ?? accent).opacity(0.14),
+                            in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         }
         .buttonStyle(.plain)
         .accessibilityLabel(selectedDevice == nil
