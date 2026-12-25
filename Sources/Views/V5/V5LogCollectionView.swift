@@ -618,7 +618,7 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
     /// willDisplay/prefetch на одном кадре. `onAutoLoad` меняет `@State`
     /// экрана — зовём вне стека обновления представления.
     private func requestAutoLoad() {
-        guard let props else { return }
+        guard props != nil else { return }
         let lm = currentLoadMore
         guard !lm.disabled, !lm.deviceDone, !lm.isEmpty else { return }
         let now = CFAbsoluteTimeGetCurrent()
