@@ -469,13 +469,17 @@ final class V5LogRenderPump: ObservableObject {
     var derivedDebounce: Task<Void, Never>?
     private var pending = false
     private var scheduled = false
+    /// v6.35: метка последнего внешнего пульса — если накопленные метки уже
+    /// съел промежуточный `body`, отложенная пересборка всё равно подписана.
+    private var lastTag = ""
 
     /// Окно склейки пульсов: Live-тик делает 2–3 присваивания подряд
     /// (queryLog, logs, снимок derived) — получаем одну пересборку.
     private let coalesceNs: UInt64 = 80_000_000
 
     /// Внешний пульс (`@Published` в client/nextdns/tools/theme).
-    func pulse() {
+    func pulse(_ tag: String = "pulse") {
+        if !tag.isEmpty { lastTag = tag }
         pending = true
         if V5LogLiveGate.shared.isScrolling { return }
         scheduleCoalesced()
@@ -496,6 +500,8 @@ final class V5LogRenderPump: ObservableObject {
     func flushIfNeeded() {
         guard pending, !V5LogLiveGate.shared.isScrolling else { return }
         pending = false
+        if !lastTag.isEmpty { V5LogHitchMonitor.noteBodyReason(lastTag) }
+        lastTag = ""
         epoch &+= 1
     }
 
@@ -503,6 +509,8 @@ final class V5LogRenderPump: ObservableObject {
     func scrollingEnded() {
         guard pending, !V5LogLiveGate.shared.isScrolling else { return }
         pending = false
+        if !lastTag.isEmpty { V5LogHitchMonitor.noteBodyReason(lastTag) }
+        lastTag = ""
         epoch &+= 1
     }
 
@@ -510,6 +518,37 @@ final class V5LogRenderPump: ObservableObject {
         derivedDebounce?.cancel()
         derivedDebounce = nil
     }
+}
+
+/// v6.35: состояние подгрузки ленты (`loadMore`) вынесено из `@State` в
+/// обычный контроллер: раньше каждое изменение `isLoadingPage`/`pageTick`/
+/// `visibleLimit`/счётчиков автодогрузки пересобирало весь 4-тысячный
+/// `LogV5View.body` — в отчёте 6.34 это давало пики `body+1(local)` 102–124 мс
+/// на `idle`. Теперь изменения идут прямо в координатор UIKit-ленты
+/// (`onStateChange`) без участия SwiftUI; запасной SwiftUI-List получает
+/// одну помеченную `loadMore` пересборку.
+@MainActor
+final class V5LogLoadMoreController {
+    /// Сколько строк показывать (лимит показа; раньше `@State visibleLimit`).
+    var visibleLimit = 400
+    /// Автодогрузка: сколько страниц подряд пришло без единой новой строки
+    /// для текущего вида. Три такие страницы — пауза до ручного тапа.
+    var emptyAutoPages = 0
+    /// Сколько страниц автодогрузка сделала подряд в этом заходе.
+    var autoPagesRun = 0
+    /// Страница истории в работе — ручная или автоматическая.
+    var isLoadingPage = false
+    /// Меняется после каждой страницы и при сбросе автодогрузки.
+    var pageTick = 0
+    /// v6.17: последняя попытка догрузки ничего не дала — покажем «Повторить».
+    var loadMoreFailed = false
+    /// v6.26: автодогрузка встала после 3 пустых страниц, источник не исчерпан.
+    var loadMorePaused = false
+    /// Готовая модель низа ленты (её отдаёт `LogV5View.feedLoadMore`).
+    var model = V5LogLoadMoreModel()
+    /// v6.35: «низ ленты изменился» — координатор UIKit-ленты сам обновляет
+    /// футер и запускает следующую автодогрузку, без пересборки `body`.
+    var onStateChange: (@MainActor () -> Void)?
 }
 
 /// v5.2.8: что показывать в ленте — всё, только блокировки или только разрешённые.
@@ -595,8 +634,14 @@ struct LogV5View: View, Equatable {
     /// Свои `@State`/`@StateObject`/`@ObservedObject`/`@AppStorage` по-прежнему
     /// обновляют экран напрямую.
     static func == (lhs: LogV5View, rhs: LogV5View) -> Bool {
-        lhs.client === rhs.client && lhs.nextdns === rhs.nextdns
+        let sameRefs = lhs.client === rhs.client && lhs.nextdns === rhs.nextdns
             && lhs.tools === rhs.tools && lhs.theme === rhs.theme
+        if sameRefs && (lhs.colorScheme != rhs.colorScheme || lhs.scenePhase != rhs.scenePhase) {
+            // v6.35: пересборка только из-за окружения (тема iPhone / уход в фон) —
+            // монитор фризов подписывает её `env`, а не `local`.
+            V5LogHitchMonitor.noteBodyReason("env")
+        }
+        return sameRefs
             && lhs.colorScheme == rhs.colorScheme && lhs.scenePhase == rhs.scenePhase
     }
 
@@ -624,9 +669,6 @@ struct LogV5View: View, Equatable {
     /// Календарь: выбранная в шторке дата (до нажатия «Показать»).
     @State private var showDayPicker = false
     @State private var pickedDay = Date()
-    /// Сколько строк показывать: «Показать ещё 500» поднимает это число
-    /// и догружает журнал AdGuard Home с роутера.
-    @State private var visibleLimit = 400
     @State private var activeSheet: V5LogSheet?
     /// v6.28: `@State`, а не `@StateObject`: живые 2 с тикают только в Combine
     /// (UIKit-лента `observeTick` и счётчик fallback-ленты `V5LogCounterRow`),
@@ -647,27 +689,42 @@ struct LogV5View: View, Equatable {
     @State private var actionToken = 0
     /// v6.28: монитор фризов — лист с последними фризами.
     @State private var showHitchSheet = false
-    /// Автодогрузка истории: сколько страниц подряд пришло без единой новой
-    /// строки для текущего вида. Три такие страницы — пауза до ручного тапа.
-    @State private var emptyAutoPages = 0
-    /// Сколько страниц автодогрузка сделала подряд в этом заходе: экран
-    /// заполняется сам, но всю историю за один присест не выкачивает.
-    @State private var autoPagesRun = 0
-    /// Страница истории в работе — ручная или автоматическая. `isLoadingMore`
-    /// вычисляется из состояния клиентов и не включает короткий промежуток
-    /// между тапом и стартом запроса; этот флаг закрывает его.
-    @State private var isLoadingPage = false
-    /// Меняется после каждой страницы и при сбросе автодогрузки: маячок внизу
-    /// списка получает новый `id`, и `onAppear` срабатывает снова, если экран
-    /// ещё не заполнен (при короткой странице NextDNS).
-    @State private var pageTick = 0
     /// v6.8: устройство, для которого сейчас переключается «Пауза / Включить».
     @State private var pausingDeviceID: String?
-    /// v6.17: последняя попытка догрузки ничего не дала — покажем «Повторить».
-    @State private var loadMoreFailed = false
-    /// v6.26: автодогрузка встала после 3 пустых для этого устройства страниц,
-    /// но источник ещё не исчерпан — показываем «Загрузить ещё» (не ошибка).
-    @State private var loadMorePaused = false
+    /// v6.35: состояние подгрузки ленты (`loadMore`: лимит показа, флаги
+    /// страницы, счётчики автодогрузки) — в обычном контроллере, НЕ в
+    /// `@State`: его изменения не пересобирают `LogV5View.body` (в 6.34 это
+    /// были пики `body+1(local)` 102–124 мс на `idle`).
+    @State private var pager = V5LogLoadMoreController()
+    // v6.35: поля контроллера доступны по старым именам, но живут в `pager`.
+    private var visibleLimit: Int {
+        get { pager.visibleLimit }
+        nonmutating set { pager.visibleLimit = newValue }
+    }
+    private var emptyAutoPages: Int {
+        get { pager.emptyAutoPages }
+        nonmutating set { pager.emptyAutoPages = newValue }
+    }
+    private var autoPagesRun: Int {
+        get { pager.autoPagesRun }
+        nonmutating set { pager.autoPagesRun = newValue }
+    }
+    private var isLoadingPage: Bool {
+        get { pager.isLoadingPage }
+        nonmutating set { pager.isLoadingPage = newValue }
+    }
+    private var pageTick: Int {
+        get { pager.pageTick }
+        nonmutating set { pager.pageTick = newValue }
+    }
+    private var loadMoreFailed: Bool {
+        get { pager.loadMoreFailed }
+        nonmutating set { pager.loadMoreFailed = newValue }
+    }
+    private var loadMorePaused: Bool {
+        get { pager.loadMorePaused }
+        nonmutating set { pager.loadMorePaused = newValue }
+    }
     // v6.33: поля `scrollState` доступны как раньше, но живут в одном @State
     // (одна пересборка `body` на старт свайпа / тап по пилюле).
     /// v6.17: пользователь у самого верха ленты (виден верхний якорь).
@@ -1302,7 +1359,29 @@ struct LogV5View: View, Equatable {
     /// для монитора фризов и просим `pump` одну склейку пересборок.
     private func externalPulse(_ tag: String) {
         V5LogHitchMonitor.noteBodyReason(tag)
-        pump.pulse()
+        pump.pulse(tag)
+    }
+
+    /// v6.35: явная метка причины следующей пересборки `LogV5View.body`
+    /// (в отчёте монитора — `ui` / `scroll` / `loadMore` / `style` / `env`
+    /// вместо слепого `local`). Ставить ДО изменения `@State`.
+    @inline(__always)
+    private func tagBody(_ reason: String) {
+        V5LogHitchMonitor.noteBodyReason(reason)
+    }
+
+    /// v6.35: состояние `loadMore` в `pager` изменилось — отдать свежую
+    /// модель низа ленты прямо в UIKit-координатор (без пересборки `body`);
+    /// запасному SwiftUI-List — одна помеченная `loadMore` пересборка.
+    private func loadMoreStateChanged() {
+        let model = feedLoadMore
+        pager.model = model
+        if uikitFeed {
+            pager.onStateChange?()
+        } else {
+            tagBody("loadMore")
+            pump.pulse("loadMore")
+        }
     }
 
     /// Компактная пилюля «↑ N новых» над лентой — только пока пользователь
@@ -1315,6 +1394,7 @@ struct LogV5View: View, Equatable {
                      destructive: true,
                      accessibility: "Показать новые события: \(pendingNewCount)") {
             if appearance.hapticsEnabled { Haptics.tap() }
+            tagBody("scroll")
             highlightToken += 1
             // v6.25: сразу считаем ленту «наверху» — пилюля гаснет без мигания,
             // заморозка сбрасывается, список едет к самому верху.
@@ -1333,6 +1413,7 @@ struct LogV5View: View, Equatable {
                      accessibility: headerCollapsed ? "Показать верхнюю панель"
                                                     : "Свернуть верхнюю панель") {
             if appearance.hapticsEnabled { Haptics.tap() }
+            tagBody("ui")
             withAnimation(appearance.uiAnimation) { headerCollapsed.toggle() }
         }
     }
@@ -1349,6 +1430,7 @@ struct LogV5View: View, Equatable {
                             active: active,
                             accessibility: "Выбрать дату в журнале: \(dayChipTitle)") {
             if appearance.hapticsEnabled { Haptics.tap() }
+            tagBody("ui")
             if case .day(let date) = dateFilter { pickedDay = date } else { pickedDay = Date() }
             showDayPicker = true
         }
@@ -1412,6 +1494,7 @@ struct LogV5View: View, Equatable {
                 if appearance.showFloatingStackToggle {
                     Button {
                         if appearance.hapticsEnabled { Haptics.tap() }
+                        tagBody("ui")
                         withAnimation(appearance.uiAnimation) { floatingStackCollapsed = true }
                     } label: {
                         Image(systemName: "ellipsis")
@@ -1444,6 +1527,7 @@ struct LogV5View: View, Equatable {
         let count = isAtTop ? 0 : pendingNewCount
         return Button {
             if appearance.hapticsEnabled { Haptics.select() }
+            tagBody("ui")
             withAnimation(appearance.uiAnimation) { floatingStackCollapsed = false }
         } label: {
             ZStack(alignment: .topTrailing) {
@@ -1477,6 +1561,7 @@ struct LogV5View: View, Equatable {
     private var hitchMonitorChip: some View {
         V5LogHitchChip(accent: accent) {
             if appearance.hapticsEnabled { Haptics.tap() }
+            tagBody("ui")
             showHitchSheet = true
         }
     }
@@ -1485,7 +1570,7 @@ struct LogV5View: View, Equatable {
     private var styleRouteLabels: [String] {
         var seen = Set<String>()
         var out: [String] = []
-        let defaults = ["DIRECT", "С улицы", "SE #1", "Monaco-Chain", "Finland-AWG",
+        let defaults = ["DIRECT", "С улицы", "LOCAL", "TS", "SE #1", "Monaco-Chain", "Finland-AWG",
                         "Andorra-Chain", "Albania-Chain", "Latvia-AWG"]
         for label in defaults where seen.insert(label).inserted { out.append(label) }
         for domain in derived.routeDomains {
@@ -1742,6 +1827,9 @@ struct LogV5View: View, Equatable {
         isLoadingPage = true
         if state.flint { visibleLimit += 500 }
         if state.nextdns && selectedDevice == nil { visibleLimit += 150 }
+        // v6.35: футер сразу показывает «Загружаю…» — напрямую в координатор,
+        // без пересборки `LogV5View.body`.
+        loadMoreStateChanged()
         Task {
             // v6.20: сначала дождаться фоновой сборки после поднятия лимита
             // показа — «до» считается по уже применённому лимиту (как раньше),
@@ -1816,6 +1904,9 @@ struct LogV5View: View, Equatable {
                 isLoadingPage = false
                 pageTick += 1
             }
+            // v6.35: страница применена — обновить футер/маячок напрямую,
+            // без `@State` и пересборки `LogV5View.body`.
+            loadMoreStateChanged()
         }
     }
 
@@ -1834,6 +1925,8 @@ struct LogV5View: View, Equatable {
         loadMoreFailed = false
         loadMorePaused = false
         pageTick += 1
+        // v6.35: новый маячок/сброс статуса низа — без пересборки `body`.
+        loadMoreStateChanged()
     }
 
     /// Только счётчики, без нового маячка: смена поискового запроса
@@ -1898,6 +1991,7 @@ struct LogV5View: View, Equatable {
                 emptyText: emptyText,
                 canResetDevice: selectedDevice != nil,
                 loadMore: feedLoadMore,
+                pager: pager,
                 accent: accent,
                 tick: tickModel,
                 badgeSignature: routeBadgeSignature,
@@ -1910,10 +2004,12 @@ struct LogV5View: View, Equatable {
                 actionToken: actionToken,
                 onShowAll: {
                     Haptics.tap()
+                    tagBody("ui")
                     deviceRaw = ""
                 },
                 onRowTap: { row in
                     Haptics.tap()
+                    tagBody("ui")
                     activeSheet = .details(row)
                 },
                 onBlock: { row in
@@ -1930,16 +2026,20 @@ struct LogV5View: View, Equatable {
                 },
                 onWhy: { row in
                     Haptics.tap()
+                    tagBody("ui")
                     activeSheet = .why(row.domain)
                 },
                 onRoute: { row in
                     Haptics.tap()
+                    tagBody("ui")
                     activeSheet = .route(row.domain)
                 },
                 onDevice: { row in
+                    tagBody("ui")
                     activeSheet = .device(device(for: row))
                 },
                 onLoadMore: {
+                    tagBody("loadMore")
                     actionToken += 1
                     performLoadMore()
                 },
@@ -1948,16 +2048,19 @@ struct LogV5View: View, Equatable {
                 // v6.19: пока идёт прокрутка (инерция), не размораживаем —
                 // новые строки не встают под палец; разморозка в `.idle`.
                 onTopVisible: {
+                    tagBody("scroll")
                     if !isAtTop { isAtTop = true }
                     if !isScrollingActive { unfreezeLive(scrollToTop: false) }
                 },
                 onTopHidden: {
+                    tagBody("scroll")
                     if isAtTop { isAtTop = false }
                     freezeLiveIfNeeded()
                 },
                 onScrollPhaseChange: handleScrollPhase,
                 onRefresh: {
                     await refreshAll()
+                    tagBody("ui")
                     actionToken += 1
                 },
                 onPrefetchRoutes: { domains in
@@ -1985,10 +2088,12 @@ struct LogV5View: View, Equatable {
                         badgeFor: { row in routeBadgeInfo(for: row) },
                         onShowAll: {
                             Haptics.tap()
+                            tagBody("ui")
                             deviceRaw = ""
                         },
                         onRowTap: { row in
                             Haptics.tap()
+                            tagBody("ui")
                             activeSheet = .details(row)
                         },
                         onBlock: { row in
@@ -2005,25 +2110,30 @@ struct LogV5View: View, Equatable {
                         },
                         onWhy: { row in
                             Haptics.tap()
+                            tagBody("ui")
                             activeSheet = .why(row.domain)
                         },
                         onRoute: { row in
                             Haptics.tap()
+                            tagBody("ui")
                             activeSheet = .route(row.domain)
                         },
                         onDevice: { row in
+                            tagBody("ui")
                             activeSheet = .device(device(for: row))
                         },
-                        onLoadMore: { performLoadMore() },
+                        onLoadMore: { tagBody("loadMore"); performLoadMore() },
                         onAutoLoad: { performLoadMore(auto: true) },
                         // v6.17: только булево состояние верха — без scrollOffset на кадр.
                         // v6.19: пока идёт прокрутка (инерция), не размораживаем —
                         // новые строки не встают под палец; разморозка в `.idle`.
                         onTopVisible: {
+                            tagBody("scroll")
                             if !isAtTop { isAtTop = true }
                             if !isScrollingActive { unfreezeLive(scrollToTop: false) }
                         },
                         onTopHidden: {
+                            tagBody("scroll")
                             if isAtTop { isAtTop = false }
                             freezeLiveIfNeeded()
                         },
@@ -2121,6 +2231,7 @@ struct LogV5View: View, Equatable {
                                 // v6.26: пикер «Тема» стартует с той темы, что
                                 // сейчас показана (режим темы Журнала).
                                 styleStore.editDark = effectiveIsDark
+                                tagBody("ui")
                                 activeSheet = .style
                             } label: {
                                 Image(systemName: "slider.horizontal.3")
@@ -2158,6 +2269,7 @@ struct LogV5View: View, Equatable {
                 }
                 .refreshable {
                     await refreshAll()
+                    tagBody("ui")
                     actionToken += 1
                 }
                 // 6.1: повторный тап по вкладке «Журнал» — в самое начало
@@ -2165,6 +2277,7 @@ struct LogV5View: View, Equatable {
                 .onReceive(NotificationCenter.default.publisher(for: .v5LogScrollToTop)) { _ in
                     if uikitFeed {
                         // v6.20: UIKit-лента прокручивается через scrollToItem.
+                        tagBody("scroll")
                         scrollToTopAnimated = true
                         scrollToTopToken += 1
                     } else {
@@ -2305,7 +2418,8 @@ struct LogV5View: View, Equatable {
                             .environmentObject(tools)
                             .environmentObject(theme)
                     case .devices:
-                        V5LogDevicePickerSheet(deviceRaw: $deviceRaw,
+                        V5LogDevicePickerSheet(deviceRaw: Binding(get: { deviceRaw },
+                                                                  set: { tagBody("ui"); deviceRaw = $0 }),
                                                devices: feed.devices,
                                                totalEvents: feed.rows.count)
                             .environmentObject(theme)
@@ -2321,6 +2435,7 @@ struct LogV5View: View, Equatable {
                     dayPickerSheet
                 }
                 .onChange(of: dateFilter) { _, filter in
+                    tagBody("ui")
                     visibleLimit = 400
                     unfreezeLive(scrollToTop: false)
                     resetAutoLoad()
@@ -2328,6 +2443,7 @@ struct LogV5View: View, Equatable {
                     Task { await applyDayFilter(filter) }
                 }
                 .onChange(of: deviceRaw) { _, _ in
+                    tagBody("ui")
                     visibleLimit = 400
                     unfreezeLive(scrollToTop: false)
                     resetAutoLoad()
@@ -2337,12 +2453,14 @@ struct LogV5View: View, Equatable {
                     ensureDeviceHistory()
                 }
                 .onChange(of: logFilter) { _, _ in
+                    tagBody("ui")
                     visibleLimit = 400
                     unfreezeLive(scrollToTop: false)
                     resetAutoLoad()
                     actionToken += 1
                 }
                 .onChange(of: search) { _, _ in
+                    tagBody("ui")
                     clearAutoLoadCounters()
                     actionToken += 1
                 }
@@ -2366,7 +2484,7 @@ struct LogV5View: View, Equatable {
         .preferredColorScheme(journalPreferredScheme)
         .animation(appearance.uiAnimation, value: headerCollapsed)
         .onChange(of: appearance.showFloatingStackToggle) { _, on in
-            if !on { floatingStackCollapsed = false }
+            if !on { tagBody("ui"); floatingStackCollapsed = false }
         }
         // v6.28: монитор фризов включается/выключается тумблером и живёт,
         // пока открыт Журнал; выключен — не создаётся CADisplayLink вообще.
@@ -2388,6 +2506,8 @@ struct LogV5View: View, Equatable {
         .onReceive(tools.objectWillChange) { _ in externalPulse("tools") }
         .onReceive(theme.objectWillChange) { _ in externalPulse("theme") }
         .onReceive(feedStore.objectWillChange) { _ in V5LogHitchMonitor.noteBodyReason("derived") }
+        // v6.35: правка вида в редакторе (в т. ч. тумблеры LOCAL/TS, цвета маршрутов).
+        .onReceive(styleStore.objectWillChange) { _ in V5LogHitchMonitor.noteBodyReason("style") }
         .sheet(isPresented: $showHitchSheet) {
             V5LogHitchSheet(accent: accent)
         }
@@ -2411,6 +2531,7 @@ struct LogV5View: View, Equatable {
             Color.black.opacity(0.32)
                 .ignoresSafeArea()
                 .onTapGesture {
+                    tagBody("ui")
                     withAnimation(appearance.uiAnimation) { pendingPauseDevice = nil }
                 }
             VStack(spacing: 0) {
@@ -2438,6 +2559,7 @@ struct LogV5View: View, Equatable {
                 HStack(spacing: 10) {
                     Button {
                         if appearance.hapticsEnabled { Haptics.tap() }
+                        tagBody("ui")
                         withAnimation(appearance.uiAnimation) { pendingPauseDevice = nil }
                     } label: {
                         Text("Нет")
@@ -2453,6 +2575,7 @@ struct LogV5View: View, Equatable {
 
                     Button {
                         if appearance.hapticsEnabled { Haptics.warning() }
+                        tagBody("ui")
                         if let target = pauseTarget(device) {
                             performPauseToggle(device: device, target: target, pause: true)
                         }
@@ -2539,6 +2662,7 @@ struct LogV5View: View, Equatable {
 
                 Button {
                     Haptics.tap()
+                    tagBody("ui")
                     isLive.toggle()
                 } label: {
                     HStack(spacing: 5) {
@@ -2579,6 +2703,7 @@ struct LogV5View: View, Equatable {
                 if let device = selectedDevice {
                     Button {
                         Haptics.tap()
+                        tagBody("ui")
                         activeSheet = .device(device)
                     } label: {
                         Image(systemName: "info.circle")
@@ -2596,7 +2721,9 @@ struct LogV5View: View, Equatable {
 
             // Поиск общей ленты живёт в шапке, чтобы у журнала был один вход.
             V5SearchField(placeholder: "Домен, устройство или IP",
-                          text: $search, tint: accent)
+                          text: Binding(get: { search },
+                                        set: { tagBody("ui"); search = $0 }),
+                          tint: accent)
                 .padding(.horizontal, 16)
         }
         .padding(.top, 6)
@@ -2606,6 +2733,7 @@ struct LogV5View: View, Equatable {
     private var devicePickerButton: some View {
         Button {
             Haptics.tap()
+            tagBody("ui")
             activeSheet = .devices
         } label: {
             HStack(spacing: 9) {
@@ -2660,16 +2788,19 @@ struct LogV5View: View, Equatable {
             V5LogFilterChip(title: "Все события", icon: "square.stack.3d.up", tint: accent,
                             active: logFilter == .all,
                             haptic: appearance.hapticsEnabled) {
+                tagBody("ui")
                 logFilter = .all
             }
             V5LogFilterChip(title: "Только блокировки", icon: "hand.raised.fill", tint: .red,
                             active: logFilter == .blocked,
                             haptic: appearance.hapticsEnabled) {
+                tagBody("ui")
                 logFilter = .blocked
             }
             V5LogFilterChip(title: "Только разрешённые", icon: "checkmark.shield.fill", tint: .green,
                             active: logFilter == .allowed,
                             haptic: appearance.hapticsEnabled) {
+                tagBody("ui")
                 logFilter = .allowed
             }
         }
@@ -2704,7 +2835,9 @@ struct LogV5View: View, Equatable {
                     Text("Быстрый выбор")
                 }
 
-                DatePicker("День журнала", selection: $pickedDay,
+                DatePicker("День журнала",
+                           selection: Binding(get: { pickedDay },
+                                              set: { tagBody("ui"); pickedDay = $0 }),
                            in: ...Date(), displayedComponents: .date)
                     .datePickerStyle(.graphical)
 
@@ -2717,10 +2850,11 @@ struct LogV5View: View, Equatable {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("Отмена") { showDayPicker = false }
+                    Button("Отмена") { tagBody("ui"); showDayPicker = false }
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Показать") {
+                        tagBody("ui")
                         showDayPicker = false
                         dateFilter = .day(pickedDay)
                     }
@@ -2751,6 +2885,7 @@ struct LogV5View: View, Equatable {
     private func dayChoiceRow(_ title: String, filter: V5LogDayFilter, icon: String) -> some View {
         Button {
             if appearance.hapticsEnabled { Haptics.tap() }
+            tagBody("ui")
             showDayPicker = false
             dateFilter = filter
         } label: {
@@ -2787,7 +2922,26 @@ struct LogV5View: View, Equatable {
 
     /// v6.8: метка маршрута у домена — «DIRECT» или конкретный узел
     /// («SE #1», «Finland-AWG», «Albania-AWG»). Берётся из пакетного route_map.
+    /// v6.35: до route_map — локальная классификация служебных зон:
+    /// `TS` для Tailscale (*.ts.net) и `LOCAL` для *.local / PTR /
+    /// *.in-addr.arpa / *.ip6.arpa (в route_map они не отправляются).
     private func routeBadgeInfo(for row: V5MergedRow) -> (text: String?, tint: Color) {
+        if row.source != "NextDNS" {
+            let key = row.routeKey.isEmpty ? routeDomainKey(row.domain) : row.routeKey
+            if let kind = V5LogLocalRoute.classify(key: key, qtype: row.qtype) {
+                // Свой тумблер капсулы (LOCAL/TS) + общий showRouteCapsule.
+                guard V5LogLocalRoute.isShown(kind, in: appearance) else { return (nil, .clear) }
+                let label = kind.label
+                let tint = appearance.routeColor(for: label) ?? kind.defaultColor
+                let display: String
+                if appearance.showRouteFlags, let flag = V5LogRouteFlags.flag(for: label) {
+                    display = "\(flag) \(label)"
+                } else {
+                    display = label
+                }
+                return (display, tint)
+            }
+        }
         // v6.17: ключ домена для route_map уже предвычислен в строке.
         if row.source != "NextDNS", let match = client.routeMatches[row.routeKey],
            let text = match.shortLabel {
@@ -2849,6 +3003,7 @@ struct LogV5View: View, Equatable {
                 if dev.paused {
                     performPauseToggle(device: dev, target: target, pause: false)
                 } else {
+                    tagBody("ui")
                     pendingPauseDevice = dev
                 }
             } label: {
@@ -2881,6 +3036,7 @@ struct LogV5View: View, Equatable {
     /// v6.24: само переключение паузы (после подтверждения для отключения).
     private func performPauseToggle(device dev: V5JournalDevice, target: PauseTarget, pause: Bool) {
         guard pausingDeviceID == nil else { return }
+        tagBody("ui")
         pausingDeviceID = dev.id
         Task {
             if let street = target.street {
@@ -2892,6 +3048,7 @@ struct LogV5View: View, Equatable {
                                             on: !pause)
                 await client.refreshOnlineDevices()
             }
+            tagBody("ui")
             pausingDeviceID = nil
         }
     }

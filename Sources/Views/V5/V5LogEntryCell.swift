@@ -268,13 +268,16 @@ final class V5LogRouteBadgePill: UIView {
     }
 
     /// Отделяет ведущий флаг-эмодзи (два regional indicator) от текста.
+    /// v6.35: и ведущий обычный эмодзи-значок (`🏠 LOCAL`, `🔒 TS`) — тоже
+    /// в отдельный `flagLabel`, чтобы текст рядом стоял ровно по оптическому
+    /// центру капсулы, как с флагом страны.
     static func splitFlag(_ raw: String) -> (flag: String?, rest: String) {
         let scalars = raw.unicodeScalars
         var idx = scalars.startIndex
         var count = 0
         while idx < scalars.endIndex, count < 2 {
             let v = scalars[idx].value
-            guard (0x1F1E6...0x1F1FF).contains(v) else { return (nil, raw) }
+            guard (0x1F1E6...0x1F1FF).contains(v) else { break }
             idx = scalars.index(after: idx)
             count += 1
         }
@@ -283,7 +286,26 @@ final class V5LogRouteBadgePill: UIView {
             let rest = String(raw[idx...]).trimmingCharacters(in: .whitespaces)
             if !rest.isEmpty { return (flag, rest) }
         }
+        // v6.35: 🏠 / 🔒 и подобные значки (без regional indicator).
+        if let first = raw.first {
+            let after = raw.index(after: first)
+            let rest = String(raw[after...]).trimmingCharacters(in: .whitespaces)
+            if !rest.isEmpty, isLeadingGlyph(String(first)) {
+                return (String(first), rest)
+            }
+        }
         return (nil, raw)
+    }
+
+    /// Эмодзи-пиктограмма (🏠, 🔒, 🕸️…), а не буква/цифра.
+    private static func isLeadingGlyph(_ s: String) -> Bool {
+        for u in s.unicodeScalars {
+            let v = u.value
+            if v == 0xFE0F || v == 0x200D { continue }
+            if (0x1F000...0x1FAFF).contains(v) { return true }
+            if (0x2600...0x27BF).contains(v) { return true }
+        }
+        return false
     }
 
     func apply(text: String?, tint: UIColor, palette: V5LogResolvedPalette,
@@ -786,7 +808,7 @@ final class V5LogEntryCell: UICollectionViewListCell {
                                         deviceHidden: Bool,
                                         badgeHidden: Bool,
                                         trailingDetail: Bool) -> String {
-        "\(appearance.fontDesign.rawValue)|\(appearance.domainFontSize)|\(appearance.captionFontSize)|\(appearance.domainLines.rawValue)|\(appearance.wideDomainLayout ? 1 : 0)|\(appearance.rowSpacing)|\(appearance.iconSize)|\(appearance.iconShape.rawValue)|\(appearance.showSourceCapsule ? 1 : 0)|\(appearance.showDeviceCapsule ? 1 : 0)|\(appearance.showRouteCapsule ? 1 : 0)|\(appearance.showChevron ? 1 : 0)|\(ruleHidden ? 0 : 1)|\(sourceHidden ? 0 : 1)|\(deviceHidden ? 0 : 1)|\(badgeHidden ? 0 : 1)|\(trailingDetail ? 1 : 0)"
+        "\(appearance.fontDesign.rawValue)|\(appearance.domainFontSize)|\(appearance.captionFontSize)|\(appearance.domainLines.rawValue)|\(appearance.wideDomainLayout ? 1 : 0)|\(appearance.rowSpacing)|\(appearance.iconSize)|\(appearance.iconShape.rawValue)|\(appearance.showSourceCapsule ? 1 : 0)|\(appearance.showDeviceCapsule ? 1 : 0)|\(appearance.showRouteCapsule ? 1 : 0)|\(appearance.showLocalCapsule ? 1 : 0)|\(appearance.showTsCapsule ? 1 : 0)|\(appearance.showChevron ? 1 : 0)|\(ruleHidden ? 0 : 1)|\(sourceHidden ? 0 : 1)|\(deviceHidden ? 0 : 1)|\(badgeHidden ? 0 : 1)|\(trailingDetail ? 1 : 0)"
     }
 
     private func style(pill: V5LogPillLabel, text: String, tint: UIColor, palette: V5LogResolvedPalette,

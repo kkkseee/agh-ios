@@ -95,11 +95,13 @@ struct V5LogStyleSheet: View {
             StyleControl(id: "showSourceCapsule", title: "Капсула источника", keywords: "капсула источник flint 4 с улицы nextdns тумблер показать скрыть"),
             StyleControl(id: "showDeviceCapsule", title: "Капсула названия устройства", keywords: "капсула устройство iphone ler yeelight имя тумблер показать скрыть"),
             StyleControl(id: "showRouteCapsule", title: "Капсула маршрута", keywords: "капсула маршрут сервер direct se #1 finland тумблер показать скрыть"),
+            StyleControl(id: "showLocalCapsule", title: "Капсула LOCAL", keywords: "капсула local локальная сеть ptr in-addr.arpa ip6.arpa .local тумблер показать скрыть"),
+            StyleControl(id: "showTsCapsule", title: "Капсула TS (Tailscale)", keywords: "капсула ts tailscale ts.net локальная сеть тумблер показать скрыть"),
             StyleControl(id: "sourceCapsuleColor", title: "Цвет фона капсулы источника", keywords: "цвет фон капсула источник"),
             StyleControl(id: "deviceCapsuleColor", title: "Цвет фона капсулы устройства", keywords: "цвет фон капсула устройство"),
             StyleControl(id: "routeCapsuleColor", title: "Цвет фона капсулы маршрута", keywords: "цвет фон капсула маршрут"),
-            StyleControl(id: "routeColors", title: "Цвета маршрутов", keywords: "маршрут цвет капсула direct с улицы se monaco finland andorra albania latvia"),
-            StyleControl(id: "showRouteFlags", title: "Флаги стран в капсулах", keywords: "флаги стран капсулы маршрут"),
+            StyleControl(id: "routeColors", title: "Цвета маршрутов", keywords: "маршрут цвет капсула direct с улицы se monaco finland andorra albania latvia local ts tailscale локальная сеть"),
+            StyleControl(id: "showRouteFlags", title: "Флаги и значки в капсулах", keywords: "флаги стран значки эмодзи капсулы маршрут local ts tailscale дом"),
         ]),
         StyleSection(id: "dayHeader", title: "Шапка дня", controls: [
             StyleControl(id: "dayHeaderAlignment", title: "Выравнивание заголовка дня", keywords: "шапка дня дата выравнивание слева по центру"),
@@ -656,8 +658,18 @@ struct V5LogStyleSheet: View {
 
         case "showRouteCapsule":
             toggleControl("Капсула маршрута",
-                          caption: "Показывать капсулу маршрута/сервера: «SE #1», «DIRECT», «Finland-AWG» и т. п.",
+                          caption: "Показывать капсулу маршрута/сервера: «SE #1», «DIRECT», «Finland-AWG» и т. п. Выключено — прячутся и LOCAL, и TS.",
                           keyPath: \.showRouteCapsule)
+
+        case "showLocalCapsule":
+            toggleControl("Капсула LOCAL",
+                          caption: "Локальная сеть и reverse-DNS: *.local, PTR, *.in-addr.arpa, *.ip6.arpa — капсула «LOCAL». Работает при включённой «Капсуле маршрута».",
+                          keyPath: \.showLocalCapsule)
+
+        case "showTsCapsule":
+            toggleControl("Капсула TS (Tailscale)",
+                          caption: "Домены Tailscale *.ts.net (например lb._dns-sd._udp.tailffb940.ts.net) — капсула «TS». Работает при включённой «Капсуле маршрута».",
+                          keyPath: \.showTsCapsule)
 
         case "sourceCapsuleColor":
             optionalColorControl("Цвет фона капсулы источника", keyPath: \.sourceCapsuleColor,
@@ -678,8 +690,8 @@ struct V5LogStyleSheet: View {
             routeColorsControl()
 
         case "showRouteFlags":
-            toggleControl("Флаги стран в капсулах",
-                          caption: "🇸🇪 SE #1, 🇲🇨 Monaco-Chain, 🇫🇮 Finland-AWG, 🇷🇺 DIRECT, 🇦🇩 Andorra-Chain, 🇦🇱 Albania-Chain, 🇱🇻 Latvia-AWG.",
+            toggleControl("Флаги и значки в капсулах",
+                          caption: "🇸🇪 SE #1, 🇲🇨 Monaco-Chain, 🇫🇮 Finland-AWG, 🇷🇺 DIRECT, 🇦🇩 Andorra-Chain, 🇦🇱 Albania-Chain, 🇱🇻 Latvia-AWG, 🏠 LOCAL, 🔒 TS.",
                           keyPath: \.showRouteFlags)
 
         case "showDayCounts":
@@ -837,7 +849,7 @@ struct V5LogStyleSheet: View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Цвета маршрутов")
                 .font(.system(size: 13, weight: .semibold))
-            Text("Свой цвет для каждой капсулы маршрута — коснитесь цветного кружка.")
+            Text("Свой цвет для каждой капсулы маршрута — коснитесь цветного кружка. LOCAL (*.local, PTR, *.in-addr.arpa, *.ip6.arpa) и TS (*.ts.net) тоже здесь.")
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -893,6 +905,8 @@ struct V5LogStyleSheet: View {
         let s = label.trimmingCharacters(in: .whitespaces).uppercased()
         if s == "DIRECT" { return V5LogRGB(r: 0.20, g: 0.78, b: 0.35) }
         if s == "С УЛИЦЫ" { return V5LogRGB(r: 0.19, g: 0.69, b: 0.78) }
+        if s == "LOCAL" { return V5LogLocalRoute.local.defaultRGB }
+        if s == "TS" { return V5LogLocalRoute.ts.defaultRGB }
         return V5LogRGB(r: 0.68, g: 0.32, b: 0.87)
     }
 

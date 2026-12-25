@@ -45,6 +45,8 @@ func routeDomainKey(_ raw: String) -> String {
 /// Сотни таких запросов (например с `TV LG OLED C3`) забивали пачки по 60
 /// доменов и задерживали метки реальных доменов. Сама строка в Журнале
 /// остаётся как была — просто без запроса к `/cgi-bin/route_map`.
+/// v6.35: сюда же `*.ts.net` (Tailscale) — их метки `TS` и `LOCAL` считаются
+/// локально на телефоне (`V5LogLocalRoute`), серверу их слать не нужно.
 func routeMapSkipsKey(_ raw: String) -> Bool {
     let key = raw.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
     guard !key.isEmpty else { return true }
@@ -54,6 +56,7 @@ func routeMapSkipsKey(_ raw: String) -> Bool {
     if key == "local" || key.hasSuffix(".local") { return true }
     if key == "lan" || key.hasSuffix(".lan") { return true }
     if key == "home.arpa" || key.hasSuffix(".home.arpa") { return true }
+    if key == "ts.net" || key.hasSuffix(".ts.net") { return true }
     return false
 }
 

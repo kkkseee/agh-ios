@@ -290,9 +290,12 @@ struct V5LogFavorite: Codable, Equatable, Identifiable {
 enum V5LogRouteFlags {
     /// Флаг страны для короткой метки маршрута: `SE #1` → 🇸🇪,
     /// `Monaco-Chain` → 🇲🇨, `DIRECT` → 🇷🇺.
+    /// v6.35: у локальных капсул свои значки: `LOCAL` → 🏠, `TS` → 🔒.
     static func flag(for label: String) -> String? {
         let s = label.trimmingCharacters(in: .whitespaces).uppercased()
         guard !s.isEmpty else { return nil }
+        if s == "LOCAL" { return "🏠" }
+        if s == "TS" { return "🔒" }
         if s == "DIRECT" || s.contains("RUSSIA") || s.contains("MOSCOW") { return "🇷🇺" }
         let table: [(String, String)] = [
             ("ALBANIA", "🇦🇱"), ("ANDORRA", "🇦🇩"), ("LATVIA", "🇱🇻"),
@@ -309,6 +312,60 @@ enum V5LogRouteFlags {
         if s.hasPrefix("AL") || s.contains(" AL") { return "🇦🇱" }
         if s.hasPrefix("AD") || s.contains(" AD") { return "🇦🇩" }
         return nil
+    }
+}
+
+// MARK: - v6.35: локальные капсулы Журнала — LOCAL и TS
+
+/// Локальная классификация служебных доменов Журнала — своих капсул
+/// `TS` (Tailscale, `*.ts.net`) и `LOCAL` (локальная сеть и reverse-DNS:
+/// `*.local`, `*.in-addr.arpa`, `*.ip6.arpa`, тип `PTR`).
+/// Считаются прямо на телефоне: в `route_map` такие имена не отправляются
+/// (`routeMapSkipsKey`), серверная часть не меняется.
+/// v6.35: настройки капсул — как у маршрутов: `showRouteCapsule` + свой
+/// тумблер (`showLocalCapsule` / `showTsCapsule`), `routeColors[метка]`,
+/// `showRouteFlags` (🏠 LOCAL / 🔒 TS), `capsuleStyle`, `capsuleFill`,
+/// `routeCapsuleColor`.
+enum V5LogLocalRoute: String, CaseIterable {
+    case ts = "TS"
+    case local = "LOCAL"
+
+    /// Текст капсулы (он же ключ в `routeColors` и `routeLabels`).
+    var label: String { rawValue }
+
+    /// Цвет по умолчанию: TS — синий (Tailscale), LOCAL — серо-синий (slate).
+    /// Не совпадает с DIRECT (зелёный), SE #1 (фиолетовый) и «С улицы» (бирюза).
+    var defaultRGB: V5LogRGB {
+        switch self {
+        case .ts: return V5LogRGB(r: 0.20, g: 0.55, b: 0.98)
+        case .local: return V5LogRGB(r: 0.45, g: 0.52, b: 0.62)
+        }
+    }
+
+    var defaultColor: Color { defaultRGB.color }
+
+    /// Классификация по нормализованному хосту (`routeKey`) и типу записи.
+    /// `TS` — `*.ts.net` (или сам `ts.net`); `LOCAL` — тип `PTR` или
+    /// `*.local`, `*.in-addr.arpa`, `*.ip6.arpa` (или сами эти зоны).
+    static func classify(key rawKey: String, qtype: String?) -> V5LogLocalRoute? {
+        let key = rawKey.trimmingCharacters(in: CharacterSet(charactersIn: ".")).lowercased()
+        if !key.isEmpty, key == "ts.net" || key.hasSuffix(".ts.net") { return .ts }
+        let type = qtype?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() ?? ""
+        if type == "PTR" { return .local }
+        guard !key.isEmpty else { return nil }
+        if key == "local" || key.hasSuffix(".local") { return .local }
+        if key == "in-addr.arpa" || key.hasSuffix(".in-addr.arpa") { return .local }
+        if key == "ip6.arpa" || key.hasSuffix(".ip6.arpa") { return .local }
+        return nil
+    }
+
+    /// Показывать ли капсулу: общий тумблер маршрутов + свой тумблер.
+    static func isShown(_ kind: V5LogLocalRoute, in appearance: V5LogAppearance) -> Bool {
+        guard appearance.showRouteCapsule else { return false }
+        switch kind {
+        case .ts: return appearance.showTsCapsule
+        case .local: return appearance.showLocalCapsule
+        }
     }
 }
 
@@ -409,6 +466,11 @@ struct V5LogAppearance: Codable, Equatable {
     var routeColors: [String: V5LogRGB] = [:]
     /// Флаги стран в капсулах маршрутов (🇸🇪 SE #1, 🇷🇺 DIRECT…).
     var showRouteFlags: Bool = false
+    /// v6.35: два отдельных тумблера локальных капсул Журнала (в дополнение
+    /// к общему `showRouteCapsule`): `LOCAL` (*.local, PTR, *.in-addr.arpa,
+    /// *.ip6.arpa) и `TS` (*.ts.net — Tailscale). По умолчанию включены.
+    var showLocalCapsule: Bool = true
+    var showTsCapsule: Bool = true
     /// v6.26: три отдельных тумблера показа капсул (по умолчанию включены).
     var showSourceCapsule: Bool = true
     var showDeviceCapsule: Bool = true
@@ -721,6 +783,8 @@ extension V5LogAppearance {
         case mergeDnsTypes
         // v6.28
         case showHitchLogger
+        // v6.35
+        case showLocalCapsule, showTsCapsule
     }
 
     init(from decoder: Decoder) throws {
@@ -779,6 +843,10 @@ extension V5LogAppearance {
         // v6.28: старые JSON (1.json на SSD и стили 6.24–6.27) без этого поля
         // читаются с дефолтом false — монитор фризов выключен.
         showHitchLogger = try c.decodeIfPresent(Bool.self, forKey: .showHitchLogger) ?? d.showHitchLogger
+        // v6.35: старые JSON (1.json на SSD и стили до 6.35) без этих полей
+        // читаются с дефолтом true — локальные капсулы LOCAL и TS видны.
+        showLocalCapsule = try c.decodeIfPresent(Bool.self, forKey: .showLocalCapsule) ?? true
+        showTsCapsule = try c.decodeIfPresent(Bool.self, forKey: .showTsCapsule) ?? true
     }
 
     func encode(to encoder: Encoder) throws {
@@ -832,6 +900,8 @@ extension V5LogAppearance {
         try c.encode(hideFloatingStackOnScroll, forKey: .hideFloatingStackOnScroll)
         try c.encode(mergeDnsTypes, forKey: .mergeDnsTypes)
         try c.encode(showHitchLogger, forKey: .showHitchLogger)
+        try c.encode(showLocalCapsule, forKey: .showLocalCapsule)
+        try c.encode(showTsCapsule, forKey: .showTsCapsule)
     }
 }
 

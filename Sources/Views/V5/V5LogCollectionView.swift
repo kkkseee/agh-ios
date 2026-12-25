@@ -48,6 +48,10 @@ struct V5LogCollectionView: UIViewRepresentable {
     let emptyText: String
     let canResetDevice: Bool
     let loadMore: V5LogLoadMoreModel
+    /// v6.35: контроллер состояния loadMore (флаги страницы/лимит показа).
+    /// Его изменения приходят прямо в координатор (`onStateChange`) — без
+    /// пересборки тяжёлого `LogV5View.body`.
+    let pager: V5LogLoadMoreController
     let accent: Color
     let tick: V5LogTickModel
     let badgeSignature: String
@@ -130,6 +134,14 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
     private var lastHighlightToken = 0
     private var lastActionToken = 0
     private var lastPageTick = 0
+    /// v6.35: актуальная модель низа ленты — из `props` или напрямую из
+    /// контроллера `pager` (без пересборки `body`).
+    private var currentLoadMore = V5LogLoadMoreModel()
+    /// v6.35: контроллер loadMore, чьи изменения слушаем.
+    private weak var loadMoreController: V5LogLoadMoreController?
+    /// v6.35: новая страница пришла во время прокрутки — проверить низ
+    /// ленты после оседания (а не дёргать `scheduleAutoLoad` в скролле).
+    private var autoLoadAfterScroll = false
     /// v6.29: дешёвая подпись последних применённых props — если ключевые
     /// поля не изменились, `update` выходит мгновенно.
     private var lastUpdateSignature = ""
@@ -199,6 +211,11 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
 
     func makeCollectionView(props: V5LogCollectionView) -> UICollectionView {
         self.props = props
+        currentLoadMore = props.loadMore
+        loadMoreController = props.pager
+        props.pager.onStateChange = { [weak self] in
+            self?.applyLoadMoreFromController()
+        }
         currentAppearance = props.appearance
         palette = V5LogResolvedPalette(appearance: props.appearance)
         accentUIColor = UIColor(props.accent)
@@ -328,7 +345,7 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
     /// метки маршрута, вид/тема, подсветка, прокрутка к верху, пусто/сброс,
     /// низ ленты и явное действие пользователя. Акцент проверяется отдельно.
     private func updateSignature(_ props: V5LogCollectionView) -> String {
-        let lm = props.loadMore
+        let lm = currentLoadMore
         return props.token
             + "|\(props.counterText)|\(props.sourceSummary)|\(props.isLive)"
             + "|\(props.emptyText)|\(props.canResetDevice)"
@@ -343,7 +360,7 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         // структурные: футер обновляется через reconfigureItems, а повторная
         // автодогрузка запускается по смене pageTick без пересборки снимка.
         props.token
-            + "|\(props.loadMore.isEmpty)|\(props.loadMore.deviceDone)"
+            + "|\(currentLoadMore.isEmpty)|\(currentLoadMore.deviceDone)"
             + "|\(props.sections.isEmpty)|\(props.canResetDevice)"
     }
 
@@ -357,6 +374,8 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         // читает self.props при обычной конфигурации), но структурные снимки
         // и restoreAnchor во время прокрутки не применяются — копим до остановки.
         self.props = props
+        // v6.35: свежая модель низа из `body` (могла измениться и сама модель).
+        currentLoadMore = props.loadMore
         // v6.29: дешёвая проверка равенства ключевых полей — если ничего
         // реально не изменилось (живой тик без новых событий, пересборка
         // тела от чужих @Published), мгновенно выходим: без applyUpdate,
@@ -391,7 +410,7 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
             || props.appearanceToken != lastAppearanceToken
             || props.highlightToken != lastHighlightToken
             || props.actionToken != lastActionToken
-            || props.loadMore.pageTick != lastPageTick
+            || currentLoadMore.pageTick != lastPageTick
     }
 
     private func applyUpdate(props: V5LogCollectionView) {
@@ -437,7 +456,7 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
             applySnapshot(props: props)
         }
 
-        let lm = props.loadMore
+        let lm = currentLoadMore
         lastActionToken = props.actionToken
 
         // v6.30: если структура не менялась — не собираем строковые токены,
@@ -474,12 +493,47 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
             lastAutoLoadAsk = 0
             scheduleAutoLoadIfSentinelNearBottom()
         }
+        // v6.35: страница пришла во время прокрутки — проверить низ ленты
+        // после оседания (флаг ставит applyLoadMoreFromController).
+        if autoLoadAfterScroll, !isScrolling {
+            autoLoadAfterScroll = false
+            lastAutoLoadAsk = 0
+            scheduleAutoLoadIfSentinelNearBottom()
+        }
 
         if props.scrollToTopToken != lastScrollToken {
             lastScrollToken = props.scrollToTopToken
             V5LogHitchMonitor.shared.mark("scrollToTop")
             scrollToTop(animated: props.scrollToTopAnimated)
         }
+    }
+
+    /// v6.35: состояние loadMore изменилось из контроллера `pager` — БЕЗ
+    /// пересборки `LogV5View.body`. Перекрашиваем только нижнюю ячейку
+    /// (статус «Загружаю… / Повторить / Загрузить ещё») и, если пришла новая
+    /// страница (`pageTick`), запускаем следующую автодогрузку, когда лента
+    /// у низа.
+    private func applyLoadMoreFromController() {
+        guard let pager = loadMoreController, let props else { return }
+        let lm = pager.model
+        let old = currentLoadMore
+        currentLoadMore = lm
+        let structuralChanged = old.isEmpty != lm.isEmpty || old.deviceDone != lm.deviceDone
+        if structuralChanged {
+            applySnapshot(props: props)
+        } else if footerModelChanged(lm, old) {
+            repaintVisible(rows: false, counter: false, empty: false, footer: true)
+        }
+        if lm.pageTick != lastPageTick {
+            lastPageTick = lm.pageTick
+            lastAutoLoadAsk = 0
+            if isScrolling || scrollSettlePending {
+                autoLoadAfterScroll = true
+            } else {
+                scheduleAutoLoadIfSentinelNearBottom()
+            }
+        }
+        lastFooterModel = lm
     }
 
     /// v6.30: изменилось ли что-то в нижней ячейке (кроме `pageTick`).
@@ -565,7 +619,7 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
     /// экрана — зовём вне стека обновления представления.
     private func requestAutoLoad() {
         guard let props else { return }
-        let lm = props.loadMore
+        let lm = currentLoadMore
         guard !lm.disabled, !lm.deviceDone, !lm.isEmpty else { return }
         let now = CFAbsoluteTimeGetCurrent()
         if lastAutoLoadAsk > 0, now - lastAutoLoadAsk < 0.5 { return }
@@ -753,11 +807,11 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
             if let last = items.last { lastItems.insert(last) }
         }
 
-        if !props.loadMore.isEmpty {
+        if !currentLoadMore.isEmpty {
             let kind = V5LogSectionKind.footer
             snap.appendSections([kind])
             kinds.append(kind)
-            snap.appendItems(footerItems(props.loadMore), toSection: kind)
+            snap.appendItems(footerItems(currentLoadMore), toSection: kind)
         }
 
         // v6.24: «Подсветка новых строк» — после тапа по «↑ N новых» мягко
@@ -849,6 +903,7 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         // v6.28: метка маршрута (текст + цвет) разбирается один раз на ключ
         // домена до смены badgeSignature — без Color→UIColor на каждую ячейку.
         let badgeKey = (row.source == "NextDNS" ? "n|" : "r|") + row.routeKey
+            + "|" + (row.qtype?.uppercased() == "PTR" ? "ptr" : "-")
         let badge: (text: String?, tint: UIColor?)
         if let cached = badgeCache[badgeKey] {
             badge = cached
@@ -887,8 +942,8 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
     }
 
     private func configureFooter(cell: V5LogFooterCell, item: V5LogItemID) {
-        guard let props else { return }
-        let lm = props.loadMore
+        guard props != nil else { return }
+        let lm = currentLoadMore
         let mode: V5LogFooterMode
         if lm.deviceDone {
             mode = .done
@@ -1048,6 +1103,11 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
                     self.applyUpdate(props: latest)
                 }
             }
+            if self.autoLoadAfterScroll, !self.isScrolling {
+                self.autoLoadAfterScroll = false
+                self.lastAutoLoadAsk = 0
+                self.scheduleAutoLoadIfSentinelNearBottom()
+            }
         }
         settleWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.50, execute: work)
@@ -1086,8 +1146,8 @@ final class V5LogFeedCoordinator: NSObject, UICollectionViewDelegate, UICollecti
         case .row:
             if let row = rowMap[item] { props.onRowTap(row) }
         case .footer:
-            if !props.loadMore.disabled,
-               (props.loadMore.failed || props.loadMore.manual) {
+            if !currentLoadMore.disabled,
+               (currentLoadMore.failed || currentLoadMore.manual) {
                 props.onLoadMore()
             }
         default:
