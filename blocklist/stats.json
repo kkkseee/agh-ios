@@ -1,8 +1,8 @@
 {
-  "generated_at": "2026-12-25T10:57:08Z",
-  "generated_note": "2026-12-25 10:57 UTC",
+  "generated_at": "2026-12-26T10:29:05Z",
+  "generated_note": "2026-12-26 10:29 UTC",
   "my_list_url": "https://raw.githubusercontent.com/wewwwr/AdblockMuse/main/my_custom_blocklist_agh.txt",
-  "my_rules": 759786,
+  "my_rules": 760117,
   "exclusions": [
     "addr.tools",
     "antibot.wildberries.ru",
@@ -33,23 +33,23 @@
     "hagezi-native-winoffice": {
       "title": "HaGeZi Native: Windows/Office",
       "url": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/native.winoffice.txt",
-      "in_source": 401,
-      "already_in_my": 400,
+      "in_source": 399,
+      "already_in_my": 398,
       "new": 1
     },
     "hagezi-native-xiaomi": {
       "title": "HaGeZi Native: Xiaomi",
       "url": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/native.xiaomi.txt",
-      "in_source": 365,
+      "in_source": 364,
       "already_in_my": 363,
-      "new": 2
+      "new": 1
     },
     "adguard-dns": {
       "title": "AdGuard DNS filter",
       "url": "https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt",
-      "in_source": 208501,
-      "already_in_my": 208387,
-      "new": 114,
+      "in_source": 208130,
+      "already_in_my": 207954,
+      "new": 176,
       "modifier_rules_skipped": 7
     },
     "adguard-russian": {
@@ -63,9 +63,9 @@
     "phishing-army": {
       "title": "Phishing Army",
       "url": "https://phishing.army/download/phishing_army_blocklist_extended.txt",
-      "in_source": 147954,
-      "already_in_my": 147076,
-      "new": 878
+      "in_source": 147612,
+      "already_in_my": 146805,
+      "new": 807
     },
     "nocoin": {
       "title": "NoCoin (криптомайнеры)",
@@ -77,31 +77,31 @@
     "hagezi-tif": {
       "title": "HaGeZi Threat Intelligence Feeds",
       "url": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.txt",
-      "in_source": 870079,
-      "already_in_my": 108051,
-      "new": 762028
+      "in_source": 854970,
+      "already_in_my": 107801,
+      "new": 747169
     }
   },
   "totals": {
-    "in_sources": 1228684,
-    "already_in_my": 465648,
-    "new_rules": 762980,
-    "new_rules_light": 998,
-    "nextdns_rules": 1326,
+    "in_sources": 1212859,
+    "already_in_my": 464692,
+    "new_rules": 748098,
+    "new_rules_light": 984,
+    "nextdns_rules": 1323,
     "pruned_subdomains": {
-      "full": 13,
-      "light": 8,
+      "full": 12,
+      "light": 12,
       "nextdns": 0
     }
   },
   "verify": {
     "extra_missing_light.txt": {
-      "rules": 998,
+      "rules": 984,
       "exact_dup": 0,
       "covered_by_parent": 0
     },
     "extra_missing_agh.txt": {
-      "rules": 762980,
+      "rules": 748098,
       "exact_dup": 0,
       "covered_by_parent": 0
     }
@@ -109,18 +109,18 @@
   "files": {
     "extra_missing_agh.txt": {
       "url": "https://raw.githubusercontent.com/kkkseee/agh-ios/main/blocklist/extra_missing_agh.txt",
-      "rules": 762980,
-      "bytes": 15931371
+      "rules": 748098,
+      "bytes": 15627853
     },
     "extra_missing_light.txt": {
       "url": "https://raw.githubusercontent.com/kkkseee/agh-ios/main/blocklist/extra_missing_light.txt",
-      "rules": 998,
-      "bytes": 38310
+      "rules": 984,
+      "bytes": 36498
     },
     "extra_nextdns_native.txt": {
       "url": "https://raw.githubusercontent.com/kkkseee/agh-ios/main/blocklist/extra_nextdns_native.txt",
-      "rules": 1326,
-      "bytes": 39402
+      "rules": 1323,
+      "bytes": 39303
     }
   }
 }
