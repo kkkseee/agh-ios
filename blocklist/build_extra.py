@@ -7,7 +7,10 @@ import ast
 import io
 import json
 import re
+import socket
 import sys
+import time
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -61,10 +64,33 @@ HOSTS_LINE = re.compile(r"^(?:0\.0\.0\.0|127\.0\.0\.1|::1?|::)\s+([a-z0-9._-]+)$
 BARE_DOMAIN = re.compile(r"^[a-z0-9]([a-z0-9._-]*[a-z0-9])?$", re.I)
 
 
+# Временный сбой зеркала (например, jsDelivr отвечает 503 Backend.max_conn reached)
+# не должен ронять весь workflow: до 4 попыток с паузами 3, 8 и 15 секунд.
+# Постоянные ошибки (401/403/404 и прочие) не повторяем — сразу наверх.
+ATTEMPTS = 4
+RETRY_DELAYS = (3, 8, 15)
+RETRY_HTTP_CODES = frozenset({429, 500, 502, 503, 504})
+
+
 def fetch(url: str) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": UA})
-    with urllib.request.urlopen(req, timeout=120) as resp:
-        return resp.read()
+    for attempt in range(1, ATTEMPTS + 1):
+        req = urllib.request.Request(url, headers={"User-Agent": UA})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as exc:
+            if exc.code not in RETRY_HTTP_CODES or attempt == ATTEMPTS:
+                raise
+            error = f"HTTP {exc.code}: {exc.reason}"
+            exc.close()
+        except (urllib.error.URLError, TimeoutError, socket.timeout, ConnectionResetError) as exc:
+            if attempt == ATTEMPTS:
+                raise
+            error = str(exc)
+        delay = RETRY_DELAYS[attempt - 1]
+        print(f"повтор {attempt}/{ATTEMPTS - 1} через {delay} с: {url} — {error}",
+              file=sys.stderr, flush=True)
+        time.sleep(delay)
 
 
 def clean_domain(raw: str) -> str | None:
