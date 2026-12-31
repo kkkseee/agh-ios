@@ -555,7 +555,9 @@ final class V5LogLoadMoreController {
 /// Один выбор вместо двух флагов: одновременно «блокировки» и «разрешённые»
 /// не имеют смысла, а третий чип в ряду быстрых фильтров должен быть
 /// взаимоисключающим с «Только блокировки».
-enum V5LogTrafficFilter: Hashable, Sendable {
+/// v6.37: `String`-rawValue — выбранный фильтр Журнала сохраняется в
+/// `@AppStorage` и восстанавливается при каждом запуске приложения.
+enum V5LogTrafficFilter: String, Hashable, Sendable {
     case all
     case blocked
     case allowed
@@ -658,13 +660,17 @@ struct LogV5View: View, Equatable {
 
     /// v6.24: защита «Пауза интернета», сворачивание шапки.
     @State private var pendingPauseDevice: V5JournalDevice?
-    @State private var headerCollapsed = false
+    /// v6.37: состояние верхней шапки («Свернуть» / зелёная стрелка) и
+    /// плавающего меню «•••» помнятся между запусками приложения.
+    @AppStorage("v5_log_header_collapsed") private var headerCollapsed = false
     @State private var highlightToken = 0
     /// v6.25: правый плавающий стек (`↑ N новых`, «Свернуть/Показать», «Дата»)
     /// свёрнут в маленький кружок «•••» с бейджем новых запросов (идея 7.1).
-    @State private var floatingStackCollapsed = false
+    @AppStorage("v5_log_floating_collapsed") private var floatingStackCollapsed = false
 
-    @State private var logFilter: V5LogTrafficFilter = .all
+    /// v6.37: выбранный фильтр событий («Все события» / «Только блокировки» /
+    /// «Только разрешённые») тоже переживает закрытие приложения.
+    @AppStorage("v5_log_traffic_filter") private var logFilter: V5LogTrafficFilter = .all
     @State private var dateFilter: V5LogDayFilter = .all
     /// Календарь: выбранная в шторке дата (до нажатия «Показать»).
     @State private var showDayPicker = false
