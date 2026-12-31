@@ -791,76 +791,16 @@ struct SSHTerminalView: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                statusBar
-                statusPillsBar
-                terminalArea
-                actionBar
-                keysBar
-                quickBar
-            }
-            .background(Color(red: 0.04, green: 0.05, blue: 0.07).ignoresSafeArea())
-            .overlay(alignment: .bottom) { flashToast }
-            .navigationTitle("SSH · Flint 4")
-            .navigationBarTitleDisplayMode(.inline)
-            // Тёмная шапка без preferredColorScheme: сама сцена остаётся системной,
-            // а кнопки и заголовок явно белые и читаемые.
-            .toolbarColorScheme(.dark, for: .navigationBar)
-            .toolbarBackground(Color(red: 0.05, green: 0.06, blue: 0.09), for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
-            .tint(.white)
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button("Закрыть") {
-                        session.disconnect()
-                        dismiss()
-                    }
-                    .foregroundStyle(.white)
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showKeySheet = true
-                    } label: {
-                        Image(systemName: "key")
-                            .foregroundStyle(.white)
-                    }
-                    .accessibilityLabel("Ключ SSH и Face ID")
-                }
-            }
-            .task {
-                bridge.onInput = { data in
-                    session.send(data)
-                }
-                bridge.onResize = { cols, rows in
-                    session.changeSize(cols: cols, rows: rows)
-                }
-                bridge.onPasteRequest = {
-                    pasteFromPasteboard(execute: false)
-                }
-                session.onOutput = { data in
-                    bridge.feed(data)
-                }
-                session.lanHost = lanHostFromTools
-                session.hostMode = SSHHostMode(rawValue: hostModeRaw) ?? .lan
-                session.user = "root"
-                // Даём экрану полностью отрисоваться: рукопожатие SSH не должно
-                // совпадать с первым кадром открытия терминала.
-                try? await Task.sleep(nanoseconds: 250_000_000)
-                guard !Task.isCancelled else { return }
-                if keys.hasKey {
-                    if requireFaceID {
-                        let ok = await checkFaceID()
-                        if ok && session.status == .idle {
-                            session.connect(cols: bridge.columns, rows: bridge.rows)
-                        }
-                    } else {
-                        faceIDPassed = true
-                        session.connect(cols: bridge.columns, rows: bridge.rows)
-                    }
-                } else {
-                    showKeySheet = true
-                }
-            }
+            lifecycleView
+        }
+    }
+
+    // v6.37: цепочка модификаторов разбита на небольшие части — иначе
+    // компилятор Xcode 26 не успевает проверить тип всего body за раз.
+
+    private var lifecycleView: some View {
+        alertsView
+            .task { await prepareAndConnect() }
             .onAppear {
                 UIApplication.shared.isIdleTimerDisabled = true
             }
@@ -869,20 +809,12 @@ struct SSHTerminalView: View {
                 session.disconnect()
             }
             .onChange(of: requireFaceID) { _, on in
-                // Выключили Face ID в настройках ключа — не держим терминал закрытым.
-                if !on && !faceIDPassed && keys.hasKey {
-                    faceIDPassed = true
-                    faceIDMessage = nil
-                    if session.status == .idle { connectNow() }
-                }
+                handleFaceIDToggle(on)
             }
-            .sheet(isPresented: $showKeySheet) {
-                keySheet
-            }
-            .sheet(isPresented: $showShareSheet) {
-                SSHActivitySheet(items: shareItems)
-                    .ignoresSafeArea()
-            }
+    }
+
+    private var alertsView: some View {
+        alertsSecondView
             .alert("Ключ роутера изменился", isPresented: hostKeyAlertShown, presenting: session.hostKeyMismatch) { warning in
                 Button("Принять новый", role: .destructive) {
                     session.acceptNewHostKey(warning)
@@ -905,6 +837,10 @@ struct SSHTerminalView: View {
             } message: { item in
                 Text("Похоже на: \(item.labels.joined(separator: ", ")).\nЕсли это про AdGuard Home — не правьте /etc/AdGuardHome/config.yaml вручную и не перезапускайте adguardhome: правки только через HTTP API :3000. Выполнить всё равно?")
             }
+    }
+
+    private var alertsSecondView: some View {
+        sheetsView
             .alert("Отправить отчёт Muse?", isPresented: $showMuseConfirm) {
                 Button("Отправить") {
                     Task { await runSOS("send-now") }
@@ -931,6 +867,102 @@ struct SSHTerminalView: View {
             } message: {
                 Text("Файла /root/safety/sos.sh на роутере пока нет. Можно нажать «Повторить» позже или запустить локальную проверку прямо в терминале.")
             }
+    }
+
+    private var sheetsView: some View {
+        baseView
+            .sheet(isPresented: $showKeySheet) {
+                keySheet
+            }
+            .sheet(isPresented: $showShareSheet) {
+                SSHActivitySheet(items: shareItems)
+                    .ignoresSafeArea()
+            }
+    }
+
+    private var baseView: some View {
+        VStack(spacing: 0) {
+            statusBar
+            statusPillsBar
+            terminalArea
+            actionBar
+            keysBar
+            quickBar
+        }
+        .background(Color(red: 0.04, green: 0.05, blue: 0.07).ignoresSafeArea())
+        .overlay(alignment: .bottom) { flashToast }
+        .navigationTitle("SSH · Flint 4")
+        .navigationBarTitleDisplayMode(.inline)
+        // Тёмная шапка без preferredColorScheme: сама сцена остаётся системной,
+        // а кнопки и заголовок явно белые и читаемые.
+        .toolbarColorScheme(.dark, for: .navigationBar)
+        .toolbarBackground(Color(red: 0.05, green: 0.06, blue: 0.09), for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .tint(.white)
+        .toolbar { navToolbar }
+    }
+
+    @ToolbarContentBuilder
+    private var navToolbar: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Button("Закрыть") {
+                session.disconnect()
+                dismiss()
+            }
+            .foregroundStyle(.white)
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button {
+                showKeySheet = true
+            } label: {
+                Image(systemName: "key")
+                    .foregroundStyle(.white)
+            }
+            .accessibilityLabel("Ключ SSH и Face ID")
+        }
+    }
+
+    private func prepareAndConnect() async {
+        bridge.onInput = { data in
+            session.send(data)
+        }
+        bridge.onResize = { cols, rows in
+            session.changeSize(cols: cols, rows: rows)
+        }
+        bridge.onPasteRequest = {
+            pasteFromPasteboard(execute: false)
+        }
+        session.onOutput = { data in
+            bridge.feed(data)
+        }
+        session.lanHost = lanHostFromTools
+        session.hostMode = SSHHostMode(rawValue: hostModeRaw) ?? .lan
+        session.user = "root"
+        // Даём экрану полностью отрисоваться: рукопожатие SSH не должно
+        // совпадать с первым кадром открытия терминала.
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        guard !Task.isCancelled else { return }
+        if keys.hasKey {
+            if requireFaceID {
+                let ok = await checkFaceID()
+                if ok && session.status == .idle {
+                    session.connect(cols: bridge.columns, rows: bridge.rows)
+                }
+            } else {
+                faceIDPassed = true
+                session.connect(cols: bridge.columns, rows: bridge.rows)
+            }
+        } else {
+            showKeySheet = true
+        }
+    }
+
+    private func handleFaceIDToggle(_ on: Bool) {
+        // Выключили Face ID в настройках ключа — не держим терминал закрытым.
+        if !on && !faceIDPassed && keys.hasKey {
+            faceIDPassed = true
+            faceIDMessage = nil
+            if session.status == .idle { connectNow() }
         }
     }
 
@@ -1241,38 +1273,45 @@ struct SSHTerminalView: View {
                 }
                 .padding(.vertical, 4)
             }
-            Button {
-                triggerSOS()
-            } label: {
-                Text("🚨 Починить")
-                    .font(.system(size: 11, weight: .bold))
-                    .lineLimit(1)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .foregroundStyle(.white)
-                    .background(Color.red.opacity(0.82), in: Capsule())
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.6))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Что-то сломалось — починить (SOS)")
-
-            Button {
-                Haptics.tap()
-                showMuseConfirm = true
-            } label: {
-                Text("Отчёт Muse")
-                    .font(.system(size: 11, weight: .bold))
-                    .lineLimit(1)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .foregroundStyle(.white)
-                    .background(Color.white.opacity(0.14), in: Capsule())
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.2), lineWidth: 0.6))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Отправить отчёт Muse")
+            sosButton
+            museButton
         }
         .padding(.horizontal, 10)
+    }
+
+    private var sosButton: some View {
+        Button {
+            triggerSOS()
+        } label: {
+            Text("🚨 Починить")
+                .font(.system(size: 11, weight: .bold))
+                .lineLimit(1)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .foregroundStyle(.white)
+                .background(Color.red.opacity(0.82), in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 0.6))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Что-то сломалось — починить (SOS)")
+    }
+
+    private var museButton: some View {
+        Button {
+            Haptics.tap()
+            showMuseConfirm = true
+        } label: {
+            Text("Отчёт Muse")
+                .font(.system(size: 11, weight: .bold))
+                .lineLimit(1)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .foregroundStyle(.white)
+                .background(Color.white.opacity(0.14), in: Capsule())
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.2), lineWidth: 0.6))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Отправить отчёт Muse")
     }
 
     private func actionChip(_ title: String, icon: String?, action: @escaping () -> Void) -> some View {
@@ -1299,31 +1338,55 @@ struct SSHTerminalView: View {
 
     // MARK: - v6.37: полоса спецсимволов
 
+    private struct KeySpec: Identifiable {
+        let id = UUID()
+        let title: String
+        var bytes: [UInt8]? = nil
+        var text: String? = nil
+        var isRepeat: Bool = false
+    }
+
+    private let keySpecs: [KeySpec] = [
+        KeySpec(title: "Esc", bytes: [0x1B]),
+        KeySpec(title: "Tab", bytes: [0x09]),
+        KeySpec(title: "Ctrl+C", bytes: [0x03]),
+        KeySpec(title: "Ctrl+D", bytes: [0x04]),
+        KeySpec(title: "↑", bytes: [0x1B, 0x5B, 0x41]),
+        KeySpec(title: "↓", bytes: [0x1B, 0x5B, 0x42]),
+        KeySpec(title: "←", bytes: [0x1B, 0x5B, 0x44]),
+        KeySpec(title: "→", bytes: [0x1B, 0x5B, 0x43]),
+        KeySpec(title: "|", text: "|"),
+        KeySpec(title: "/", text: "/"),
+        KeySpec(title: "-", text: "-"),
+        KeySpec(title: "~", text: "~"),
+        KeySpec(title: ">", text: ">"),
+        KeySpec(title: "$", text: "$"),
+        KeySpec(title: "Повтор", isRepeat: true)
+    ]
+
     private var keysBar: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 5) {
-                keyChip("Esc") { bridge.terminal?.send([0x1B]) }
-                keyChip("Tab") { bridge.terminal?.send([0x09]) }
-                keyChip("Ctrl+C") { bridge.terminal?.send([0x03]) }
-                keyChip("Ctrl+D") { bridge.terminal?.send([0x04]) }
-                keyChip("↑") { bridge.terminal?.send([0x1B, 0x5B, 0x41]) }
-                keyChip("↓") { bridge.terminal?.send([0x1B, 0x5B, 0x42]) }
-                keyChip("←") { bridge.terminal?.send([0x1B, 0x5B, 0x44]) }
-                keyChip("→") { bridge.terminal?.send([0x1B, 0x5B, 0x43]) }
-                keyChip("|") { bridge.terminal?.send(txt: "|") }
-                keyChip("/") { bridge.terminal?.send(txt: "/") }
-                keyChip("-") { bridge.terminal?.send(txt: "-") }
-                keyChip("~") { bridge.terminal?.send(txt: "~") }
-                keyChip(">") { bridge.terminal?.send(txt: ">") }
-                keyChip("$") { bridge.terminal?.send(txt: "$") }
-                keyChip("Повтор", highlighted: !bridge.lastCommand.isEmpty) {
-                    let command = bridge.lastCommand
-                    guard !command.isEmpty else { return }
-                    sendSnippet(command)
+                ForEach(keySpecs) { spec in
+                    keyChip(spec.title, highlighted: spec.isRepeat && !bridge.lastCommand.isEmpty) {
+                        handleKey(spec)
+                    }
                 }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 2)
+        }
+    }
+
+    private func handleKey(_ spec: KeySpec) {
+        if spec.isRepeat {
+            let command = bridge.lastCommand
+            guard !command.isEmpty else { return }
+            sendSnippet(command)
+        } else if let bytes = spec.bytes {
+            bridge.terminal?.send(bytes)
+        } else if let text = spec.text {
+            bridge.terminal?.send(txt: text)
         }
     }
 
