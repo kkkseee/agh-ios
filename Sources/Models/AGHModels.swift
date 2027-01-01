@@ -41,6 +41,10 @@ struct AGHStats: Codable, Equatable {
     let top_queried_domains: [[String: Int]]?
     let top_blocked_domains: [[String: Int]]?
     let top_clients: [[String: Int]]?
+    /// v6.38: "hours" | "days" — в чём разбиты массивы dns_queries/blocked_filtering.
+    /// AGH отдаёт "hours" до 7 суток включительно, "days" — с 8 суток (и для
+    /// запроса без recent — весь срок хранения, у Flint 4 это 30 дней).
+    var time_units: String? = nil
 }
 
 struct QueryLogResponse: Codable {
@@ -342,6 +346,48 @@ enum StatsPeriod: String, CaseIterable, Identifiable {
         case .allTime: return "Всё время"
         case .today: return "Сегодня"
         case .day: return "За день"
+        }
+    }
+}
+
+/// v6.38: период карточки статистики на «Доме» (меню со стрелочкой).
+/// Раньше карточка с заголовком «За 24 часа» показывала сумму за 30 дней хранения AGH.
+enum HomeStatsPeriod: String, CaseIterable, Identifiable {
+    case day24 = "24h"
+    case week = "7d"
+    case month = "30d"
+    case all = "all"
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .day24: return "За 24 часа"
+        case .week: return "За неделю"
+        case .month: return "За месяц"
+        case .all: return "За всё время"
+        }
+    }
+
+    /// Подпись под графиком: честно говорит, что именно вернул AGH.
+    var note: String {
+        switch self {
+        case .day24: return "Скользящие 24 часа (по часам)"
+        case .week: return "Последние 7 суток (168 часов)"
+        case .month: return "Последние 30 суток (по дням)"
+        case .all: return "Всё время = весь срок хранения AGH (30 дней)"
+        }
+    }
+
+    /// Параметр `recent` для `/control/stats?recent=<ms>` (кратно 1 часу;
+    /// AGH принимает от 1 ч до statistics.interval — у Flint 4 30 дней).
+    /// `nil` — без `recent`: AGH отдаёт весь срок хранения статистики.
+    var recentMs: Int64? {
+        switch self {
+        case .day24: return 24 * 3_600_000
+        case .week: return 168 * 3_600_000
+        case .month: return 720 * 3_600_000
+        case .all: return nil
         }
     }
 }

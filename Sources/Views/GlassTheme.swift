@@ -75,10 +75,33 @@ struct AuroraBackground: View {
 
 // MARK: - Стеклянная карточка
 
+/// v6.38: статичная «замороженная» подложка стекла вместо живого `.ultraThinMaterial`.
+///
+/// Материал — это backdrop-блюр, который UIKit пересчитывает на каждом кадре
+/// прокрутки: по одному на каждую карточку и капсулу (в приложении 300+ карточек
+/// и 160+ капсул). Под ними — плавный градиент Aurora, для которого блюр почти
+/// неотличим от полупрозрачной заливки, зато стоит в разы дешевле и держит 120 Гц.
+/// Цвет подобран как усреднённый результат прежнего материала поверх Aurora,
+/// поэтому светлая/тёмная тема и фирменный «стеклянный» вид сохраняются.
+enum GlassFill {
+    static func card(_ scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color(red: 0.11, green: 0.12, blue: 0.16).opacity(0.72)
+            : Color.white.opacity(0.62)
+    }
+
+    static func pill(_ scheme: ColorScheme) -> Color {
+        scheme == .dark
+            ? Color(red: 0.13, green: 0.14, blue: 0.18).opacity(0.78)
+            : Color.white.opacity(0.70)
+    }
+}
+
 struct GlassCardModifier: ViewModifier {
     var corner: CGFloat = 20
     var tint: Color?
     var padding: CGFloat = 14
+    @Environment(\.colorScheme) private var scheme
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: corner, style: .continuous)
@@ -86,7 +109,7 @@ struct GlassCardModifier: ViewModifier {
             .padding(padding)
             .background {
                 ZStack {
-                    shape.fill(.ultraThinMaterial)
+                    shape.fill(GlassFill.card(scheme))
                     if let tint {
                         shape.fill(tint.opacity(0.10))
                     }
@@ -109,7 +132,8 @@ struct GlassCardModifier: ViewModifier {
                     lineWidth: 1
                 )
             }
-            .shadow(color: Color.black.opacity(0.10), radius: 14, x: 0, y: 6)
+            // v6.38: тень легче (8 вместо 14) — та же мягкая глубина, меньше offscreen-рендера.
+            .shadow(color: Color.black.opacity(0.08), radius: 8, x: 0, y: 3)
     }
 }
 
@@ -203,12 +227,14 @@ extension View {
 struct GlassPillModifier: ViewModifier {
     var tint: Color?
     var active: Bool
+    @Environment(\.colorScheme) private var scheme
 
     func body(content: Content) -> some View {
         let color = tint ?? .accentColor
         content
             .background {
-                Capsule().fill(.ultraThinMaterial)
+                // v6.38: статичная заливка вместо живого материала (см. GlassFill).
+                Capsule().fill(GlassFill.pill(scheme))
                 Capsule().fill(color.opacity(active ? 0.24 : 0.08))
             }
             .overlay {
@@ -253,7 +279,7 @@ struct RingMeter: View {
                     style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
                 )
                 .rotationEffect(.degrees(-90))
-                .shadow(color: tint.opacity(0.45), radius: 7)
+                .shadow(color: tint.opacity(0.40), radius: 4)
                 .animation(.easeInOut(duration: 0.6), value: clamped)
 
             VStack(spacing: 1) {

@@ -22,7 +22,7 @@ struct MediaV5View: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 10) {
+                LazyVStack(spacing: 10) {
                     HStack(spacing: 8) {
                         Text("Медиа")
                             .font(.system(size: 20, weight: .bold))

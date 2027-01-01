@@ -2413,7 +2413,7 @@ struct OfflineCacheView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 10) {
+                LazyVStack(spacing: 10) {
                     summary
                     if library.offlineItems().isEmpty {
                         Text("Пока ничего не сохранено. В файлах SSD у трека или фильма выберите «Сохранить в офлайн».")

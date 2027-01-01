@@ -25,7 +25,7 @@ struct QbitBoardView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 12) {
+                LazyVStack(spacing: 12) {
                     if router.qbitAuthRequired {
                         loginCard
                     }

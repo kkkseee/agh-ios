@@ -64,6 +64,22 @@ func routeMapSkipsKey(_ raw: String) -> Bool {
 /// вызове. Декод идёт вне главного актора через `AGHClient.decode`.
 private let aghDecoder = JSONDecoder()
 
+/// v6.38: частичный агрегат одной страницы `/control/querylog` — считается
+/// в фоне (`Task.detached`) для «Статистика → Сегодня / За день».
+private struct DayStatsPage {
+    var total = 0
+    var blocked = 0
+    var safe = 0
+    var elapsedSum = 0.0
+    var elapsedCount = 0
+    var hourlyTotal = [Int](repeating: 0, count: 24)
+    var hourlyBlocked = [Int](repeating: 0, count: 24)
+    var domains: [String: Int] = [:]
+    var blockedDomains: [String: Int] = [:]
+    var clients: [String: Int] = [:]
+    var reachedBefore = false
+}
+
 @MainActor
 final class AGHClient: ObservableObject {
     @Published var config: ServerConfig?
@@ -122,6 +138,15 @@ final class AGHClient: ObservableObject {
     @Published var statsPeriod: StatsPeriod = .allTime
     @Published var selectedStatsDay: Date = Date()
     @Published var isLoadingStats = false
+    // MARK: v6.38: карточка «Дом → статистика» по выбранному периоду (24 ч / неделя / месяц / всё время)
+    @Published var homeStats: AGHStats?
+    @Published var homeStatsKey: String = ""
+    @Published var isLoadingHomeStats = false
+    private var homeStatsCache: [String: (stats: AGHStats, at: Date)] = [:]
+    private var homeStatsToken = 0
+    /// v6.38: кэш экрана «Статистика»: повторное переключение периодов — мгновенное.
+    private var statsCache: [String: (stats: AGHStats, at: Date, ttl: TimeInterval)] = [:]
+    private var statsComputeToken = 0
     @Published var lastDeletedRule: (rule: String, index: Int)?
     @Published var deletedRulesHistory: [String] = UserDefaults.standard.stringArray(forKey: "agh_deleted_rules") ?? []
     @Published var isLoading = false
@@ -1525,79 +1550,124 @@ final class AGHClient: ObservableObject {
         self.logClientFilterName = nil
     }
 
-    func loadStats(for period: StatsPeriod, day: Date) async {
+    func loadStats(for period: StatsPeriod, day: Date, force: Bool = false) async {
         self.statsPeriod = period
         self.selectedStatsDay = day
-        isLoadingStats = true
-        defer { isLoadingStats = false }
+        let key = statsCacheKey(period, day: day)
 
-        switch period {
-        case .allTime:
-            if let data = try? await request("/control/stats"),
-               let decoded = try? await Self.decode(AGHStats.self, from: data) {
-                if stats != decoded { self.stats = decoded }
-            }
-        case .today:
-            await computeStatsFromQueryLog(forDay: Date())
-        case .day:
-            await computeStatsFromQueryLog(forDay: day)
-        }
-    }
-
-    private func computeStatsFromQueryLog(forDay day: Date) async {
-        let df = DateFormatter()
-        df.dateFormat = "yyyy-MM-dd"
-        let dayStr = df.string(from: day)
-        let baseRouter = (config?.routerURL.isEmpty == false ? config?.routerURL : nil) ?? "http://192.168.8.1"
-        let cleanRouter = RouteManager.shared.rewrite(baseRouter).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        let sid = (glSid ?? "").addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
-        if let url0 = URL(string: "\(cleanRouter):8089/cgi-bin/stats?day=\(dayStr)&sid=\(sid)"),
-           let (data, resp) = try? await session.data(from: AGHTokenStore.shared.urlWithToken(url0)),
-           let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
-           let decoded = try? await Self.decode(AGHStats.self, from: data) {
-            if stats != decoded { self.stats = decoded }
+        // v6.38: кэш — вернулся к этому периоду в течение TTL → показываем сразу, без спиннера.
+        if !force, let hit = statsCache[key], Date().timeIntervalSince(hit.at) < hit.ttl {
+            if stats != hit.stats { self.stats = hit.stats }
             return
         }
 
+        statsComputeToken += 1
+        let token = statsComputeToken
+        isLoadingStats = true
+        defer { if token == statsComputeToken { isLoadingStats = false } }
+
+        switch period {
+        case .allTime:
+            if let decoded = await fetchStats(recentMs: nil) {
+                guard token == statsComputeToken else { return }
+                statsCache[key] = (decoded, Date(), 30)
+                if stats != decoded { self.stats = decoded }
+            }
+        case .today, .day:
+            let target = period == .today ? Date() : day
+            let isToday = Calendar.current.isDateInToday(target)
+            if isToday {
+                // v6.38: «Сегодня» — один быстрый запрос вместо постраничного чтения
+                // журнала: /control/stats?recent=(час+1)h отдаёт ровно корзины с 00:00
+                // текущих суток до текущего часа (смещение MSK — целое число часов,
+                // поэтому границы корзин AGH совпадают с полуночью по Москве).
+                let hour = Calendar.current.component(.hour, from: Date())
+                let recentMs = Int64(hour + 1) * 3_600_000
+                if let decoded = await fetchStats(recentMs: recentMs) {
+                    guard token == statsComputeToken else { return }
+                    statsCache[key] = (decoded, Date(), 30)
+                    if stats != decoded { self.stats = decoded }
+                    return
+                }
+                // AGH не принял recent — падаем на постраничный подсчёт (кэш + прогресс).
+            }
+            await computeStatsFromQueryLog(forDay: target, token: token)
+            if token == statsComputeToken, let current = self.stats {
+                statsCache[key] = (current, Date(), isToday ? 30 : 600)
+            }
+        }
+    }
+
+    private func statsCacheKey(_ period: StatsPeriod, day: Date) -> String {
+        switch period {
+        case .allTime: return "all"
+        case .today: return "today"
+        case .day:
+            let df = DateFormatter()
+            df.locale = Locale(identifier: "en_US_POSIX")
+            df.dateFormat = "yyyy-MM-dd"
+            return "day|" + df.string(from: day)
+        }
+    }
+
+    /// v6.38: `/control/stats` с явным окном `recent=<ms>` (кратно часу) или без него
+    /// (весь срок хранения — у Flint 4 30 дней). Используется и «Домом», и «Статистикой».
+    func fetchStats(recentMs: Int64?) async -> AGHStats? {
+        let path = recentMs.map { "/control/stats?recent=\($0)" } ?? "/control/stats"
+        guard let data = try? await request(path),
+              let decoded = try? await Self.decode(AGHStats.self, from: data) else { return nil }
+        return decoded
+    }
+
+    // MARK: v6.38: статистика «Дома» по периоду (меню 24 ч / неделя / месяц / всё время)
+
+    func loadHomeStats(period: HomeStatsPeriod, force: Bool = false) async {
+        let key = period.rawValue
+        if !force, let hit = homeStatsCache[key], Date().timeIntervalSince(hit.at) < 40 {
+            if homeStatsKey != key || homeStats != hit.stats {
+                homeStatsKey = key
+                homeStats = hit.stats
+            }
+            return
+        }
+        homeStatsToken += 1
+        let token = homeStatsToken
+        if homeStats == nil || homeStatsKey != key { isLoadingHomeStats = true }
+        defer { if token == homeStatsToken { isLoadingHomeStats = false } }
+
+        var fetched: AGHStats?
+        if let ms = period.recentMs {
+            fetched = await fetchStats(recentMs: ms)
+            // «За месяц»: если AGH не принял recent на границе interval — берём без recent.
+            if fetched == nil && period == .month { fetched = await fetchStats(recentMs: nil) }
+        } else {
+            fetched = await fetchStats(recentMs: nil)
+        }
+        guard token == homeStatsToken, let fetched else { return }
+        homeStatsCache[key] = (fetched, Date())
+        if homeStatsKey != key || homeStats != fetched {
+            homeStatsKey = key
+            homeStats = fetched
+        }
+    }
+
+    /// v6.38: постраничный подсчёт за календарный день прямо из `/control/querylog`
+    /// (AGH хранит журнал 90 дней) — в фоне, с прогрессом и без лишних запросов:
+    ///  • страница 2000 записей вместо 1000 — вдвое меньше раундов;
+    ///  • для прошлого дня сразу прыгаем в его конец (`older_than=<день+1 00:00Z>`),
+    ///    а не листаем журнал с сегодняшнего дня;
+    ///  • разбор дат и агрегация — в `Task.detached`, не на главном потоке;
+    ///  • после каждой страницы публикуется промежуточный результат — экран
+    ///    показывает растущие цифры вместо пустого спиннера.
+    private func computeStatsFromQueryLog(forDay day: Date, token: Int) async {
         let cal = Calendar.current
         let dayStart = cal.startOfDay(for: day)
         guard let dayEnd = cal.date(byAdding: .day, value: 1, to: dayStart) else { return }
+        let isToday = cal.isDateInToday(day)
 
-        var collected: [QueryLogItem] = []
-        var olderThan: String? = nil
-        var pages = 0
-
-        while pages < 100 {
-            pages += 1
-            let path: String
-            if let ot = olderThan, let enc = ot.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-                path = "/control/querylog?older_than=\(enc)&limit=1000"
-            } else {
-                path = "/control/querylog?limit=1000"
-            }
-            guard let data = try? await request(path),
-                  let resp = try? await Self.decode(QueryLogResponse.self, from: data),
-                  !resp.data.isEmpty else {
-                break
-            }
-            var reachedBeforeDay = false
-            for item in resp.data {
-                if let d = item.queryDate {
-                    if d >= dayStart && d < dayEnd {
-                        collected.append(item)
-                    } else if d < dayStart {
-                        reachedBeforeDay = true
-                    }
-                }
-            }
-            if reachedBeforeDay || resp.oldest == nil || resp.oldest == olderThan {
-                break
-            }
-            olderThan = resp.oldest
-        }
-
-        var hourlyTotal = Array(repeating: 0, count: 24)
-        var hourlyBlocked = Array(repeating: 0, count: 24)
+        var hourlyTotal = [Int](repeating: 0, count: 24)
+        var hourlyBlocked = [Int](repeating: 0, count: 24)
+        var total = 0
         var blockedCount = 0
         var safeCount = 0
         var elapsedSum = 0.0
@@ -1606,45 +1676,112 @@ final class AGHClient: ObservableObject {
         var blockedDomainCounts: [String: Int] = [:]
         var clientCounts: [String: Int] = [:]
 
-        for item in collected {
-            let h = item.queryDate.map { cal.component(.hour, from: $0) } ?? 0
-            if (0..<24).contains(h) {
-                hourlyTotal[h] += 1
-                if item.isBlocked { hourlyBlocked[h] += 1 }
-            }
-            if item.isBlocked {
-                blockedCount += 1
-                blockedDomainCounts[item.question.name, default: 0] += 1
-            }
-            if item.reason == "SafeBrowsing" || item.reason == "Parental" {
-                safeCount += 1
-            }
-            if let msStr = item.elapsedMs, let ms = Double(msStr) {
-                elapsedSum += ms / 1000.0
-                elapsedCount += 1
-            }
-            domainCounts[item.question.name, default: 0] += 1
-            clientCounts[item.client, default: 0] += 1
+        var olderThan: String? = nil
+        if !isToday {
+            // Конец целевого дня в UTC (Z) — без «+» в query-строке.
+            let f = DateFormatter()
+            f.locale = Locale(identifier: "en_US_POSIX")
+            f.timeZone = TimeZone(secondsFromGMT: 0)
+            f.dateFormat = "yyyy-MM-dd'T'HH:mm:ss'Z'"
+            olderThan = f.string(from: dayEnd)
         }
 
-        let topDomains = domainCounts.sorted { $0.value > $1.value }.prefix(10).map { [$0.key: $0.value] }
-        let topBlocked = blockedDomainCounts.sorted { $0.value > $1.value }.prefix(10).map { [$0.key: $0.value] }
-        let topClients = clientCounts.sorted { $0.value > $1.value }.prefix(10).map { [$0.key: $0.value] }
-        let avgTime = elapsedCount > 0 ? elapsedSum / Double(elapsedCount) : 0.0
+        let pageLimit = 2000
+        let maxPages = 60
+        var pages = 0
 
-        self.stats = AGHStats(
-            num_dns_queries: collected.count,
-            num_blocked_filtering: blockedCount,
-            num_replaced_safebrowsing: safeCount,
-            num_replaced_parental: 0,
-            num_replaced_safesearch: 0,
-            avg_processing_time: avgTime,
-            dns_queries: hourlyTotal,
-            blocked_filtering: hourlyBlocked,
-            top_queried_domains: topDomains,
-            top_blocked_domains: topBlocked,
-            top_clients: topClients
-        )
+        while pages < maxPages {
+            pages += 1
+            if token != statsComputeToken { return }
+            let path: String
+            if let ot = olderThan,
+               let enc = ot.addingPercentEncoding(withAllowedCharacters: .alphanumerics) {
+                path = "/control/querylog?older_than=\(enc)&limit=\(pageLimit)"
+            } else {
+                path = "/control/querylog?limit=\(pageLimit)"
+            }
+            guard let data = try? await request(path),
+                  let resp = try? await Self.decode(QueryLogResponse.self, from: data),
+                  !resp.data.isEmpty else { break }
+
+            let start = dayStart
+            let end = dayEnd
+            let page = resp.data
+            // Тяжёлое (разбор ISO-дат, раскладка по часам/доменам/клиентам) — вне главного актора.
+            let agg = await Task.detached(priority: .userInitiated) { () -> DayStatsPage in
+                var out = DayStatsPage()
+                let f1 = ISO8601DateFormatter()
+                f1.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                let f2 = ISO8601DateFormatter()
+                f2.formatOptions = [.withInternetDateTime]
+                for item in page {
+                    let t = item.time
+                    guard let d = f1.date(from: t) ?? f2.date(from: t) else { continue }
+                    if d < start {
+                        out.reachedBefore = true
+                        continue
+                    }
+                    if d >= end { continue }
+                    out.total += 1
+                    let h = cal.component(.hour, from: d)
+                    if (0..<24).contains(h) {
+                        out.hourlyTotal[h] += 1
+                        if item.isBlocked { out.hourlyBlocked[h] += 1 }
+                    }
+                    if item.isBlocked {
+                        out.blocked += 1
+                        out.blockedDomains[item.question.name, default: 0] += 1
+                    }
+                    if item.reason == "SafeBrowsing" || item.reason == "Parental" {
+                        out.safe += 1
+                    }
+                    if let msStr = item.elapsedMs, let ms = Double(msStr) {
+                        out.elapsedSum += ms / 1000.0
+                        out.elapsedCount += 1
+                    }
+                    out.domains[item.question.name, default: 0] += 1
+                    out.clients[item.client, default: 0] += 1
+                }
+                return out
+            }.value
+
+            guard token == statsComputeToken else { return }
+            total += agg.total
+            blockedCount += agg.blocked
+            safeCount += agg.safe
+            elapsedSum += agg.elapsedSum
+            elapsedCount += agg.elapsedCount
+            for i in 0..<24 {
+                hourlyTotal[i] += agg.hourlyTotal[i]
+                hourlyBlocked[i] += agg.hourlyBlocked[i]
+            }
+            for (k, v) in agg.domains { domainCounts[k, default: 0] += v }
+            for (k, v) in agg.blockedDomains { blockedDomainCounts[k, default: 0] += v }
+            for (k, v) in agg.clients { clientCounts[k, default: 0] += v }
+
+            // Промежуточный результат — уже виден на экране.
+            let topDomains = domainCounts.sorted { $0.value > $1.value }.prefix(10).map { [$0.key: $0.value] }
+            let topBlocked = blockedDomainCounts.sorted { $0.value > $1.value }.prefix(10).map { [$0.key: $0.value] }
+            let topClients = clientCounts.sorted { $0.value > $1.value }.prefix(10).map { [$0.key: $0.value] }
+            let avgTime = elapsedCount > 0 ? elapsedSum / Double(elapsedCount) : 0.0
+            let partial = AGHStats(
+                num_dns_queries: total,
+                num_blocked_filtering: blockedCount,
+                num_replaced_safebrowsing: safeCount,
+                num_replaced_parental: 0,
+                num_replaced_safesearch: 0,
+                avg_processing_time: avgTime,
+                dns_queries: hourlyTotal,
+                blocked_filtering: hourlyBlocked,
+                top_queried_domains: topDomains,
+                top_blocked_domains: topBlocked,
+                top_clients: topClients
+            )
+            if stats != partial { self.stats = partial }
+
+            if agg.reachedBefore || resp.oldest == nil || resp.oldest == olderThan { break }
+            olderThan = resp.oldest
+        }
     }
 
     func setProtection(enabled: Bool, durationMs: Int64? = nil) async {

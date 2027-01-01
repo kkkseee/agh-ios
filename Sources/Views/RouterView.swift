@@ -119,6 +119,9 @@ struct RouterView: View {
                     sectionSwitcher(proxy)
 
                     ScrollView {
+                        // v6.38: карточки верхнего уровня остаются в обычном VStack —
+                        // ScrollViewReader.scrollTo по секциям надёжно работает только с ним;
+                        // длинные же списки внутри карточек (Wi-Fi, узлы, торренты) — ленивые.
                         VStack(spacing: 14) {
                             if let err = router.lastError {
                                 glassBanner(text: err, color: .red, icon: "exclamationmark.triangle.fill")
@@ -178,6 +181,11 @@ struct RouterView: View {
                     tools.baseURL = base
                     if router.status == nil {
                         await router.refreshAll()
+                    } else {
+                        // v6.38: статус уже загружен другой вкладкой (например «Домом») —
+                        // раньше из-за этого loadWifi() не вызывался вообще и «Кто сейчас в Wi-Fi»
+                        // показывало 0 при 11 устройствах. Догружаем недостающие секции.
+                        await router.refreshMissing()
                     }
                     if tools.devices.isEmpty {
                         await tools.loadDevices()
@@ -1057,13 +1065,23 @@ struct RouterView: View {
             if wifiCollapsed {
                 collapsedHint("Устройства в сети — \(clients.count)", tint: .cyan)
             } else if clients.isEmpty {
-                Text("Список пуст — обнови экран.")
-                    .font(.caption).foregroundStyle(.secondary)
+                if router.wifi == nil && (router.isLoadingWifi || router.lastError == nil) {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.small)
+                        Text("Загружаю список устройств…")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text("Список пуст — обнови экран.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             } else {
-                ForEach(clients) { item in
-                    wifiRow(item)
-                    if item.id != clients.last?.id {
-                        Divider().opacity(0.35)
+                LazyVStack(spacing: 0) {
+                    ForEach(clients) { item in
+                        wifiRow(item)
+                        if item.id != clients.last?.id {
+                            Divider().opacity(0.35)
+                        }
                     }
                 }
             }
@@ -1179,9 +1197,12 @@ struct RouterView: View {
                 Text(router.isPinging ? "Проверяю задержки…" : "Живых нод нет — нажми «Проверить пинги».")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
-                ForEach(alive) { server in
-                    clashServerRow(server)
-                    if server.id != alive.last?.id { Divider().opacity(0.35) }
+                // v6.38: до ~100 серверов OpenClash — ленивый список с устойчивым id.
+                LazyVStack(spacing: 0) {
+                    ForEach(alive) { server in
+                        clashServerRow(server)
+                        if server.id != alive.last?.id { Divider().opacity(0.35) }
+                    }
                 }
             }
         }
@@ -1280,7 +1301,8 @@ struct RouterView: View {
     // MARK: - Xray
 
     private var xrayCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let nodes = filteredNodes
+        return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Image(systemName: "network")
                     .font(.system(size: 18))
@@ -1318,14 +1340,18 @@ struct RouterView: View {
             }
 
             if xrayCollapsed {
-                collapsedHint("Показать \(filteredNodes.count) узлов", tint: .purple)
-            } else if filteredNodes.isEmpty {
+                collapsedHint("Показать \(nodes.count) узлов", tint: .purple)
+            } else if nodes.isEmpty {
                 Text(router.isLoadingNodes ? "Загружаю узлы…" : "Узлы не загрузились — потяни вниз")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
-                ForEach(filteredNodes) { node in
-                    nodeRow(node)
-                    if node.id != filteredNodes.last?.id { Divider().opacity(0.35) }
+                // v6.38: сотни узлов Xray — лениво, с устойчивым id (имя узла).
+                LazyVStack(spacing: 0) {
+                    ForEach(nodes) { node in
+                        nodeRow(node)
+                            .id(node.id)
+                        if node.id != nodes.last?.id { Divider().opacity(0.35) }
+                    }
                 }
             }
         }
@@ -1483,9 +1509,12 @@ struct RouterView: View {
                 Text(router.isLoadingTorrents ? "Загружаю список…" : "Торрентов нет.")
                     .font(.caption).foregroundStyle(.secondary)
             } else {
-                ForEach(items) { torrent in
-                    torrentRow(torrent)
-                    if torrent.id != items.last?.id { Divider().opacity(0.3) }
+                // v6.38: список раздач — лениво, чтобы десятки строк не строились сразу.
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(items) { torrent in
+                        torrentRow(torrent)
+                        if torrent.id != items.last?.id { Divider().opacity(0.3) }
+                    }
                 }
             }
         }
@@ -1527,15 +1556,11 @@ struct RouterView: View {
                     .buttonStyle(.plain)
                 }
             }
-            GeometryReader { geo in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.primary.opacity(0.12))
-                    Capsule()
-                        .fill(progress >= 0.999 ? Color.green : Color.blue)
-                        .frame(width: max(2, geo.size.width * CGFloat(min(max(progress, 0), 1))))
-                }
-            }
-            .frame(height: 4)
+            // v6.38: без GeometryReader на каждую строку торрента — лёгкий нативный
+            // линейный индикатор (сотни GeometryReader в прокрутке давали лишние layout-проходы).
+            ProgressView(value: min(max(progress, 0), 1))
+                .progressViewStyle(.linear)
+                .tint(progress >= 0.999 ? .green : .blue)
             HStack(spacing: 6) {
                 Text(String(format: "%.1f%%", t.progress ?? 0))
                     .font(.system(size: 10, weight: .semibold, design: .rounded).monospacedDigit())

@@ -438,9 +438,22 @@ final class RouterClient: ObservableObject {
         defer { isLoadingWifi = false }
         do {
             let data = try await send("/cgi-bin/openclash?action=wifi", timeout: 20)
-            wifi = try decode(WifiClientsResponse.self, from: data)
+            let decoded = try decode(WifiClientsResponse.self, from: data)
+            // v6.38: временный сбой роутера (ok=false или ответ без clients) не
+            // затирает уже загруженный список устройств пустым.
+            if decoded.ok == false {
+                if wifi == nil, let text = decoded.error, !text.isEmpty { lastError = text }
+                return
+            }
+            if let list = decoded.clients {
+                _ = list
+                wifi = decoded
+            } else if wifi == nil {
+                wifi = decoded
+            }
         } catch {
-            lastError = NetworkErrorFilter.message(for: error)
+            // Уже есть список — молча оставляем его; иначе показываем ошибку.
+            if wifi == nil { lastError = NetworkErrorFilter.message(for: error) }
         }
     }
 
@@ -723,6 +736,30 @@ final class RouterClient: ObservableObject {
         async let f: Void = loadMedia()
         async let g: Void = loadTorrents()
         _ = await (a, b, c, d, e, f, g)
+    }
+
+    /// v6.38: при заходе на «Роутер» статус часто уже загружен «Домом» —
+    /// догружаем только то, чего ещё нет (Wi-Fi, Clash, ноды, медиа, торренты),
+    /// параллельно и без повторного запроса статуса.
+    func refreshMissing() async {
+        let needStatus = status == nil
+        let needNodes = subs == nil
+        let needClash = clash == nil
+        let needServers = clashServers.isEmpty
+        let needWifi = wifi == nil
+        let needMedia = media == nil
+        let needTorrents = torrents == nil
+        guard needStatus || needNodes || needClash || needServers
+                || needWifi || needMedia || needTorrents else { return }
+        await withTaskGroup(of: Void.self) { group in
+            if needStatus { group.addTask { await self.loadStatus() } }
+            if needNodes { group.addTask { await self.loadNodes() } }
+            if needClash { group.addTask { await self.loadClash() } }
+            if needServers { group.addTask { await self.loadClashServers(ping: false) } }
+            if needWifi { group.addTask { await self.loadWifi() } }
+            if needMedia { group.addTask { await self.loadMedia() } }
+            if needTorrents { group.addTask { await self.loadTorrents() } }
+        }
     }
 
     /// «Проверить всё»: статус, службы, ноды с живым пингом, Wi-Fi, внешний IP.

@@ -175,7 +175,7 @@ struct OpenClashSimpleResult: Codable {
 
 struct WifiClientsResponse: Codable {
     struct Client: Codable, Identifiable {
-        var ip: String
+        var ip: String = ""
         var mac: String?
         var host: String?
         /// v3.2.1: имя с сервера (alias > host > ip)
@@ -185,7 +185,31 @@ struct WifiClientsResponse: Codable {
         var iface: String?
         var signal_dbm: Double?
         var wired: Bool?
-        var id: String { ip }
+        /// v6.38: один клиент без `ip` больше не валит декодирование всего
+        /// ответа (раньше `wifi` оставался `nil` и карточка показывала 0).
+        var id: String { ip.isEmpty ? (mac ?? host ?? "client") : ip }
+
+        enum CodingKeys: String, CodingKey {
+            case ip, mac, host, display, alias, band, iface, signal_dbm, wired
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            ip = (try? c.decodeIfPresent(String.self, forKey: .ip)) ?? ""
+            mac = try? c.decodeIfPresent(String.self, forKey: .mac)
+            host = try? c.decodeIfPresent(String.self, forKey: .host)
+            display = try? c.decodeIfPresent(String.self, forKey: .display)
+            alias = try? c.decodeIfPresent(String.self, forKey: .alias)
+            band = try? c.decodeIfPresent(String.self, forKey: .band)
+            iface = try? c.decodeIfPresent(String.self, forKey: .iface)
+            wired = try? c.decodeIfPresent(Bool.self, forKey: .wired)
+            // signal_dbm на роутере бывает числом или строкой — понимаем оба вида.
+            if let v = try? c.decodeIfPresent(Double.self, forKey: .signal_dbm) {
+                signal_dbm = v
+            } else if let s = try? c.decodeIfPresent(String.self, forKey: .signal_dbm) {
+                signal_dbm = Double(s)
+            }
+        }
 
         /// Человеческое имя: display > alias > host > ip.
         var shownName: String {

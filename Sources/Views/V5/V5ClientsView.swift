@@ -72,7 +72,7 @@ struct V5ClientsView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 10) {
+                LazyVStack(spacing: 10) {
                     summary
                     V5SearchField(placeholder: "Имя, IP или MAC", text: $search, tint: accent)
 

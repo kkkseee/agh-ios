@@ -196,8 +196,23 @@ struct LogsView: View {
 
     private func logColor(_ line: String) -> Color {
         let low = line.lowercased()
-        if low.contains("error") || low.contains("fail") { return .red.opacity(0.9) }
-        if low.contains("warn") { return .orange.opacity(0.9) }
+        // v6.38: безобидные пробы AdGuard Home :3000 без куки — спокойный серый,
+        // а не красная ошибка.
+        if low.contains("no authentication cookie") { return .secondary }
+        // v6.38: cloudflared пишет штатные WRN / context canceled / client disconnected
+        // с уровнем daemon.err — это не критическая ошибка, подсвечиваем оранжевым.
+        if low.contains("cloudflared") {
+            if low.contains("wrn") || low.contains("context canceled") || low.contains("client disconnected") {
+                return .orange.opacity(0.9)
+            }
+        }
+        // Настоящие ошибки — красные.
+        if low.contains("error") || low.contains("fail") || low.contains("fatal")
+            || low.contains("panic") || low.contains("crash") || low.contains("timeout")
+            || low.contains("daemon.err") || low.contains("[err]") || low.contains("level=err") {
+            return .red.opacity(0.9)
+        }
+        if low.contains("warn") || low.contains(" daemon.warn") { return .orange.opacity(0.9) }
         if low.contains(">>") || low.contains("direct") { return .primary.opacity(0.85) }
         return .secondary
     }

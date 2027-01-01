@@ -295,7 +295,7 @@ struct PortsAuditView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 10) {
+                LazyVStack(spacing: 10) {
                     summary
                     ForEach(hosts) { host in
                         hostCard(host)

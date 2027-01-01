@@ -51,7 +51,7 @@ struct V5NodesView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 10) {
+                LazyVStack(spacing: 10) {
                     pingCard
                     // v5.2: сценарии одного касания («Обычный», «Кино»,
                     // «Максимум защиты») были спрятаны на третьем уровне
@@ -723,7 +723,7 @@ struct V5GroupNodeSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(spacing: 10) {
+                LazyVStack(spacing: 10) {
                     currentCard
                     membersCard
                     availableCard

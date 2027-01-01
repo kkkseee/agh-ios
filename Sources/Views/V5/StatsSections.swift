@@ -30,10 +30,23 @@ struct DashboardStatsSection: View {
                 periodPicker
             }
 
+            // v6.38: не пустой спиннер на весь экран: тонкая строка прогресса, а цифры
+            // (кэш или промежуточный результат по страницам) видны сразу и растут.
             if client.isLoadingStats {
-                ProgressView("Считаю статистику…")
-                    .padding()
-            } else if let stats = client.stats {
+                HStack(spacing: 7) {
+                    ProgressView().controlSize(.small)
+                    Text(progressText)
+                        .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 7)
+                .glassCard(corner: 12, tint: .blue, padding: 0)
+            }
+
+            if let stats = client.stats {
                 metricsGrid(stats)
                 hourlyChart(stats)
                 topClientsCard(stats)
@@ -41,7 +54,7 @@ struct DashboardStatsSection: View {
                             color: .red, showIcons: true)
                 topListCard(title: "Топ доменов", items: stats.top_queried_domains ?? [],
                             color: .green, showIcons: true)
-            } else {
+            } else if !client.isLoadingStats {
                 Text("Статистика ещё не загружена.")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
@@ -50,6 +63,11 @@ struct DashboardStatsSection: View {
                     .glassCard(corner: 16, padding: 0)
             }
         }
+    }
+
+    private var progressText: String {
+        guard let count = client.stats?.num_dns_queries, count > 0 else { return "Считаю статистику…" }
+        return "Считаю статистику… уже \(count.formatted()) запросов"
     }
 
     // MARK: - Период
@@ -127,7 +145,7 @@ struct DashboardStatsSection: View {
         let queries = s.dns_queries ?? []
         let blocked = s.blocked_filtering ?? []
         return VStack(alignment: .leading, spacing: 8) {
-            Text("Активность за 24 часа")
+            Text(chartTitle(s))
                 .font(.subheadline.weight(.semibold))
             Chart {
                 ForEach(Array(queries.enumerated()), id: \.offset) { idx, val in
@@ -146,6 +164,17 @@ struct DashboardStatsSection: View {
             .frame(height: 150)
         }
         .glassCard(tint: .blue)
+    }
+
+    /// v6.38: подпись графика честно соответствует периоду и тому, в чём AGH
+    /// вернул массивы (`time_units`: часы или дни).
+    private func chartTitle(_ s: AGHStats) -> String {
+        switch client.statsPeriod {
+        case .today: return "Активность сегодня по часам"
+        case .day: return "Активность за день по часам"
+        case .allTime:
+            return s.time_units == "days" ? "Активность по дням (срок хранения AGH)" : "Активность по часам"
+        }
     }
 
     // MARK: - Топ-5 устройств (нажатие открывает журнал с фильтром)
@@ -285,14 +314,14 @@ struct StatsV5View: View {
                 ToolbarItem(placement: .topBarLeading) {
                     Button {
                         Haptics.tap()
-                        Task { await client.loadStats(for: client.statsPeriod, day: client.selectedStatsDay) }
+                        Task { await client.loadStats(for: client.statsPeriod, day: client.selectedStatsDay, force: true) }
                     } label: {
                         Image(systemName: "arrow.clockwise")
                     }
                 }
             }
             .refreshable {
-                await client.loadStats(for: client.statsPeriod, day: client.selectedStatsDay)
+                await client.loadStats(for: client.statsPeriod, day: client.selectedStatsDay, force: true)
             }
             .task {
                 if client.stats == nil {

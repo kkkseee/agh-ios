@@ -101,7 +101,8 @@ struct HomeV5View: View {
 
     private var content: some View {
         ScrollView {
-            VStack(spacing: 12) {
+            // v6.38: карточки «Дома» лениво — экран строится быстрее, прокрутка плавнее.
+            LazyVStack(spacing: 12) {
                 if let err = client.lastError {
                     banner(err)
                 }
@@ -158,6 +159,19 @@ struct HomeV5View: View {
                 try? await Task.sleep(nanoseconds: 20_000_000_000)
                 if Task.isCancelled { break }
                 await router.loadStatus(silent: true)
+            }
+        }
+        // v6.38: статистика карточки за выбранный период (24 ч / неделя / месяц / всё время).
+        .task(id: homeStatsPeriodRaw) {
+            await client.loadHomeStats(period: homeStatsPeriod)
+        }
+        .task(id: homeStatsPeriodRaw) {
+            let client = self.client
+            let period = homeStatsPeriod
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                if Task.isCancelled { break }
+                await client.loadHomeStats(period: period)
             }
         }
     }
@@ -360,6 +374,12 @@ struct HomeV5View: View {
     /// по порядку выбора. «Домен» и «Гость» стоят в гриде всегда: в v5.0 это были
     /// две из четырёх жёстких плиток, и терять их первый тап нельзя.
     @AppStorage("v424_quick_tiles") private var quickTileIDs = "pcScreen,vless,leak,travel,logs"
+    /// v6.38: период карточки статистики на «Доме» (маленькая стрелочка → меню).
+    @AppStorage("v5_home_stats_period") private var homeStatsPeriodRaw = HomeStatsPeriod.day24.rawValue
+
+    private var homeStatsPeriod: HomeStatsPeriod {
+        HomeStatsPeriod(rawValue: homeStatsPeriodRaw) ?? .day24
+    }
 
     private var quickTiles: [QuickTileKind] {
         let list = quickTileIDs
@@ -660,71 +680,116 @@ struct HomeV5View: View {
         return .green
     }
 
-    // MARK: - «За сутки» со ссылкой на полную статистику
+    // MARK: - Статистика за период (меню: 24 часа / неделя / месяц / всё время)
 
+    /// v6.38: раньше карточка с заголовком «За 24 часа» показывала сумму за 30 дней
+    /// хранения AGH (потому что `/control/stats` без `recent` отдаёт весь интервал).
+    /// Теперь заголовок — меню со стрелочкой, а цифры/график/топ-3 приходят ровно за
+    /// выбранный период (`/control/stats?recent=<ms>`).
     private var nowCard: some View {
-        let queries = client.stats?.dns_queries ?? []
-        let blocked = client.stats?.blocked_filtering ?? []
-        let top = topBlocked
-        // v6.5: `num_dns_queries` у AdGuard Home — сумма за весь срок хранения
-        // статистики (30 дней), а не за сутки. Поэтому «За сутки» показывало
-        // цифру за месяц рядом с графиком за 24 часа. Считаем честно по
-        // почасовым корзинам: в каждом массиве ровно 24 значения.
-        let dayQueries = queries.reduce(0, +)
-        let dayBlocked = blocked.reduce(0, +)
+        let period = homeStatsPeriod
+        let stats = client.homeStatsKey == period.rawValue ? client.homeStats : nil
+        let queries = stats?.dns_queries ?? []
+        let blocked = stats?.blocked_filtering ?? []
+        let total = stats?.num_dns_queries ?? 0
+        let blockCount = stats?.num_blocked_filtering ?? 0
+        let top = topBlockedForPeriod(stats)
 
         return VStack(alignment: .leading, spacing: 9) {
-            HStack {
-                Text("За 24 часа")
-                    .font(.system(size: 12.5, weight: .bold))
+            HStack(spacing: 4) {
+                Menu {
+                    ForEach(HomeStatsPeriod.allCases) { item in
+                        Button {
+                            Haptics.tap()
+                            homeStatsPeriodRaw = item.rawValue
+                        } label: {
+                            if item == period {
+                                Label(item.title, systemImage: "checkmark")
+                            } else {
+                                Text(item.title)
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(period.title)
+                            .font(.system(size: 12.5, weight: .bold))
+                            .foregroundStyle(.primary)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8.5, weight: .heavy))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.vertical, 2)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Период статистики: \(period.title). Нажми, чтобы выбрать")
+
                 Spacer(minLength: 4)
-                Text("\(dayQueries) запросов · \(dayBlocked) блок")
-                    .font(.system(size: 9.5).monospacedDigit())
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+
+                if client.isLoadingHomeStats && stats == nil {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Text("\(total.formatted()) запросов · \(blockCount.formatted()) блок")
+                        .font(.system(size: 9.5).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
             }
 
-            if queries.isEmpty && blocked.isEmpty {
-                Text("Статистика появится после первых запросов.")
+            if stats == nil {
+                Text(client.isLoadingHomeStats ? "Считаю за период…" : "Статистика появится после первых запросов.")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 8)
             } else {
-                Chart {
-                    ForEach(Array(queries.enumerated()), id: \.offset) { idx, value in
-                        AreaMark(x: .value("Час", idx), y: .value("Запросы", value))
-                            .foregroundStyle(.blue.opacity(0.18))
-                        LineMark(x: .value("Час", idx), y: .value("Запросы", value),
-                                 series: .value("Серия", "Всего"))
-                            .foregroundStyle(.blue)
-                    }
-                    ForEach(Array(blocked.enumerated()), id: \.offset) { idx, value in
-                        LineMark(x: .value("Час", idx), y: .value("Блок", value),
-                                 series: .value("Серия", "Блок"))
-                            .foregroundStyle(.red)
-                    }
-                }
-                .chartXAxis(.hidden)
-                .chartYAxis(.hidden)
-                .frame(height: 58)
-            }
-
-            if !top.isEmpty {
-                VStack(spacing: 5) {
-                    ForEach(top, id: \.0) { name, count in
-                        HStack(spacing: 6) {
-                            DomainIconView(domain: name, size: 15)
-                            Text(name)
-                                .font(.system(size: 10.5))
-                                .lineLimit(1)
-                            Spacer(minLength: 4)
-                            Text("\(count)")
-                                .font(.system(size: 10.5, weight: .bold, design: .rounded).monospacedDigit())
+                if queries.isEmpty && blocked.isEmpty {
+                    Text("Статистика появится после первых запросов.")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                } else {
+                    Chart {
+                        ForEach(Array(queries.enumerated()), id: \.offset) { idx, value in
+                            AreaMark(x: .value("Точка", idx), y: .value("Запросы", value))
+                                .foregroundStyle(.blue.opacity(0.18))
+                            LineMark(x: .value("Точка", idx), y: .value("Запросы", value),
+                                     series: .value("Серия", "Всего"))
+                                .foregroundStyle(.blue)
+                        }
+                        ForEach(Array(blocked.enumerated()), id: \.offset) { idx, value in
+                            LineMark(x: .value("Точка", idx), y: .value("Блок", value),
+                                     series: .value("Серия", "Блок"))
                                 .foregroundStyle(.red)
+                        }
+                    }
+                    .chartXAxis(.hidden)
+                    .chartYAxis(.hidden)
+                    .frame(height: 58)
+                }
+
+                if !top.isEmpty {
+                    VStack(spacing: 5) {
+                        ForEach(top, id: \.0) { name, count in
+                            HStack(spacing: 6) {
+                                DomainIconView(domain: name, size: 15)
+                                Text(name)
+                                    .font(.system(size: 10.5))
+                                    .lineLimit(1)
+                                Spacer(minLength: 4)
+                                Text("\(count.formatted())")
+                                    .font(.system(size: 10.5, weight: .bold, design: .rounded).monospacedDigit())
+                                    .foregroundStyle(.red)
+                            }
                         }
                     }
                 }
             }
+
+            Text(period.note)
+                .font(.system(size: 9))
+                .foregroundStyle(.tertiary)
 
             Button {
                 Haptics.tap()
@@ -745,8 +810,8 @@ struct HomeV5View: View {
         .glassCard(tint: .blue)
     }
 
-    private var topBlocked: [(String, Int)] {
-        (client.stats?.top_blocked_domains ?? []).prefix(3).compactMap { dict in
+    private func topBlockedForPeriod(_ stats: AGHStats?) -> [(String, Int)] {
+        (stats?.top_blocked_domains ?? []).prefix(3).compactMap { dict in
             guard let key = dict.keys.first, let value = dict[key] else { return nil }
             return (key, value)
         }
@@ -794,8 +859,10 @@ struct HomeV5View: View {
         let client = self.client
         let tools = self.tools
         let router = self.router
+        let period = homeStatsPeriod
         await withTaskGroup(of: Void.self) { group in
             group.addTask { await client.refreshAll() }
+            group.addTask { await client.loadHomeStats(period: period, force: true) }
             group.addTask { await router.loadStatus(silent: true) }
             group.addTask { await tools.loadRouterHealth() }
             group.addTask { await tools.loadTravel() }
