@@ -489,7 +489,7 @@ struct PCRemoteScreenView: View {
 
     private var setupSheet: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Адрес ПК в домашней сети и пароль VNC из TightVNC Server.")
                         .font(.system(size: 11.5))

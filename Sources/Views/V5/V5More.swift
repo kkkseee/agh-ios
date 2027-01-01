@@ -56,86 +56,7 @@ struct MoreV5View: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                // v6.17: секции строятся лениво (M1).
-                LazyVStack(spacing: 10) {
-                    HStack(spacing: 8) {
-                        Text("Другое")
-                            .font(.system(size: 20, weight: .bold))
-                        Spacer(minLength: 0)
-                        RouteBadge()
-                    }
-
-                    // 6.1: поиск по всем разделам и функциям — сверху, всегда под рукой.
-                    V5SearchField(placeholder: "Поиск по разделам и функциям",
-                                  text: $search,
-                                  tint: accent)
-
-                    if query.isEmpty {
-                        Text("Дом, фильтры, доступ снаружи, диагностика и настройки — в одном месте.")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-
-                    // MARK: 1. Дом
-                    sectionView("Дом", homeEntries)
-
-                    // MARK: 2. Фильтры и защита
-                    sectionView("Фильтры и защита", filtersEntries)
-
-                    // MARK: 3. Снаружи и ПК
-                    sectionView("Снаружи и ПК", outsideEntries)
-
-                    // MARK: 4. Диагностика и NextDNS
-                    sectionView("Диагностика и NextDNS", diagnosticsEntries)
-
-                    // MARK: 5. Приложение
-                    sectionView("Приложение", appEntries)
-
-                    // MARK: 6. Быстрый доступ
-                    sectionView("Быстрый доступ (Команды / LiveContainer)", quickEntries,
-                                note: quickAccessNote)
-
-                    if !query.isEmpty && !anyVisible {
-                        VStack(spacing: 8) {
-                            Image(systemName: "magnifyingglass")
-                                .font(.system(size: 20, weight: .semibold))
-                                .foregroundStyle(.secondary)
-                            Text("Ничего не найдено")
-                                .font(.system(size: 13.5, weight: .semibold))
-                            Text("Попробуйте другое слово или очистите поиск.")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
-                            Button {
-                                Haptics.tap()
-                                search = ""
-                            } label: {
-                                Text("Очистить поиск")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(accent)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 7)
-                                    .glassPill(tint: accent)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 26)
-                    }
-
-                    if query.isEmpty {
-                        Text("v5.2.2: «Сеть» и «Ещё» объединены в эту вкладку — все 43 пункта обеих на месте, плюс журнал Wi-Fi и журнал NextDNS из шапки «Журнала». Прежний таббар (Обзор, Журнал, Устройства, Управление) включается переключателем «Классический интерфейс».")
-                            .font(.system(size: 9.5))
-                            .foregroundStyle(.tertiary)
-                            .padding(.top, 4)
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.bottom, 22)
-            }
-            .miniPlayerInset()
-            .softTopScrollEdgeEffect()
+            SmoothListHost(groups: moreGroups)
             .auroraNavigationBackground(accent: accent)
             .navigationTitle("Другое")
             .navigationBarTitleDisplayMode(.inline)
@@ -230,6 +151,157 @@ struct MoreV5View: View {
                 Text("Логин, пароль и адреса будут удалены с iPhone. Данные роутера и AdGuard Home останутся как есть.")
             }
         }
+    }
+
+    // MARK: - v6.39: «Другое» на нативном UIKit-списке (как «Журнал»)
+
+    /// Вся вкладка — настоящий `UITableView` (`SmoothListHost`): каждая строка
+    /// пункта — переиспользуемая ячейка, а стеклянная карточка секции рисуется
+    /// частями (первая ячейка со скруглением сверху, последняя — снизу).
+    private var moreGroups: [SmoothGroup] {
+        var groups: [SmoothGroup] = []
+
+        // Шапка: заголовок, поиск (строка с постоянной версией — не теряет
+        // фокус и клавиатуру при фильтрации), подпись.
+        var top: [SmoothRow] = []
+        top.append(morePlainRow(id: "title") { moreTitleRow })
+        top.append(SmoothRow(id: "search", version: "more-search") {
+            V5SearchField(placeholder: "Поиск по разделам и функциям",
+                          text: $search,
+                          tint: accent)
+                .padding(.horizontal, 14)
+        })
+        if query.isEmpty {
+            top.append(morePlainRow(id: "hint") { moreHintRow })
+        }
+        groups.append(SmoothGroup(id: "more.top", rows: top, spacing: 10, bottomSpacing: 10))
+
+        // MARK: 1. Дом
+        appendMoreSection(&groups, id: "home", title: "Дом", entries: homeEntries)
+        // MARK: 2. Фильтры и защита
+        appendMoreSection(&groups, id: "filters", title: "Фильтры и защита", entries: filtersEntries)
+        // MARK: 3. Снаружи и ПК
+        appendMoreSection(&groups, id: "outside", title: "Снаружи и ПК", entries: outsideEntries)
+        // MARK: 4. Диагностика и NextDNS
+        appendMoreSection(&groups, id: "diag", title: "Диагностика и NextDNS", entries: diagnosticsEntries)
+        // MARK: 5. Приложение
+        appendMoreSection(&groups, id: "app", title: "Приложение", entries: appEntries)
+        // MARK: 6. Быстрый доступ
+        appendMoreSection(&groups, id: "quick", title: "Быстрый доступ (Команды / LiveContainer)",
+                          entries: quickEntries, note: quickAccessNote)
+
+        if !query.isEmpty && !anyVisible {
+            groups.append(SmoothGroup(id: "more.empty",
+                                      rows: [morePlainRow(id: "empty") { moreEmptySearchRow }],
+                                      spacing: 0))
+        }
+        if query.isEmpty {
+            groups.append(SmoothGroup(id: "more.footer",
+                                      rows: [SmoothRow(id: "footer") { moreFooterRow }],
+                                      spacing: 0))
+        }
+        return groups
+    }
+
+    private func morePlainRow<Content: View>(id: String, @ViewBuilder content: @escaping () -> Content) -> SmoothRow {
+        SmoothRow(id: id) {
+            content().padding(.horizontal, 14)
+        }
+    }
+
+    private func appendMoreSection(_ groups: inout [SmoothGroup],
+                                   id: String,
+                                   title: String,
+                                   entries: [MoreEntry],
+                                   note: String? = nil) {
+        let visible = visibleEntries(title, entries)
+        guard !visible.isEmpty else { return }
+        groups.append(SmoothGroup(id: "more.\(id).head",
+                                  rows: [morePlainRow(id: "header") { V5GroupHeader(title: title, tint: accent) }],
+                                  spacing: 0,
+                                  bottomSpacing: 6))
+        var rows: [SmoothRow] = []
+        for entry in visible {
+            rows.append(SmoothRow(id: entry.id) { self.entryRow(entry) })
+        }
+        if let note {
+            rows.append(SmoothRow(id: "note") { self.moreNoteRow(note) })
+        }
+        groups.append(SmoothGroup(id: "more.\(id).card",
+                                  rows: rows,
+                                  card: SmoothCardStyle(corner: 18, padding: 4, tint: nil,
+                                                        horizontalInset: 14, topSpacing: 0,
+                                                        bottomSpacing: 10, dividerLeading: 40),
+                                  spacing: 0))
+    }
+
+    private var moreTitleRow: some View {
+        HStack(spacing: 8) {
+            Text("Другое")
+                .font(.system(size: 20, weight: .bold))
+            Spacer(minLength: 0)
+            RouteBadge()
+        }
+    }
+
+    private var moreHintRow: some View {
+        Text("Дом, фильтры, доступ снаружи, диагностика и настройки — в одном месте.")
+            .font(.system(size: 10.5))
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var moreEmptySearchRow: some View {
+        VStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(.secondary)
+            Text("Ничего не найдено")
+                .font(.system(size: 13.5, weight: .semibold))
+            Text("Попробуйте другое слово или очистите поиск.")
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+            Button {
+                Haptics.tap()
+                search = ""
+            } label: {
+                Text("Очистить поиск")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(accent)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .glassPill(tint: accent)
+            }
+            .buttonStyle(.plain)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 10)
+        .padding(.bottom, 26)
+    }
+
+    private var moreFooterRow: some View {
+        Text("v5.2.2: «Сеть» и «Ещё» объединены в эту вкладку — все 43 пункта обеих на месте, плюс журнал Wi-Fi и журнал NextDNS из шапки «Журнала». Прежний таббар (Обзор, Журнал, Устройства, Управление) включается переключателем «Классический интерфейс».")
+            .font(.system(size: 9.5))
+            .foregroundStyle(.tertiary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
+            .padding(.top, 10)
+    }
+
+    @ViewBuilder
+    private func moreNoteRow(_ note: String) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: "info.circle")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+            Text(note)
+                .font(.system(size: 9.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 8)
     }
 
     // MARK: - 6.1: поиск и строки «Другое»

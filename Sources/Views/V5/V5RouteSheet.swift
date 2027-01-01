@@ -47,7 +47,7 @@ struct V5DomainRouteSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 10) {
                     headerCard
                     quickCard

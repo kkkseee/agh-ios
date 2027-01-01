@@ -734,7 +734,7 @@ struct V5LocatorView: View {
     }
 
     private var contentScroll: some View {
-        ScrollView {
+        NativeScrollView {
             VStack(spacing: 10) {
                 switch tab {
                 case .people: peopleTab

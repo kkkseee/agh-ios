@@ -71,6 +71,9 @@ struct RouterView: View {
     @AppStorage("router.xray.collapsed") private var xrayCollapsed = true
     @AppStorage("router.wifi.collapsed") private var wifiCollapsed = false
     @State private var section: RouterSection = .status
+    /// v6.39: прокрутка к секции в нативном списке (`SmoothListHost.scrollToID`).
+    @State private var scrollTarget: String?
+    @State private var scrollToken = 0
 
     // выбор времени для сервера OpenClash
     @State private var timerNode: String?
@@ -113,48 +116,14 @@ struct RouterView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollViewReader { proxy in
                 VStack(spacing: 0) {
                     tempServerBar
-                    sectionSwitcher(proxy)
+                    sectionSwitcher
 
-                    ScrollView {
-                        // v6.38: карточки верхнего уровня остаются в обычном VStack —
-                        // ScrollViewReader.scrollTo по секциям надёжно работает только с ним;
-                        // длинные же списки внутри карточек (Wi-Fi, узлы, торренты) — ленивые.
-                        VStack(spacing: 14) {
-                            if let err = router.lastError {
-                                glassBanner(text: err, color: .red, icon: "exclamationmark.triangle.fill")
-                            }
-                            if let msg = router.message {
-                                glassBanner(text: msg, color: .blue, icon: "info.circle.fill")
-                            }
-                            if router.onReserve {
-                                reserveBanner
-                            }
-
-                            statusCard
-                                .id(RouterSection.status.rawValue)
-                            siteFixCard
-                            HomeScenariosCard()
-                            externalIPCard
-                            wifiCard
-                            ModulesHubCard(sheet: $toolSheet)
-                            SqmCard()
-                            PresetsRow()
-                            mediaBlock
-                            dangerCard
-                            openClashCard
-                                .id(RouterSection.openclash.rawValue)
-                            xrayCard
-                                .id(RouterSection.xray.rawValue)
-                            torrentsCard
-                                .id(RouterSection.torrents.rawValue)
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.bottom, 24)
-                    }
-                    .miniPlayerInset(extra: 6)
+                    SmoothListHost(groups: routerGroups,
+                                   bottomExtra: 6,
+                                   scrollToID: scrollTarget,
+                                   scrollToken: scrollToken)
                     .refreshable {
                         router.baseURL = base
                         await router.refreshAll()
@@ -304,7 +273,48 @@ struct RouterView: View {
                     TorrentSearchView()
                         .environmentObject(router)
                 }
-            }
+        }
+    }
+
+    // MARK: - v6.39: «Роутер» на нативном UIKit-списке (как «Журнал»)
+
+    /// Карточки «Роутера» — строки нативного `UITableView` (`SmoothListHost`):
+    /// ячейки переиспользуются, высоты кэшируются, а переключатель секций
+    /// прокручивает таблицу к нужной строке (`scrollToID`/`scrollToken`).
+    private var routerGroups: [SmoothGroup] {
+        var rows: [SmoothRow] = []
+        if let err = router.lastError, !err.isEmpty {
+            rows.append(routerRow(id: "banner.err", version: err) {
+                glassBanner(text: err, color: .red, icon: "exclamationmark.triangle.fill")
+            })
+        }
+        if let msg = router.message, !msg.isEmpty {
+            rows.append(routerRow(id: "banner.msg", version: msg) {
+                glassBanner(text: msg, color: .blue, icon: "info.circle.fill")
+            })
+        }
+        if router.onReserve {
+            rows.append(routerRow(id: "banner.reserve") { reserveBanner })
+        }
+        rows.append(routerRow(id: RouterSection.status.rawValue) { statusCard })
+        rows.append(routerRow(id: "siteFix") { siteFixCard })
+        rows.append(routerRow(id: "scenarios") { HomeScenariosCard() })
+        rows.append(routerRow(id: "externalIP") { externalIPCard })
+        rows.append(routerRow(id: "wifi") { wifiCard })
+        rows.append(routerRow(id: "modules") { ModulesHubCard(sheet: $toolSheet) })
+        rows.append(routerRow(id: "sqm") { SqmCard() })
+        rows.append(routerRow(id: "presets") { PresetsRow() })
+        rows.append(routerRow(id: "media") { mediaBlock })
+        rows.append(routerRow(id: "danger") { dangerCard })
+        rows.append(routerRow(id: RouterSection.openclash.rawValue) { openClashCard })
+        rows.append(routerRow(id: RouterSection.xray.rawValue) { xrayCard })
+        rows.append(routerRow(id: RouterSection.torrents.rawValue) { torrentsCard })
+        return [SmoothGroup(id: "router", rows: rows, spacing: 14, bottomSpacing: 24)]
+    }
+
+    private func routerRow<Content: View>(id: String, version: String = "", @ViewBuilder content: @escaping () -> Content) -> SmoothRow {
+        SmoothRow(id: id, version: version) {
+            content().padding(.horizontal, 14)
         }
     }
 
@@ -312,7 +322,7 @@ struct RouterView: View {
 
     private var qbitLoginSheet: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 9) {
                         Image(systemName: "arrow.down.circle.fill")
@@ -582,7 +592,7 @@ struct RouterView: View {
                 .pickerStyle(.segmented)
                 .padding(.horizontal, 14)
 
-                ScrollView {
+                NativeScrollView {
                     VStack(alignment: .leading, spacing: 10) {
                         if tempTab == "clash" {
                             clashTempList
@@ -719,7 +729,7 @@ struct RouterView: View {
 
     // MARK: - Переключатель секций
 
-    private func sectionSwitcher(_ proxy: ScrollViewProxy) -> some View {
+    private var sectionSwitcher: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 7) {
                 ForEach(RouterSection.allCases) { item in
@@ -727,9 +737,8 @@ struct RouterView: View {
                     Button {
                         Haptics.tap()
                         section = item
-                        withAnimation(.easeInOut(duration: 0.25)) {
-                            proxy.scrollTo(item.rawValue, anchor: .top)
-                        }
+                        scrollTarget = item.rawValue
+                        scrollToken += 1
                     } label: {
                         HStack(spacing: 5) {
                             Image(systemName: item.icon)
@@ -1938,7 +1947,7 @@ struct RouterView: View {
 
     private var magnetSheet: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack(spacing: 8) {
                         Image(systemName: "magnet")

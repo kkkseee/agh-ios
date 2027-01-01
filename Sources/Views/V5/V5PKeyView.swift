@@ -68,7 +68,7 @@ struct V5PKeyView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 10) {
                     tabPicker
                     switch tab {

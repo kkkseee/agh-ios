@@ -182,7 +182,7 @@ struct FileManagerView: View {
     /// Каркас без окон: список, шапка и панель.
     private var baseScreen: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 contentStack
                     .padding(.horizontal, 14)
                     .padding(.bottom, 28)

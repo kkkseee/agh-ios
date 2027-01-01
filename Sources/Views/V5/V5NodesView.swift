@@ -50,7 +50,7 @@ struct V5NodesView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 LazyVStack(spacing: 10) {
                     pingCard
                     // v5.2: сценарии одного касания («Обычный», «Кино»,
@@ -722,7 +722,7 @@ struct V5GroupNodeSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 LazyVStack(spacing: 10) {
                     currentCard
                     membersCard

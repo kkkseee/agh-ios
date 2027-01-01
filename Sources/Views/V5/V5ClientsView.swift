@@ -71,24 +71,7 @@ struct V5ClientsView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                LazyVStack(spacing: 10) {
-                    summary
-                    V5SearchField(placeholder: "Имя, IP или MAC", text: $search, tint: accent)
-
-                    onlineGroup
-                    streetGroup
-                    routerGroup
-
-                    Text("Тап по устройству AdGuard Home открывает журнал этого устройства. Клиенты «с улицы» — это вход через Cloudflare-туннель (XHTTP / WS).")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(.tertiary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.top, 2)
-                }
-                .padding(.horizontal, 14)
-                .padding(.bottom, 26)
-            }
+            SmoothListHost(groups: clientGroups)
             .auroraNavigationBackground(accent: accent)
             .navigationTitle("Устройства")
             .navigationBarTitleDisplayMode(.inline)
@@ -136,6 +119,186 @@ struct V5ClientsView: View {
                 }
             }
         }
+    }
+
+    // MARK: - v6.39: «Устройства» на нативном UIKit-списке (как «Журнал»)
+
+    /// Сводка, поиск (строка с постоянной версией — не теряет клавиатуру) и
+    /// три карточки со списками — строки-ячейки `UITableView` (`SmoothListHost`).
+    private var clientGroups: [SmoothGroup] {
+        var groups: [SmoothGroup] = []
+
+        var top: [SmoothRow] = []
+        top.append(padClientRow(id: "summary") { summary })
+        top.append(SmoothRow(id: "search", version: "clients-search") {
+            V5SearchField(placeholder: "Имя, IP или MAC", text: $search, tint: accent)
+                .padding(.horizontal, 14)
+        })
+        groups.append(SmoothGroup(id: "cl.top", rows: top, spacing: 10, bottomSpacing: 10))
+
+        let card = SmoothCardStyle(corner: 18, padding: 4, tint: nil, horizontalInset: 14,
+                                   topSpacing: 0, bottomSpacing: 10, dividerLeading: 40,
+                                   showsDividers: true, rowSpacing: 0)
+
+        // Клиенты AdGuard Home
+        var onlineRows: [SmoothRow] = []
+        if client.onlineDevices.isEmpty {
+            onlineRows.append(SmoothRow(id: "empty") { self.emptyRow("Список пуст: AdGuard Home не отдал клиентов или ещё грузит.") })
+        } else if onlineDevices.isEmpty {
+            onlineRows.append(SmoothRow(id: "none", version: "q|\(search)") { self.emptyRow("По запросу «\(self.search)» никого нет.") })
+        } else {
+            for dev in onlineDevices {
+                onlineRows.append(SmoothRow(id: "agh.\(dev.id)", version: "\(self.client.onlineName(for: dev))|\(dev.ip)|\(dev.state)") {
+                    self.onlineClientRow(dev)
+                })
+            }
+        }
+        groups.append(SmoothGroup(id: "cl.online.head",
+                                  rows: [padClientRow(id: "header") { V5GroupHeader(title: "Клиенты AdGuard Home", tint: accent) }],
+                                  spacing: 0, bottomSpacing: 6))
+        groups.append(SmoothGroup(id: "cl.online.card", rows: onlineRows, card: card))
+
+        // С улицы (XHTTP / WS)
+        var streetRows: [SmoothRow] = []
+        streetRows.append(SmoothRow(id: "cfip") { self.streetCFIPRow })
+        if client.streetClients.isEmpty {
+            streetRows.append(SmoothRow(id: "empty") { self.emptyRow("Роутер не отдал список клиентов с улицы.") })
+        } else if streetClients.isEmpty {
+            streetRows.append(SmoothRow(id: "none", version: "q|\(search)") { self.emptyRow("По запросу «\(self.search)» никого нет.") })
+        } else {
+            for item in streetClients {
+                streetRows.append(SmoothRow(id: "street.\(item.id)", version: "\(item.isOnline)|\(item.name)|\(item.lastSeenLabel)|\(item.domains_count ?? 0)") {
+                    self.streetClientRow(item)
+                })
+            }
+        }
+        groups.append(SmoothGroup(id: "cl.street.head",
+                                  rows: [padClientRow(id: "header") { V5GroupHeader(title: "С улицы (XHTTP / WS)", tint: accent) }],
+                                  spacing: 0, bottomSpacing: 6))
+        groups.append(SmoothGroup(id: "cl.street.card", rows: streetRows, card: card))
+
+        // Устройства сети
+        var routerRows: [SmoothRow] = []
+        if tools.devices.isEmpty {
+            routerRows.append(SmoothRow(id: "empty") { self.emptyRow("Роутер не отдал устройства (или список ещё грузится).") })
+        } else if routerDevices.isEmpty {
+            routerRows.append(SmoothRow(id: "none", version: "q|\(search)") { self.emptyRow("По запросу «\(self.search)» никого нет.") })
+        } else {
+            for dev in Array(routerDevices.prefix(8)) {
+                routerRows.append(SmoothRow(id: "router.\(dev.id)", version: "\(dev.online)|\(dev.paused)|\(dev.shownName)|\(dev.ip)|\(dev.band)|\(dev.wired)") {
+                    self.routerDeviceRow(dev)
+                })
+            }
+            routerRows.append(SmoothRow(id: "allRouter", version: "\(self.tools.devices.count)") { self.allRouterRow })
+        }
+        groups.append(SmoothGroup(id: "cl.router.head",
+                                  rows: [padClientRow(id: "header") { V5GroupHeader(title: "Устройства сети", tint: accent) }],
+                                  spacing: 0, bottomSpacing: 6))
+        groups.append(SmoothGroup(id: "cl.router.card", rows: routerRows, card: card))
+
+        groups.append(SmoothGroup(id: "cl.footer", rows: [
+            padClientRow(id: "footer") {
+                Text("Тап по устройству AdGuard Home открывает журнал этого устройства. Клиенты «с улицы» — это вход через Cloudflare-туннель (XHTTP / WS).")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 2)
+            }
+        ], spacing: 0, bottomSpacing: 26))
+
+        return groups
+    }
+
+    private func padClientRow<Content: View>(id: String, @ViewBuilder content: @escaping () -> Content) -> SmoothRow {
+        SmoothRow(id: id) {
+            content().padding(.horizontal, 14)
+        }
+    }
+
+    private func onlineClientRow(_ dev: OnlineDevice) -> some View {
+        Button {
+            Haptics.tap()
+            sheet = .agh(dev)
+        } label: {
+            row(icon: "desktopcomputer",
+                tint: .green,
+                title: client.onlineName(for: dev),
+                subtitle: "\(dev.ip) · \(dev.mac)",
+                value: dev.state.isEmpty ? "онлайн" : dev.state,
+                valueTint: .green)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var streetCFIPRow: some View {
+        Button {
+            Haptics.tap()
+            sheet = .cfIP
+        } label: {
+            row(icon: "speedometer",
+                tint: Color(red: 0.16, green: 0.60, blue: 0.96),
+                title: "Проверка Cloudflare IP",
+                subtitle: "Пинг с iPhone до четырёх адресов и копия vless://",
+                value: nil,
+                valueTint: .secondary)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func streetClientRow(_ item: StreetClient) -> some View {
+        Button {
+            Haptics.tap()
+            sheet = .street(item)
+        } label: {
+            row(icon: "antenna.radiowaves.left.and.right",
+                tint: item.isOnline ? .green : .secondary,
+                title: item.name,
+                subtitle: "\(item.protocolLabel) · порт \(item.port ?? 0) · \(item.lastSeenLabel)",
+                value: "\(item.domains_count ?? 0) дом.",
+                valueTint: .blue)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func routerDeviceRow(_ dev: RouterDevice) -> some View {
+        Button {
+            Haptics.tap()
+            sheet = .router(dev)
+        } label: {
+            row(icon: dev.wired ? "cable.connector" : "wifi",
+                tint: dev.online ? .teal : .secondary,
+                title: dev.shownName,
+                subtitle: "\(dev.ip) · \(dev.band.isEmpty ? (dev.wired ? "кабель" : "Wi-Fi") : dev.band)",
+                value: dev.paused ? "пауза" : (dev.online ? "онлайн" : "офлайн"),
+                valueTint: dev.paused ? .orange : (dev.online ? .green : .secondary))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var allRouterRow: some View {
+        Button {
+            Haptics.tap()
+            sheet = .allRouter
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "square.grid.2x2")
+                    .font(.system(size: 11, weight: .semibold))
+                Text("Все устройства роутера")
+                    .font(.system(size: 12, weight: .semibold))
+                Spacer(minLength: 4)
+                Text("\(tools.devices.count)")
+                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .foregroundStyle(accent)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 10)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     // MARK: - Сводка
@@ -406,7 +569,7 @@ struct V5ClientDetailSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 12) {
                     headerCard
                     infoCard
@@ -538,7 +701,7 @@ struct V5RouterDeviceSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 12) {
                     headerCard
                     infoCard
@@ -726,7 +889,7 @@ struct V5StreetClientSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 12) {
                     headerCard
                     domainsCard

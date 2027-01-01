@@ -37,7 +37,7 @@ struct V5ExtensionsView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
                     memoryCard
                     hintCard

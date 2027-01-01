@@ -45,7 +45,7 @@ struct V5SecurityView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 10) {
                     statusCard
                     tokenCard

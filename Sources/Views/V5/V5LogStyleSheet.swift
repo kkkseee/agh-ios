@@ -142,7 +142,7 @@ struct V5LogStyleSheet: View {
     var body: some View {
         VStack(spacing: 10) {
             header
-            ScrollView {
+            NativeScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     if filteredSections.isEmpty {
                         Text("Ничего не найдено")

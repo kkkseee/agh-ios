@@ -18,7 +18,7 @@ struct NetworkSpeedView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 12) {
                     tiles
                     chartCard
@@ -165,7 +165,7 @@ struct NetCheckView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 12) {
                     servicesCard
                     leakCard
@@ -294,7 +294,7 @@ struct PortsAuditView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 LazyVStack(spacing: 10) {
                     summary
                     ForEach(hosts) { host in

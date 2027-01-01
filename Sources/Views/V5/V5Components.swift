@@ -510,7 +510,7 @@ struct V5TempAllowSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 10) {
                     TempAllowListCard()
                     Text("Разрешение снимается само: домен снова блокируется, когда время выйдет.")

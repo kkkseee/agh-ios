@@ -27,7 +27,7 @@ struct DashboardView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 14) {
                     if let err = client.lastError {
                         glassBanner(text: err, color: .red, icon: "exclamationmark.triangle.fill")

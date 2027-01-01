@@ -85,7 +85,7 @@ struct V5AppleseumView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 10) {
                     statusCard
                     toggleCard

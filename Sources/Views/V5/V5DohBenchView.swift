@@ -80,7 +80,7 @@ struct V5DohBenchView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 10) {
                     controlCard
                     if tested { sortPicker }

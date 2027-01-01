@@ -67,7 +67,7 @@ struct DeviceManagerView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 LazyVStack(spacing: 10) {
                     summary
                     ForEach(visible) { device in
@@ -232,7 +232,7 @@ struct DeviceDetailView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 LazyVStack(spacing: 12) {
                     header
                     quickTogglesCard

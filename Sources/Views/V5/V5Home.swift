@@ -99,36 +99,40 @@ struct HomeV5View: View {
 
     // MARK: - Содержимое
 
-    private var content: some View {
-        ScrollView {
-            // v6.38: карточки «Дома» лениво — экран строится быстрее, прокрутка плавнее.
-            LazyVStack(spacing: 12) {
-                if let err = client.lastError {
-                    banner(err)
-                }
+    // MARK: - v6.39: «Дом» на нативном UIKit-списке (как «Журнал»)
 
-                titleRow
-                heroCard
-                quickGrid
-                calmRow
-                nowStrip
-                nowCard
-
-                // v5.1: статус роутера целиком (RAM, Swap, CPU, uptime, службы,
-                // ПК и туннель) — тем же источником, что классический «Роутер».
-                V5RouterStatusCard { sheet = .routerClassic }
-
-                RouterHealthCard()
-                TravelModeCard()
-                ProxyDoctorCard()
-
-                allStatsButton
-            }
-            .padding(.horizontal, 14)
-            .padding(.bottom, 22)
+    /// Каждая карточка «Дома» — строка нативного `UITableView`
+    /// (`SmoothListHost`): ячейки переиспользуются, высоты кэшируются,
+    /// прокрутка — системный `UIScrollView` на 120 Гц.
+    private var homeGroups: [SmoothGroup] {
+        var rows: [SmoothRow] = []
+        if let err = client.lastError {
+            rows.append(homeRow(id: "banner") { banner(err) })
         }
-        .miniPlayerInset()
-        .softTopScrollEdgeEffect()
+        rows.append(homeRow(id: "title") { titleRow })
+        rows.append(homeRow(id: "hero") { heroCard })
+        rows.append(homeRow(id: "quick") { quickGrid })
+        rows.append(homeRow(id: "calm") { calmRow })
+        rows.append(homeRow(id: "strip") { nowStrip })
+        rows.append(homeRow(id: "now") { nowCard })
+        // v5.1: статус роутера целиком (RAM, Swap, CPU, uptime, службы,
+        // ПК и туннель) — тем же источником, что классический «Роутер».
+        rows.append(homeRow(id: "routerStatus") { V5RouterStatusCard { sheet = .routerClassic } })
+        rows.append(homeRow(id: "health") { RouterHealthCard() })
+        rows.append(homeRow(id: "travel") { TravelModeCard() })
+        rows.append(homeRow(id: "doctor") { ProxyDoctorCard() })
+        rows.append(homeRow(id: "stats") { allStatsButton })
+        return [SmoothGroup(id: "home", rows: rows, spacing: 12, bottomSpacing: 22)]
+    }
+
+    private func homeRow<Content: View>(id: String, @ViewBuilder content: @escaping () -> Content) -> SmoothRow {
+        SmoothRow(id: id) {
+            content().padding(.horizontal, 14)
+        }
+    }
+
+    private var content: some View {
+        SmoothListHost(groups: homeGroups)
         .refreshable { await refresh() }
         .task {
             // v6.17: независимые стартовые загрузки — параллельно.

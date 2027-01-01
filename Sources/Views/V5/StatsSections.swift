@@ -290,7 +290,7 @@ struct StatsV5View: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 DashboardStatsSection(onOpenDeviceLog: { ip, name in
                     client.openLiveLog(forIP: ip, name: name)
                     // Фильтр `logClientFilterIP` читает старый журнал Flint 4 —

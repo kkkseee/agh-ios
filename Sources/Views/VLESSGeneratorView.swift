@@ -47,7 +47,7 @@ struct VLESSLinkSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 12) {
                     headCard
                     qrCard

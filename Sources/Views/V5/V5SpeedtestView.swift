@@ -49,7 +49,7 @@ struct V5SpeedtestView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 10) {
                     controlCard
                     HStack(alignment: .top, spacing: 8) {

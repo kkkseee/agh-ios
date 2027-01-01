@@ -522,7 +522,7 @@ struct V5LogDeviceSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 LazyVStack(spacing: 10) {
                     headCard
                     detailsCard

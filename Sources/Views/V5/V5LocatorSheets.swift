@@ -51,7 +51,7 @@ struct V5LocatorMemberSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 10) {
                     if let member {
                         headerCard(member)
@@ -680,7 +680,7 @@ struct V5LocatorAddMemberSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 10) {
                     if let created, let url = created.configUrl, !url.isEmpty {
                         resultCard(created, url: url)
@@ -897,7 +897,7 @@ struct V5LocatorAddPlaceSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 10) {
                     pickerCard
                     formCard
@@ -1189,7 +1189,7 @@ struct V5LocatorSubscriptionSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 10) {
                     formCard
                 }
@@ -1502,7 +1502,7 @@ struct V5LocatorOwnTracksSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 10) {
                     VStack(alignment: .leading, spacing: 9) {
                         ToolSectionHeader(title: "Настройка телефона", icon: "qrcode", tint: accent)
@@ -1586,7 +1586,7 @@ struct V5LocatorEditMemberSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 10) {
                     formCard
                     hintCard

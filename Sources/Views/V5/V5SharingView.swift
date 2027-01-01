@@ -39,7 +39,7 @@ struct V5SharingView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 10) {
                     picker
                     if tab == .links { linksSection } else { sftpSection }

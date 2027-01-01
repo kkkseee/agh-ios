@@ -19,7 +19,7 @@ struct EqualizerView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     Toggle(isOn: $eq.enabled) {
                         VStack(alignment: .leading, spacing: 1) {

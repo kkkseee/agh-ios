@@ -19,7 +19,7 @@ struct TailscaleView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 12) {
                     headerCard
                     if !pending.isEmpty { pendingCard }
@@ -468,7 +468,7 @@ private struct AuthKeySheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 12) {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 8) {

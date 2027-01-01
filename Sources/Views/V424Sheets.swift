@@ -246,7 +246,7 @@ struct TravelModeSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 12) {
                     TravelModeCard()
                         .environmentObject(tools)
@@ -328,7 +328,7 @@ struct DoctorSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 12) {
                     ProxyDoctorCard()
                         .environmentObject(tools)

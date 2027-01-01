@@ -42,7 +42,7 @@ struct V5TVRemoteView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 LazyVStack(spacing: 10) {
                     headerCard
                     if devices.isEmpty {

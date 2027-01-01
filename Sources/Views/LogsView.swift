@@ -158,7 +158,7 @@ struct LogsView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
             }
-            ScrollView {
+            NativeScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     let lines = logLines
                     if lines.isEmpty {

@@ -15,7 +15,7 @@ struct V5TravelCardSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 10) {
                     TravelModeCard()
                     Text("Режим отъезда держит дом закрытым, пока вас нет: новые устройства попадают в карантин, разрешённые — пускаются по MAC, а ПК можно погасить отдельно. Та же карточка стоит на «Доме».")
@@ -48,7 +48,7 @@ struct V5DoctorCardSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 10) {
                     ProxyDoctorCard()
                     Text("Авто-доктор раз в 5 минут проверяет туннель Cloudflare и группы OpenClash: если вход с улицы перестал отвечать, он поднимает туннель сам. История 24 часов и число рестартов — в этой карточке.")

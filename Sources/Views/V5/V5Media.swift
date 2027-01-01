@@ -21,124 +21,7 @@ struct MediaV5View: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                LazyVStack(spacing: 10) {
-                    HStack(spacing: 8) {
-                        Text("Медиа")
-                            .font(.system(size: 20, weight: .bold))
-                        Spacer(minLength: 0)
-                        if player.current != nil {
-                            Button {
-                                Haptics.tap()
-                                sheet = .player
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "play.circle.fill")
-                                        .font(.system(size: 12, weight: .semibold))
-                                    Text("Плеер")
-                                        .font(.system(size: 11, weight: .semibold))
-                                }
-                                .foregroundStyle(accent)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-
-                    Text("Библиотека на SSD роутера, Navidrome и загрузки — в одном месте.")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                    nowCard
-
-                    group("Библиотека") {
-                        V5HubRow(icon: "music.note.house.fill", title: "Музыка",
-                                 subtitle: "Navidrome: новинки, альбомы, избранное",
-                                 value: navidrome.isConfigured ? "\(navidrome.newest.count)" : "не подключён",
-                                 valueTint: navidrome.isConfigured ? accent : .orange,
-                                 tint: .pink) {
-                            sheet = .music
-                        }
-                        divider
-                        V5HubRow(icon: "externaldrive", title: "Файлы SSD",
-                                 subtitle: "Music, Movies, Cloud, backups",
-                                 value: tools.ssd?.freeGb.map { String(format: "%.0f ГБ свободно", $0) },
-                                 tint: .indigo) {
-                            sheet = .files
-                        }
-                        divider
-                        V5HubRow(icon: "person.2.badge.key", title: "Друзьям",
-                                 subtitle: "Ссылки на файлы и доступ к папкам SSD",
-                                 value: tools.fileLinks.isEmpty ? nil : "\(tools.fileLinks.count)",
-                                 tint: .cyan) {
-                            sheet = .sharing
-                        }
-                        divider
-                        V5HubRow(icon: "folder", title: "Локальные файлы (iPhone)",
-                                 subtitle: "Любые файлы и расширения: .conf, .yaml, .json, .log",
-                                 value: "\(localFiles.items.count)",
-                                 tint: .orange) {
-                            sheet = .localFiles
-                        }
-                        divider
-                        V5HubRow(icon: "arrow.down.circle", title: "Офлайн-кэш",
-                                 subtitle: "Сохранённое на iPhone без сети",
-                                 value: offlineValue, tint: .teal) {
-                            sheet = .offlineCache
-                        }
-                        divider
-                        V5HubRow(icon: "chart.bar.doc.horizontal", title: "Статистика прослушиваний",
-                                 subtitle: "Что играло чаще и дольше",
-                                 tint: .purple) {
-                            sheet = .musicStats
-                        }
-                    }
-
-                    group("Загрузки") {
-                        V5HubRow(icon: "arrow.down.to.line", title: "Загрузки",
-                                 subtitle: "qBittorrent: скорость, лимит, очистка",
-                                 value: tools.traffic?.downMbps.map { String(format: "%.1f Мбит/с", $0) },
-                                 tint: .green) {
-                            sheet = .downloads
-                        }
-                        divider
-                        V5HubRow(icon: "magnifyingglass", title: "Поиск раздач",
-                                 subtitle: "JacRed и магниты — сразу в загрузки",
-                                 tint: .purple) {
-                            sheet = .torrentSearch
-                        }
-                        divider
-                        V5HubRow(icon: "arrow.down.circle.fill", title: "Скачать видео по ссылке",
-                                 subtitle: "YouTube, VK, Rutube → SSD Movies / Music",
-                                 tint: .red) {
-                            sheet = .videoDownload
-                        }
-                    }
-
-                    group("Плеер") {
-                        V5HubRow(icon: "play.circle", title: "Полный плеер",
-                                 subtitle: player.current?.title ?? "Очередь, таймер сна, эквалайзер",
-                                 value: player.sleepText, tint: accent) {
-                            sheet = .player
-                        }
-                        divider
-                        V5HubRow(icon: "moon.zzz", title: "Таймер сна",
-                                 subtitle: "Остановить звук через N минут",
-                                 tint: .indigo) {
-                            sheet = .sleep
-                        }
-                    }
-
-                    Text("Плеер не исчезает: мини-бар остаётся над вкладками, как и раньше.")
-                        .font(.system(size: 9.5))
-                        .foregroundStyle(.tertiary)
-                        .padding(.top, 4)
-                }
-                .padding(.horizontal, 14)
-                .padding(.bottom, 22)
-            }
-            .miniPlayerInset()
-            .softTopScrollEdgeEffect()
+            SmoothListHost(groups: mediaGroups)
             .auroraNavigationBackground(accent: accent)
             .navigationTitle("Медиа")
             .navigationBarTitleDisplayMode(.inline)
@@ -159,6 +42,176 @@ struct MediaV5View: View {
                 }
             }
         }
+    }
+
+    // MARK: - v6.39: «Медиа» на нативном UIKit-списке (как «Журнал»)
+
+    private var mediaGroups: [SmoothGroup] {
+        let card = SmoothCardStyle(corner: 18, padding: 4, tint: nil, horizontalInset: 14,
+                                   topSpacing: 0, bottomSpacing: 10, dividerLeading: 40,
+                                   showsDividers: true, rowSpacing: 0)
+        var groups: [SmoothGroup] = []
+
+        var top: [SmoothRow] = []
+        top.append(mediaPadRow(id: "title", version: mediaTitleVersion) { mediaTitleRow })
+        top.append(mediaPadRow(id: "desc") { mediaDescRow })
+        if player.current != nil {
+            top.append(mediaPadRow(id: "now") { nowCard })
+        } else {
+            top.append(mediaPadRow(id: "now") { nowCard })
+        }
+        groups.append(SmoothGroup(id: "media.top", rows: top, spacing: 10, bottomSpacing: 10))
+
+        groups.append(SmoothGroup(id: "media.lib.head",
+                                  rows: [mediaPadRow(id: "header") { V5GroupHeader(title: "Библиотека", tint: accent) }],
+                                  spacing: 0, bottomSpacing: 6))
+        groups.append(SmoothGroup(id: "media.lib.card", rows: [
+            SmoothRow(id: "music", version: "\(navidrome.isConfigured)|\(navidrome.newest.count)") {
+                V5HubRow(icon: "music.note.house.fill", title: "Музыка",
+                         subtitle: "Navidrome: новинки, альбомы, избранное",
+                         value: self.navidrome.isConfigured ? "\(self.navidrome.newest.count)" : "не подключён",
+                         valueTint: self.navidrome.isConfigured ? self.accent : .orange,
+                         tint: .pink) {
+                    self.sheet = .music
+                }
+            },
+            SmoothRow(id: "ssd", version: self.tools.ssd?.freeGb.map { String(format: "%.0f", $0) } ?? "") {
+                V5HubRow(icon: "externaldrive", title: "Файлы SSD",
+                         subtitle: "Music, Movies, Cloud, backups",
+                         value: self.tools.ssd?.freeGb.map { String(format: "%.0f ГБ свободно", $0) },
+                         tint: .indigo) {
+                    self.sheet = .files
+                }
+            },
+            SmoothRow(id: "sharing", version: "\(self.tools.fileLinks.count)") {
+                V5HubRow(icon: "person.2.badge.key", title: "Друзьям",
+                         subtitle: "Ссылки на файлы и доступ к папкам SSD",
+                         value: self.tools.fileLinks.isEmpty ? nil : "\(self.tools.fileLinks.count)",
+                         tint: .cyan) {
+                    self.sheet = .sharing
+                }
+            },
+            SmoothRow(id: "local", version: "\(self.localFiles.items.count)") {
+                V5HubRow(icon: "folder", title: "Локальные файлы (iPhone)",
+                         subtitle: "Любые файлы и расширения: .conf, .yaml, .json, .log",
+                         value: "\(self.localFiles.items.count)",
+                         tint: .orange) {
+                    self.sheet = .localFiles
+                }
+            },
+            SmoothRow(id: "offline", version: self.offlineValue ?? "") {
+                V5HubRow(icon: "arrow.down.circle", title: "Офлайн-кэш",
+                         subtitle: "Сохранённое на iPhone без сети",
+                         value: self.offlineValue, tint: .teal) {
+                    self.sheet = .offlineCache
+                }
+            },
+            SmoothRow(id: "musicStats") {
+                V5HubRow(icon: "chart.bar.doc.horizontal", title: "Статистика прослушиваний",
+                         subtitle: "Что играло чаще и дольше",
+                         tint: .purple) {
+                    self.sheet = .musicStats
+                }
+            }
+        ], card: card))
+
+        groups.append(SmoothGroup(id: "media.dl.head",
+                                  rows: [mediaPadRow(id: "header") { V5GroupHeader(title: "Загрузки", tint: accent) }],
+                                  spacing: 0, bottomSpacing: 6))
+        groups.append(SmoothGroup(id: "media.dl.card", rows: [
+            SmoothRow(id: "downloads", version: self.tools.traffic?.downMbps.map { String(format: "%.1f", $0) } ?? "") {
+                V5HubRow(icon: "arrow.down.to.line", title: "Загрузки",
+                         subtitle: "qBittorrent: скорость, лимит, очистка",
+                         value: self.tools.traffic?.downMbps.map { String(format: "%.1f Мбит/с", $0) },
+                         tint: .green) {
+                    self.sheet = .downloads
+                }
+            },
+            SmoothRow(id: "search") {
+                V5HubRow(icon: "magnifyingglass", title: "Поиск раздач",
+                         subtitle: "JacRed и магниты — сразу в загрузки",
+                         tint: .purple) {
+                    self.sheet = .torrentSearch
+                }
+            },
+            SmoothRow(id: "video") {
+                V5HubRow(icon: "arrow.down.circle.fill", title: "Скачать видео по ссылке",
+                         subtitle: "YouTube, VK, Rutube → SSD Movies / Music",
+                         tint: .red) {
+                    self.sheet = .videoDownload
+                }
+            }
+        ], card: card))
+
+        groups.append(SmoothGroup(id: "media.player.head",
+                                  rows: [mediaPadRow(id: "header") { V5GroupHeader(title: "Плеер", tint: accent) }],
+                                  spacing: 0, bottomSpacing: 6))
+        groups.append(SmoothGroup(id: "media.player.card", rows: [
+            SmoothRow(id: "player", version: "\(self.player.current?.title ?? "")|\(self.player.sleepText ?? "")") {
+                V5HubRow(icon: "play.circle", title: "Полный плеер",
+                         subtitle: self.player.current?.title ?? "Очередь, таймер сна, эквалайзер",
+                         value: self.player.sleepText, tint: self.accent) {
+                    self.sheet = .player
+                }
+            },
+            SmoothRow(id: "sleep") {
+                V5HubRow(icon: "moon.zzz", title: "Таймер сна",
+                         subtitle: "Остановить звук через N минут",
+                         tint: .indigo) {
+                    self.sheet = .sleep
+                }
+            }
+        ], card: card))
+
+        groups.append(SmoothGroup(id: "media.footer", rows: [
+            mediaPadRow(id: "footer") {
+                Text("Плеер не исчезает: мини-бар остаётся над вкладками, как и раньше.")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.tertiary)
+                    .padding(.top, 4)
+            }
+        ], spacing: 0, bottomSpacing: 22))
+        return groups
+    }
+
+    private func mediaPadRow<Content: View>(id: String, version: String = "", @ViewBuilder content: @escaping () -> Content) -> SmoothRow {
+        SmoothRow(id: id, version: version) {
+            content().padding(.horizontal, 14)
+        }
+    }
+
+    private var mediaTitleVersion: String {
+        (player.current == nil ? "0" : "1") + "|\(accent.hashValue)"
+    }
+
+    private var mediaTitleRow: some View {
+        HStack(spacing: 8) {
+            Text("Медиа")
+                .font(.system(size: 20, weight: .bold))
+            Spacer(minLength: 0)
+            if player.current != nil {
+                Button {
+                    Haptics.tap()
+                    sheet = .player
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "play.circle.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("Плеер")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundStyle(accent)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private var mediaDescRow: some View {
+        Text("Библиотека на SSD роутера, Navidrome и загрузки — в одном месте.")
+            .font(.system(size: 10.5))
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: - Сейчас играет

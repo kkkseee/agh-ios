@@ -24,7 +24,7 @@ struct PCControlView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 12) {
                     statusCard
                     rescueCard
@@ -824,7 +824,7 @@ struct ConnectionsRadarView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 8) {
                     totals
                     ForEach(rows) { row in

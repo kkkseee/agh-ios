@@ -19,7 +19,7 @@ struct V5Metrics24View: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 12) {
                     MetricsHistoryCard()
                     cpuCard
@@ -162,7 +162,7 @@ struct V5ConnectionView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 12) {
                     stateCard
                     addressCard

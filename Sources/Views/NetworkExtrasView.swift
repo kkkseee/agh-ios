@@ -17,7 +17,7 @@ struct NetworkExtrasView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 12) {
                     cablesCard
                     macCard

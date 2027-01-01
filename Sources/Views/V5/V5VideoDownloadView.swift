@@ -30,7 +30,7 @@ struct V5VideoDownloadView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 10) {
                     linkCard
                     if let info = tools.videoInfo, info.ok != false, info.title?.isEmpty == false {

@@ -20,7 +20,7 @@ struct ServiceRoutingView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 12) {
                     explainCard
                     groupsSection

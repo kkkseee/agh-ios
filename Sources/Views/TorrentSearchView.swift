@@ -74,7 +74,7 @@ struct TorrentSearchPanel: View {
             if embedded {
                 content
             } else {
-                ScrollView { content }
+                NativeScrollView { content }
             }
         }
         .scrollDismissesKeyboard(.immediately)

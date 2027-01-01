@@ -38,7 +38,7 @@ struct DiagnosticsView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 12) {
                     versionCard
                     settingsCard

@@ -9,7 +9,7 @@ struct NextDNSDashboardView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 16) {
                     header
 

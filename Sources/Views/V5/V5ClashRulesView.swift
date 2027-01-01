@@ -96,7 +96,7 @@ struct V5ClashRulesView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 10) {
                     infoCard
                     if all == nil, !tools.isLoadingAllClashRules, let err = tools.lastError, !err.isEmpty {
@@ -964,7 +964,7 @@ private struct ClashProviderPreviewSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 10) {
                     headerCard
                     if loading {
@@ -1152,7 +1152,7 @@ private struct ClashAddProviderSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 10) {
                     formCard
                     HStack(alignment: .top, spacing: 6) {
@@ -1384,7 +1384,7 @@ private struct ClashRuleFormSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 10) {
                     formCard
                     noteCard
@@ -1796,7 +1796,7 @@ private struct ClashGroupCreateSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 10) {
                     nameAndTypeCard
                     membersCard

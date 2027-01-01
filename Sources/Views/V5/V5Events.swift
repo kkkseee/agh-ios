@@ -218,7 +218,7 @@ struct EventsTimelineView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if tools.isLoadingEvents && tools.events.isEmpty {
                         loadingCard
@@ -607,7 +607,7 @@ struct EventDetailSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     header
                     infoCard

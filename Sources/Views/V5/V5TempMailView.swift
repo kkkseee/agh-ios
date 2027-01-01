@@ -24,7 +24,7 @@ struct V5TempMailView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 10) {
                     controlCard
                     filterRow
@@ -368,7 +368,7 @@ struct TempMailMessagesSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 10) {
                     HStack(spacing: 8) {
                         VStack(alignment: .leading, spacing: 1) {
@@ -564,7 +564,7 @@ struct TempMailMessageDetailView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     if tools.isLoadingTempMailMessage && loaded == nil {
                         ProgressView().frame(maxWidth: .infinity).padding(.vertical, 30)

@@ -16,7 +16,7 @@ struct TempHistoryView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 VStack(spacing: 12) {
                     HStack(spacing: 8) {
                         StatTile(title: "Роутер", value: tools.tempPoints.last?.router.map { String(format: "%.1f°C", $0) } ?? "—",
@@ -104,7 +104,7 @@ struct BackupsView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 LazyVStack(spacing: 10) {
                     actionCard
                     ForEach(tools.backups) { item in
@@ -256,7 +256,7 @@ struct BlocklistsView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
+            NativeScrollView {
                 LazyVStack(spacing: 10) {
                     header
                     checkCard
