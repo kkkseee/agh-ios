@@ -509,14 +509,18 @@ final class NativeRowCell: UITableViewCell {
             let textStart = pad + config.hPad
                 + (config.icon != nil ? Self.iconSide + config.iconSpacing : 0)
             dividerLeading.constant = textStart
-            dividerTrailing.constant = -(pad + config.hPad)
+            // dividerTrailing: `cardView.trailing == dividerView.trailing + inset`
+            // (первый item — внешний cardView), поэтому inset со знаком «+».
+            dividerTrailing.constant = pad + config.hPad
         }
 
         // Вертикаль: собственный vPad с обеих сторон (симметрично) + отступ
         // карточки у первой строки сверху и у последней снизу + шаг между
         // строками `rowSpacing` (у строки с разделителем сверху ещё волосок).
         contentLeading.constant = pad + config.hPad
-        contentTrailing.constant = -(pad + config.hPad)
+        // contentTrailing: `cardView.trailing == contentStack.trailing + inset`
+        // (первый item — внешний cardView), поэтому inset со знаком «+».
+        contentTrailing.constant = pad + config.hPad
         if isCard {
             contentTop.constant = config.vPad
                 + (first ? pad : rowGap)
