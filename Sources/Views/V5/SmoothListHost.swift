@@ -212,6 +212,10 @@ struct SmoothListHost: UIViewRepresentable {
         bottomExtra + (player.current == nil ? 0 : 86)
     }
 
+    /// Значения окружения для координатора (сами свойства — `private`).
+    var refreshValue: RefreshAction? { refreshAction }
+    var colorSchemeValue: ColorScheme { colorScheme }
+
     var environmentSnapshot: SmoothHostEnvironment {
         SmoothHostEnvironment(client: client, nextdns: nextdns, router: router,
                               tools: tools, theme: theme, route: route,
@@ -287,8 +291,8 @@ final class SmoothListCoordinator: NSObject, UITableViewDataSource, UITableViewD
         tableView = tv
 
         env = host.environmentSnapshot
-        refreshAction = host.refreshAction
-        lastColorScheme = host.colorScheme
+        refreshAction = host.refreshValue
+        lastColorScheme = host.colorSchemeValue
         lastScrollToken = host.scrollToken
         applyBottomExtra(host.effectiveBottomExtra, on: tv)
         apply(groups: host.groups, initial: true)
@@ -299,12 +303,12 @@ final class SmoothListCoordinator: NSObject, UITableViewDataSource, UITableViewD
 
     func updateTableView(host: SmoothListHost) {
         env = host.environmentSnapshot
-        refreshAction = host.refreshAction
+        refreshAction = host.refreshValue
         if let tv = tableView {
             applyBottomExtra(host.effectiveBottomExtra, on: tv)
         }
-        let schemeChanged = lastColorScheme != host.colorScheme
-        lastColorScheme = host.colorScheme
+        let schemeChanged = lastColorScheme != host.colorSchemeValue
+        lastColorScheme = host.colorSchemeValue
         apply(groups: host.groups, initial: false, forceVisible: schemeChanged)
         if host.scrollToken != lastScrollToken {
             lastScrollToken = host.scrollToken
