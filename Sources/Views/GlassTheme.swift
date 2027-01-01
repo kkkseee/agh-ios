@@ -137,6 +137,12 @@ enum GlassFill {
         guard let tint else { return opaque(base) }
         return blend(base, tint, fraction: active ? 0.24 : 0.08, scheme: scheme)
     }
+
+    /// Тонкий «стеклянный» контур карточки — один стиль на всё приложение:
+    /// те же числа, что в `NativePalette.border` (чистые UIKit-ячейки).
+    static func stroke(_ scheme: ColorScheme) -> Color {
+        scheme == .dark ? Color.white.opacity(0.20) : Color.black.opacity(0.08)
+    }
 }
 
 struct GlassCardModifier: ViewModifier {
@@ -155,14 +161,9 @@ struct GlassCardModifier: ViewModifier {
                 shape.fill(GlassFill.card(scheme, tint: tint))
             }
             .overlay {
-                shape.strokeBorder(
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.35), Color.primary.opacity(0.12)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    ),
-                    lineWidth: 1
-                )
+                // v6.41: тот же тонкий контур, что у карточек SmoothListHost
+                // (`GlassFill.stroke` == `NativePalette.border`) — один стиль на всё приложение.
+                shape.strokeBorder(GlassFill.stroke(scheme), lineWidth: 1)
             }
             // v6.40: .shadow(color:..., radius: 8) убран совсем: CoreAnimation на
             // 120 Гц делал offscreen-пасс на каждой карточке. Глубину даёт контур.

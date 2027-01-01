@@ -232,7 +232,7 @@ struct MoreV5View: View {
                                   rows: rows,
                                   card: SmoothCardStyle(corner: 18, padding: 4, tint: nil,
                                                         horizontalInset: 14, topSpacing: 0,
-                                                        bottomSpacing: 10, dividerLeading: 40),
+                                                        bottomSpacing: 10, dividerLeading: 53),
                                   spacing: 0))
     }
 
@@ -274,7 +274,7 @@ struct MoreV5View: View {
         case .toggle(let binding):
             var cfg = NativeRowConfig(icon: entry.icon, iconTint: nativeColor(entry.tint), title: entry.title)
             cfg.subtitle = entry.subtitle
-            cfg.vPad = 7
+            cfg.vPad = 8
             cfg.toggle = NativeRowToggle(isOn: binding.wrappedValue, tint: nativeColor(accent)) { newValue in
                 binding.wrappedValue = newValue
             }
@@ -370,7 +370,7 @@ struct MoreV5View: View {
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
-        .padding(.horizontal, 11)
+        .padding(.horizontal, 12)
         .padding(.vertical, 8)
     }
 

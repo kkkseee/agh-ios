@@ -120,7 +120,7 @@ struct V5FiltersView: View {
     private var filterGroups: [SmoothGroup] {
         func card(_ tint: Color) -> SmoothCardStyle {
             SmoothCardStyle(corner: 18, padding: 12, tint: tint, horizontalInset: 14,
-                            topSpacing: 0, bottomSpacing: 10, dividerLeading: 40,
+                            topSpacing: 0, bottomSpacing: 10, dividerLeading: 53,
                             showsDividers: false, rowSpacing: 9)
         }
 

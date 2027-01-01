@@ -65,6 +65,17 @@ struct SmoothRow: Identifiable {
 }
 
 /// Стиль стеклянной карточки, внутри которой лежат несколько строк-ячеек.
+///
+/// Геометрия (одна на все 6 вкладок, v6.41):
+///  * `padding` — внутренний отступ карточки: по горизонтали к контенту строки,
+///    а также сверху у первой и снизу у последней строки (у строк, у которых
+///    нет своего вертикального отступа, например заголовков «Фильтров»);
+///  * `rowSpacing` — шаг между строками внутри карточки (над каждой строкой,
+///    кроме первой);
+///  * `dividerLeading` / `dividerTrailing` — отступы разделителя-волоска от
+///    левого/правого края карточки сверх `padding`. По умолчанию волосок
+///    начинается ровно по началу текста строки с иконкой 29×29 (`12 + 29 + 12`)
+///    и заканчивается по внутреннему отступу контента (`12`).
 struct SmoothCardStyle {
     var corner: CGFloat = 18
     var padding: CGFloat = 4
@@ -72,7 +83,9 @@ struct SmoothCardStyle {
     var horizontalInset: CGFloat = 14
     var topSpacing: CGFloat = 0
     var bottomSpacing: CGFloat = 10
-    var dividerLeading: CGFloat = 40
+    var dividerLeading: CGFloat = 53
+    /// Отступ разделителя от правого края карточки (сверх `padding`).
+    var dividerTrailing: CGFloat = 12
     /// Разделители-волоски между строками карточки (как в «Другом»).
     var showsDividers: Bool = true
     /// Вертикальный шаг между строками внутри карточки (как `VStack(spacing:)`).
@@ -155,32 +168,51 @@ struct SmoothCardCellView<Content: View>: View {
             topTrailingRadius: first ? style.corner : 0,
             style: .continuous
         )
+        let fill = GlassFill.card(scheme, tint: style.tint)
+        let showsDivider = divider && style.showsDividers
         VStack(spacing: 0) {
-            if divider && style.showsDividers {
+            if showsDivider {
                 Divider()
                     .opacity(0.28)
-                    .padding(.leading, style.dividerLeading)
-                    .padding(.horizontal, style.padding)
+                    .padding(.leading, style.padding + style.dividerLeading)
+                    .padding(.trailing, style.padding + style.dividerTrailing)
             }
             content
                 .padding(.horizontal, style.padding)
-                .padding(.top, first ? 0 : style.rowSpacing)
+                // v6.41: первая строка получает сверху внутренний отступ карточки,
+                // последняя — такой же снизу (раньше у первой было 0 — заголовки
+                // «Фильтров» сплющивались в тонкую полоску), между строками — rowSpacing.
+                .padding(.top, first ? style.padding : style.rowSpacing)
+                .padding(.bottom, last ? style.padding : 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             // v6.40: одна непрозрачная заливка (tint уже внутри цвета) — без белого
             // градиентного слоя и без тени: GPU не смешивает 4–5 альфа-слоёв на пиксель.
-            shape.fill(GlassFill.card(scheme, tint: style.tint))
+            shape.fill(fill)
         }
+        // v6.41: контур — один стиль на всё приложение (`GlassFill.stroke` == `NativePalette.border`).
+        // strokeBorder рисует замкнутый периметр; у средних строк горизонтальные
+        // стороны закрываются полосками цвета заливки, т.к. рамка карточки — только
+        // по внешнему периметру (первая: верх+бока, средние: бока, последняя: низ+бока).
         .overlay {
-            shape.strokeBorder(
-                LinearGradient(
-                    colors: [Color.white.opacity(0.35), Color.primary.opacity(0.12)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                ),
-                lineWidth: 1
-            )
+            shape.strokeBorder(GlassFill.stroke(scheme), lineWidth: 1)
+        }
+        .overlay(alignment: .top) {
+            if !first {
+                Rectangle()
+                    .fill(fill)
+                    .frame(height: 1.5)
+                    .padding(.horizontal, 1)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if !last {
+                Rectangle()
+                    .fill(fill)
+                    .frame(height: 1.5)
+                    .padding(.horizontal, 1)
+            }
         }
         .padding(.horizontal, style.horizontalInset)
         .padding(.top, first ? style.topSpacing : 0)
@@ -545,7 +577,9 @@ final class SmoothListCoordinator: NSObject, UITableViewDataSource, UITableViewD
                                  first: item.first,
                                  last: item.last,
                                  divider: item.divider,
-                                 scheme: env.colorScheme)
+                                 scheme: env.colorScheme,
+                                 topPad: item.topPadding,
+                                 bottomPad: item.bottomPadding)
             cell.backgroundColor = .clear
             cell.contentView.backgroundColor = .clear
             cell.layer.shouldRasterize = false

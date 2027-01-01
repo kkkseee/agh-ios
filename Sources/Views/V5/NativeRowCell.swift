@@ -17,6 +17,24 @@ import UIKit
 //    готовыми `UILabel`/`UIImageView`/`UIButton`/`UISwitch`;
 //  * `layer.shouldRasterize = false`, фон ячейки прозрачный — сквозь внешние поля
 //    виден один растрированный `Aurora`.
+//
+// v6.41: геометрия карточки переписана целиком — одна модель отступов на все 6 вкладок:
+//
+//  * карточка нарезана на строки-ячейки; **рамка рисуется только по внешнему
+//    периметру карточки** (`outlineView` — тонкий border слоя с теми же
+//    `cornerRadius`/`cornerCurve`/`maskedCorners`, вынесенный за «открытые»
+//    стороны и обрезанный `masksToBounds`): первая строка — верх+бока, средние —
+//    только бока, последняя — низ+бока, одиночная — весь замкнутый контур.
+//    Никаких двойных горизонтальных рамок между строками;
+//  * разделитель-волосок — ровно `1 / displayScale` (1 пиксель), начинается по
+//    началу текста и заканчивается по внутреннему отступу контента;
+//  * вертикальные отступы: у первой строки сверху и у последней снизу —
+//    внутренний отступ карточки (`card.padding`), между строками —
+//    `card.rowSpacing`, плюс собственный `vPad` строки с обеих сторон
+//    (симметрично сверху и снизу);
+//  * шеврон/значение/переключатель/кнопки никогда не сжимаются и не выносятся
+//    за правый отступ: у текстового блока приоритет сжатия ниже, длинный
+//    заголовок/подзаголовок усекается многоточием.
 
 /// SwiftUI-цвет → UIKit-цвет (тот же оттенок и та же семантика, что в строках SwiftUI).
 @inline(__always) func nativeColor(_ color: Color) -> UIColor { UIColor(color) }
@@ -42,11 +60,21 @@ enum NativePalette {
         return tint.resolved(for: scheme).over(base: base, fraction: 0.10)
     }
 
-    /// Тонкий «стеклянный» контур карточки (вместо градиентной обводки SwiftUI).
+    /// Тонкий «стеклянный» контур карточки (один стиль на всё приложение —
+    /// им же рисует `GlassFill.stroke` в SwiftUI-карточках).
     static func border(_ scheme: ColorScheme) -> UIColor {
         scheme == .dark
             ? UIColor.white.withAlphaComponent(0.20)
             : UIColor.black.withAlphaComponent(0.08)
+    }
+
+    /// Разделитель-волосок между строками карточки: тот же тон, что у
+    /// `Divider().opacity(0.28)` в SwiftUI-строках (системный `separator` × 0.28).
+    static func divider(_ scheme: ColorScheme) -> UIColor {
+        let base = UIColor.separator.resolved(for: scheme)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        base.getRed(&r, green: &g, blue: &b, alpha: &a)
+        return UIColor(red: r, green: g, blue: b, alpha: a * 0.28)
     }
 
     /// Подсветка карточки при нажатии (вместо серого фона ячейки).
@@ -157,10 +185,10 @@ struct NativeRowConfig {
     var onTap: (() -> Void)? = nil
     var enabled: Bool = true
 
-    // Отступы внутри карточки (сверх `SmoothCardStyle.padding`).
-    var hPad: CGFloat = 11
-    var vPad: CGFloat = 9
-    var iconSpacing: CGFloat = 11
+    // Собственные отступы строки внутри карточки (сверх `SmoothCardStyle.padding`).
+    var hPad: CGFloat = 12
+    var vPad: CGFloat = 10
+    var iconSpacing: CGFloat = 12
     var trailingSpacing: CGFloat = 8
 
     init(icon: String? = nil,
@@ -175,9 +203,16 @@ struct NativeRowConfig {
 // MARK: - Ячейка
 
 final class NativeRowCell: UITableViewCell {
-    static let reuseID = "v640.native.row"
+    static let reuseID = "v641.native.row"
+
+    /// Размер иконки-квадрата слева (общий для всех строк приложения).
+    private static let iconSide: CGFloat = 29
 
     private let cardView = UIView()
+    /// Тонкий контур карточки: border подслоя с теми же скруглениями, что у
+    /// `cardView`, вынесенный за «открытые» стороны строки и обрезанный
+    /// `cardView.layer.masksToBounds`. Никаких `shadow`/`blur`/растра.
+    private let outlineView = UIView()
     private let dividerView = UIView()
 
     private let iconBox = UIView()
@@ -197,6 +232,7 @@ final class NativeRowCell: UITableViewCell {
     private let toggle = UISwitch()
     private let buttonsStack = UIStackView()
     private let trailingStack = UIStackView()
+    private let chevronView = UIImageView()
     private let contentStack = UIStackView()
 
     private var cardTop: NSLayoutConstraint!
@@ -204,17 +240,23 @@ final class NativeRowCell: UITableViewCell {
     private var cardLeading: NSLayoutConstraint!
     private var cardTrailing: NSLayoutConstraint!
     private var contentTop: NSLayoutConstraint!
-    private var contentTopDivider: NSLayoutConstraint!
     private var contentLeading: NSLayoutConstraint!
     private var contentTrailing: NSLayoutConstraint!
     private var contentBottom: NSLayoutConstraint!
-    private var dividerViewLeading: NSLayoutConstraint!
-    private var dividerViewTrailing: NSLayoutConstraint!
+    private var dividerLeading: NSLayoutConstraint!
+    private var dividerTrailing: NSLayoutConstraint!
+    private var dividerHeight: NSLayoutConstraint!
 
     private var config: NativeRowConfig?
     private var toggleHandler: ((Bool) -> Void)?
     private var normalCardColor: UIColor = .clear
     private var highlightColor: UIColor = .clear
+
+    // Состояние карточки для `layoutSubviews` (контур и разделитель).
+    private var isCard = false
+    private var isFirstRow = false
+    private var isLastRow = false
+    private var cardCorner: CGFloat = 18
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -230,7 +272,7 @@ final class NativeRowCell: UITableViewCell {
     private func build() {
         backgroundColor = .clear
         contentView.backgroundColor = .clear
-        selectionStyle = .default
+        selectionStyle = .none
         let selected = UIView()
         selected.backgroundColor = .clear
         selectedBackgroundView = selected
@@ -241,7 +283,7 @@ final class NativeRowCell: UITableViewCell {
         cardView.isOpaque = true
         cardView.layer.masksToBounds = true
         cardView.layer.cornerCurve = .continuous
-        cardView.layer.borderWidth = 1
+        cardView.layer.borderWidth = 0
         contentView.addSubview(cardView)
 
         cardTop = cardView.topAnchor.constraint(equalTo: contentView.topAnchor)
@@ -250,15 +292,26 @@ final class NativeRowCell: UITableViewCell {
         cardTrailing = cardView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor)
         NSLayoutConstraint.activate([cardTop, cardBottom, cardLeading, cardTrailing])
 
+        // Контур карточки (frame-based, раскладывается в layoutSubviews):
+        // только внешний периметр — без двойных линий между строками.
+        outlineView.backgroundColor = .clear
+        outlineView.isUserInteractionEnabled = false
+        outlineView.isOpaque = false
+        outlineView.layer.borderWidth = 1
+        outlineView.layer.cornerCurve = .continuous
+        outlineView.layer.masksToBounds = false
+        outlineView.layer.shouldRasterize = false
+        cardView.addSubview(outlineView)
+
         dividerView.translatesAutoresizingMaskIntoConstraints = false
-        dividerView.backgroundColor = UIColor.separator.withAlphaComponent(0.28)
+        dividerView.isOpaque = false
         cardView.addSubview(dividerView)
-        dividerViewLeading = dividerView.leadingAnchor.constraint(equalTo: cardView.leadingAnchor, constant: 44)
-        dividerViewTrailing = cardView.trailingAnchor.constraint(equalTo: dividerView.trailingAnchor, constant: -4)
+        dividerLeading = dividerView.leadingAnchor.constraint(equalTo: cardView.leadingAnchor)
+        dividerTrailing = cardView.trailingAnchor.constraint(equalTo: dividerView.trailingAnchor)
+        dividerHeight = dividerView.heightAnchor.constraint(equalToConstant: 1.0 / 3.0)
         NSLayoutConstraint.activate([
             dividerView.topAnchor.constraint(equalTo: cardView.topAnchor),
-            dividerViewLeading, dividerViewTrailing,
-            dividerView.heightAnchor.constraint(equalToConstant: max(0.5, 1.0 / UIScreen.main.scale))
+            dividerLeading, dividerTrailing, dividerHeight
         ])
 
         contentStack.axis = .horizontal
@@ -268,11 +321,9 @@ final class NativeRowCell: UITableViewCell {
         cardView.addSubview(contentStack)
 
         contentTop = contentStack.topAnchor.constraint(equalTo: cardView.topAnchor)
-        contentTopDivider = contentStack.topAnchor.constraint(equalTo: dividerView.bottomAnchor)
         contentLeading = contentStack.leadingAnchor.constraint(equalTo: cardView.leadingAnchor)
         contentTrailing = cardView.trailingAnchor.constraint(equalTo: contentStack.trailingAnchor)
         contentBottom = cardView.bottomAnchor.constraint(equalTo: contentStack.bottomAnchor)
-        contentTop.constant = 0
         NSLayoutConstraint.activate([contentTop, contentLeading, contentTrailing, contentBottom])
 
         // Иконка
@@ -284,25 +335,31 @@ final class NativeRowCell: UITableViewCell {
         iconView.contentMode = .center
         iconBox.addSubview(iconView)
         NSLayoutConstraint.activate([
-            iconBox.widthAnchor.constraint(equalToConstant: 29),
-            iconBox.heightAnchor.constraint(equalToConstant: 29),
+            iconBox.widthAnchor.constraint(equalToConstant: Self.iconSide),
+            iconBox.heightAnchor.constraint(equalToConstant: Self.iconSide),
             iconView.centerXAnchor.constraint(equalTo: iconBox.centerXAnchor),
             iconView.centerYAnchor.constraint(equalTo: iconBox.centerYAnchor)
         ])
 
-        // Тексты
+        // Тексты. Заголовок важнее подзаголовка: у подзаголовка сжатие ниже,
+        // поэтому длинный текст усекается многоточием, а не режется заголовок.
         titleLabel.numberOfLines = 1
         titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.setContentCompressionResistancePriority(UILayoutPriority(749), for: .horizontal)
+        titleLabel.setContentHuggingPriority(UILayoutPriority(753), for: .horizontal)
+        titleLabel.setContentCompressionResistancePriority(UILayoutPriority(753), for: .horizontal)
 
         subtitleLabel.numberOfLines = 1
         subtitleLabel.lineBreakMode = .byTruncatingTail
+        subtitleLabel.setContentHuggingPriority(UILayoutPriority(750), for: .horizontal)
+        subtitleLabel.setContentCompressionResistancePriority(UILayoutPriority(750), for: .horizontal)
 
         badgeLabel.numberOfLines = 1
         badgeLabel.font = .systemFont(ofSize: 8.5, weight: .bold)
         badgeLabel.translatesAutoresizingMaskIntoConstraints = false
         badgeBox.layer.masksToBounds = true
         badgeBox.translatesAutoresizingMaskIntoConstraints = false
+        badgeBox.setContentHuggingPriority(UILayoutPriority(752), for: .horizontal)
+        badgeBox.setContentCompressionResistancePriority(UILayoutPriority(752), for: .horizontal)
         badgeBox.addSubview(badgeLabel)
         NSLayoutConstraint.activate([
             badgeLabel.leadingAnchor.constraint(equalTo: badgeBox.leadingAnchor, constant: 4),
@@ -314,6 +371,8 @@ final class NativeRowCell: UITableViewCell {
         trailLabel.numberOfLines = 1
         trailLabel.lineBreakMode = .byTruncatingTail
         trailLabel.font = .monospacedDigitSystemFont(ofSize: 9, weight: .regular)
+        trailLabel.setContentHuggingPriority(UILayoutPriority(752), for: .horizontal)
+        trailLabel.setContentCompressionResistancePriority(UILayoutPriority(752), for: .horizontal)
 
         subtitleRow.axis = .horizontal
         subtitleRow.alignment = .center
@@ -327,9 +386,12 @@ final class NativeRowCell: UITableViewCell {
         textStack.spacing = 1
         textStack.addArrangedSubview(titleLabel)
         textStack.addArrangedSubview(subtitleRow)
+        // Текстовый блок тянется (hugging 250) и сжимается ПЕРВЫМ (CR 750):
+        // значение, шеврон, переключатель и кнопки остаются целиком.
         textStack.setContentHuggingPriority(UILayoutPriority(250), for: .horizontal)
+        textStack.setContentCompressionResistancePriority(UILayoutPriority(750), for: .horizontal)
 
-        // Распорка: толкает правую часть к краю.
+        // Распорка: толкает правую часть к краю и забирает всё свободное место.
         spacer.translatesAutoresizingMaskIntoConstraints = false
         spacer.setContentHuggingPriority(UILayoutPriority(1), for: .horizontal)
         spacer.setContentCompressionResistancePriority(UILayoutPriority(1), for: .horizontal)
@@ -337,30 +399,33 @@ final class NativeRowCell: UITableViewCell {
         // Правая часть
         valueLabel.numberOfLines = 1
         valueLabel.textAlignment = .right
+        valueLabel.lineBreakMode = .byTruncatingTail
         valueLabel.adjustsFontSizeToFitWidth = true
         valueLabel.minimumScaleFactor = 0.8
-        valueLabel.setContentHuggingPriority(UILayoutPriority(751), for: .horizontal)
-        valueLabel.setContentCompressionResistancePriority(UILayoutPriority(752), for: .horizontal)
+        valueLabel.setContentHuggingPriority(UILayoutPriority(757), for: .horizontal)
+        valueLabel.setContentCompressionResistancePriority(UILayoutPriority(757), for: .horizontal)
 
         accessoryIconView.contentMode = .center
-        accessoryIconView.setContentHuggingPriority(UILayoutPriority(751), for: .horizontal)
+        accessoryIconView.setContentHuggingPriority(UILayoutPriority(762), for: .horizontal)
+        accessoryIconView.setContentCompressionResistancePriority(UILayoutPriority(762), for: .horizontal)
 
         toggle.transform = CGAffineTransform(scaleX: 0.78, y: 0.78)
         toggle.addTarget(self, action: #selector(toggleChanged), for: .valueChanged)
-        toggle.setContentHuggingPriority(UILayoutPriority(751), for: .horizontal)
+        toggle.setContentHuggingPriority(UILayoutPriority(762), for: .horizontal)
+        toggle.setContentCompressionResistancePriority(UILayoutPriority(762), for: .horizontal)
 
         buttonsStack.axis = .horizontal
         buttonsStack.alignment = .center
         buttonsStack.spacing = 2
-        buttonsStack.setContentHuggingPriority(UILayoutPriority(751), for: .horizontal)
+        buttonsStack.setContentHuggingPriority(UILayoutPriority(762), for: .horizontal)
+        buttonsStack.setContentCompressionResistancePriority(UILayoutPriority(762), for: .horizontal)
 
-        let chevronView = UIImageView(image: UIImage(systemName: "chevron.right",
-                                                     withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold)))
+        chevronView.image = UIImage(systemName: "chevron.right",
+                                    withConfiguration: UIImage.SymbolConfiguration(pointSize: 10, weight: .semibold))
         chevronView.tintColor = UIColor.tertiaryLabel
         chevronView.contentMode = .center
-        chevronView.setContentHuggingPriority(UILayoutPriority(751), for: .horizontal)
-        chevronView.setContentCompressionResistancePriority(UILayoutPriority(751), for: .horizontal)
-        self.chevronView = chevronView
+        chevronView.setContentHuggingPriority(UILayoutPriority(762), for: .horizontal)
+        chevronView.setContentCompressionResistancePriority(UILayoutPriority(762), for: .horizontal)
 
         trailingStack.axis = .horizontal
         trailingStack.alignment = .center
@@ -370,15 +435,14 @@ final class NativeRowCell: UITableViewCell {
         trailingStack.addArrangedSubview(buttonsStack)
         trailingStack.addArrangedSubview(toggle)
         trailingStack.addArrangedSubview(chevronView)
-        trailingStack.setContentHuggingPriority(UILayoutPriority(751), for: .horizontal)
+        trailingStack.setContentHuggingPriority(UILayoutPriority(758), for: .horizontal)
+        trailingStack.setContentCompressionResistancePriority(UILayoutPriority(758), for: .horizontal)
 
         contentStack.addArrangedSubview(iconBox)
         contentStack.addArrangedSubview(textStack)
         contentStack.addArrangedSubview(spacer)
         contentStack.addArrangedSubview(trailingStack)
     }
-
-    private var chevronView: UIImageView!
 
     // MARK: Настройка строки
 
@@ -387,11 +451,18 @@ final class NativeRowCell: UITableViewCell {
                    first: Bool,
                    last: Bool,
                    divider: Bool,
-                   scheme: ColorScheme) {
+                   scheme: ColorScheme,
+                   topPad: CGFloat = 0,
+                   bottomPad: CGFloat = 0) {
         self.config = config
         let isCard = card != nil
         let pad = card?.padding ?? 0
         let hInset = card?.horizontalInset ?? 14
+        let rowGap = card?.rowSpacing ?? 0
+
+        self.isCard = isCard
+        self.isFirstRow = first
+        self.isLastRow = last
 
         cardTop.constant = first ? (card?.topSpacing ?? 0) : 0
         cardBottom.constant = -(last ? (card?.bottomSpacing ?? 0) : 0)
@@ -400,49 +471,61 @@ final class NativeRowCell: UITableViewCell {
 
         // Непрозрачная подложка-карточка: альфа-слоёв и блендинга внутри карточки нет.
         let tintUI = card?.tint.map { nativeColor($0).resolved(for: scheme) }
-        if isCard {
+        if let card {
             let bg = NativePalette.card(scheme, tint: tintUI)
             normalCardColor = bg
             highlightColor = NativePalette.highlightedCard(scheme, normal: bg)
             cardView.backgroundColor = bg
             cardView.isOpaque = true
-            cardView.layer.cornerRadius = card?.corner ?? 18
+            cardCorner = card.corner
+            cardView.layer.cornerRadius = card.corner
             var masked: CACornerMask = []
             if first { masked.formUnion([.layerMinXMinYCorner, .layerMaxXMinYCorner]) }
             if last { masked.formUnion([.layerMinXMaxYCorner, .layerMaxXMaxYCorner]) }
-            if first && last { masked = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner] }
             cardView.layer.maskedCorners = masked
-            cardView.layer.borderWidth = 1
-            cardView.layer.borderColor = NativePalette.border(scheme).cgColor
+            // Рамка — только по внешнему периметру карточки; см. `layoutOutline`.
+            outlineView.isHidden = false
+            outlineView.layer.borderColor = NativePalette.border(scheme).cgColor
+            outlineView.layer.cornerRadius = card.corner
+            outlineView.layer.maskedCorners = masked
         } else {
             normalCardColor = .clear
             highlightColor = .clear
             cardView.backgroundColor = .clear
             cardView.isOpaque = false
+            cardCorner = 0
             cardView.layer.cornerRadius = 0
             cardView.layer.maskedCorners = []
-            cardView.layer.borderWidth = 0
-            cardView.layer.borderColor = nil
+            outlineView.isHidden = true
         }
 
-        let showsDivider = divider && (card?.showsDividers ?? false)
+        // Разделитель-волосок в начале строки (только если карточка их показывает).
+        let showsDivider = divider && (card?.showsDividers ?? false) && isCard
         dividerView.isHidden = !showsDivider
+        let hair = hairlineHeight()
+        dividerHeight.constant = hair
         if showsDivider {
-            // Координаты внутри cardView: отступы только `padding` карточки.
-            dividerViewLeading.constant = pad + (card?.dividerLeading ?? 40)
-            dividerViewTrailing.constant = -pad
-            contentTop.isActive = false
-            contentTopDivider.constant = first ? 0 : (card?.rowSpacing ?? 0)
-            contentTopDivider.isActive = true
-            contentBottom.constant = config.vPad
-        } else {
-            contentTopDivider.isActive = false
-            contentTop.constant = config.vPad + (first ? 0 : (card?.rowSpacing ?? 0))
-            contentTop.isActive = true
-            contentBottom.constant = config.vPad
+            dividerView.backgroundColor = NativePalette.divider(scheme)
+            let textStart = pad + config.hPad
+                + (config.icon != nil ? Self.iconSide + config.iconSpacing : 0)
+            dividerLeading.constant = textStart
+            dividerTrailing.constant = -(pad + config.hPad)
         }
+
+        // Вертикаль: собственный vPad с обеих сторон (симметрично) + отступ
+        // карточки у первой строки сверху и у последней снизу + шаг между
+        // строками `rowSpacing` (у строки с разделителем сверху ещё волосок).
         contentLeading.constant = pad + config.hPad
         contentTrailing.constant = -(pad + config.hPad)
+        if isCard {
+            contentTop.constant = config.vPad
+                + (first ? pad : rowGap)
+                + (showsDivider ? hair : 0)
+            contentBottom.constant = config.vPad + (last ? pad : 0)
+        } else {
+            contentTop.constant = config.vPad + topPad
+            contentBottom.constant = config.vPad + bottomPad
+        }
         contentStack.spacing = config.iconSpacing
         trailingStack.spacing = config.trailingSpacing
 
@@ -538,15 +621,37 @@ final class NativeRowCell: UITableViewCell {
         contentStack.alpha = config.enabled ? 1 : 0.45
         selectionStyle = config.onTap == nil ? .none : .default
 
-        if isCard {
-            cardView.backgroundColor = normalCardColor
-        }
         setNeedsLayout()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         badgeBox.layer.cornerRadius = badgeBox.bounds.height / 2
+        let hair = hairlineHeight()
+        if abs(dividerHeight.constant - hair) > 0.001 {
+            dividerHeight.constant = hair
+        }
+        layoutOutline()
+    }
+
+    /// Толщина волоска: ровно 1 пиксель экрана (0.33 pt на 3x, 0.5 pt на 2x).
+    private func hairlineHeight() -> CGFloat {
+        let scale = traitCollection.displayScale
+        return 1.0 / (scale > 0 ? scale : 3)
+    }
+
+    /// Внешний контур карточки: первая строка рисует верх и бока, средние — только
+    /// бока, последняя — низ и бока, одиночная — замкнутый скруглённый контур.
+    /// Открытые стороны уводятся за границы `cardView` и обрезаются его маской —
+    /// поэтому дуга угла (continuous) совпадает с заливкой один в один.
+    private func layoutOutline() {
+        guard isCard, !outlineView.isHidden else { return }
+        let bounds = cardView.bounds
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let ext = cardCorner + 4
+        let top: CGFloat = isFirstRow ? 0 : -ext
+        let bottom: CGFloat = isLastRow ? bounds.height : bounds.height + ext
+        outlineView.frame = CGRect(x: 0, y: top, width: bounds.width, height: bottom - top)
     }
 
     // MARK: Кнопки и переключатель

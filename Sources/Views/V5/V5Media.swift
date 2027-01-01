@@ -48,7 +48,7 @@ struct MediaV5View: View {
 
     private var mediaGroups: [SmoothGroup] {
         let card = SmoothCardStyle(corner: 18, padding: 4, tint: nil, horizontalInset: 14,
-                                   topSpacing: 0, bottomSpacing: 10, dividerLeading: 40,
+                                   topSpacing: 0, bottomSpacing: 10, dividerLeading: 51,
                                    showsDividers: true, rowSpacing: 0)
         var groups: [SmoothGroup] = []
 

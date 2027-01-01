@@ -138,7 +138,7 @@ struct V5ClientsView: View {
         groups.append(SmoothGroup(id: "cl.top", rows: top, spacing: 10, bottomSpacing: 10))
 
         let card = SmoothCardStyle(corner: 18, padding: 4, tint: nil, horizontalInset: 14,
-                                   topSpacing: 0, bottomSpacing: 10, dividerLeading: 40,
+                                   topSpacing: 0, bottomSpacing: 10, dividerLeading: 53,
                                    showsDividers: true, rowSpacing: 0)
 
         // Клиенты AdGuard Home — v6.40: чистые UIKit-ячейки (`NativeRowCell`)
