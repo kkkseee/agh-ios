@@ -269,6 +269,7 @@ final class SmoothListCoordinator: NSObject, UITableViewDataSource, UITableViewD
     /// v6.40: обновления, отложенные до остановки прокрутки (палец/инерция).
     private var pendingGroups: [SmoothGroup]?
     private var pendingForceVisible = false
+    private var flushTask: Task<Void, Never>?
 
     /// Идёт ли сейчас прокрутка: палец на экране, торможение или тап-удержание.
     private var isUserScrolling: Bool {
@@ -328,6 +329,7 @@ final class SmoothListCoordinator: NSObject, UITableViewDataSource, UITableViewD
             // Запоминаем последние группы и применим их, когда всё встанет.
             pendingGroups = host.groups
             pendingForceVisible = pendingForceVisible || schemeChanged
+            armFlush()
         } else {
             apply(groups: host.groups, initial: false, forceVisible: schemeChanged)
         }
@@ -345,6 +347,22 @@ final class SmoothListCoordinator: NSObject, UITableViewDataSource, UITableViewD
         let force = pendingForceVisible
         pendingForceVisible = false
         apply(groups: groups, initial: false, forceVisible: force)
+    }
+
+    /// Страховка на случай, когда прокрутка закончилась без делегат-колбэка
+    /// (например, палец только коснулся экрана и ушёл — `isTracking` без драга).
+    private func armFlush() {
+        guard flushTask == nil else { return }
+        flushTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 80_000_000)
+            guard let self else { return }
+            self.flushTask = nil
+            if self.isUserScrolling {
+                self.armFlush()
+            } else {
+                self.flushPendingIfStopped()
+            }
+        }
     }
 
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
@@ -427,6 +445,7 @@ final class SmoothListCoordinator: NSObject, UITableViewDataSource, UITableViewD
         if !initial && isUserScrolling {
             pendingGroups = groups
             pendingForceVisible = pendingForceVisible || forceVisible
+            armFlush()
             return
         }
         let newFlat = Self.flatten(groups)
@@ -697,6 +716,7 @@ final class NativeScrollHostController: UIViewController, UIScrollViewDelegate {
     private var lastBottomExtra: CGFloat = -1
     /// v6.40: контент, пришедший во время прокрутки, — применим, когда всё встанет.
     private var pendingContent: AnyView?
+    private var flushTask: Task<Void, Never>?
 
     private var isScrolling: Bool {
         scrollView.isDragging || scrollView.isDecelerating || scrollView.isTracking
@@ -758,6 +778,7 @@ final class NativeScrollHostController: UIViewController, UIScrollViewDelegate {
         // v6.40: во время прокрутки не пересобираем `rootView` — ждём остановки.
         if isScrolling {
             pendingContent = content
+            armFlush()
         } else {
             hosting.rootView = content
             pendingContent = nil
@@ -785,6 +806,22 @@ final class NativeScrollHostController: UIViewController, UIScrollViewDelegate {
         guard !isScrolling, let pending = pendingContent else { return }
         pendingContent = nil
         hosting.rootView = pending
+    }
+
+    /// Страховка на случай, когда прокрутка закончилась без делегат-колбэка
+    /// (палец только коснулся экрана и ушёл — `isTracking` без драга).
+    private func armFlush() {
+        guard flushTask == nil else { return }
+        flushTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 80_000_000)
+            guard let self else { return }
+            self.flushTask = nil
+            if self.isScrolling {
+                self.armFlush()
+            } else {
+                self.flushPendingContent()
+            }
+        }
     }
 
     @objc private func handleRefresh(_ sender: UIRefreshControl) {
