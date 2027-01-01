@@ -367,7 +367,11 @@ struct CloudflareIPView: View {
                                startPoint: .topLeading, endPoint: .bottomTrailing),
                 in: RoundedRectangle(cornerRadius: 16, style: .continuous)
             )
-            .shadow(color: accent.opacity(0.35), radius: 12, x: 0, y: 5)
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color.white.opacity(0.28), lineWidth: 1)
+            )
+            // v6.40: .shadow(radius: 12) убран — кнопка в прокручиваемом экране без offscreen-пасса.
         }
         .buttonStyle(.plain)
         .disabled(edges.isEmpty)
