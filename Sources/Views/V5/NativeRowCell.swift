@@ -461,9 +461,11 @@ final class NativeRowCell: UITableViewCell {
         // Заголовок
         titleLabel.text = config.title
         titleLabel.textColor = config.titleColor.resolved(for: scheme)
-        titleLabel.font = config.titleMono
-            ? .monospacedSystemFont(ofSize: config.titleSize, weight: config.titleWeight)
-            : .systemFont(ofSize: config.titleSize, weight: config.titleWeight)
+        if config.titleMono {
+            titleLabel.font = UIFont.monospacedSystemFont(ofSize: config.titleSize, weight: config.titleWeight)
+        } else {
+            titleLabel.font = UIFont.systemFont(ofSize: config.titleSize, weight: config.titleWeight)
+        }
         titleLabel.numberOfLines = config.titleLines
 
         // Подзаголовок + капсула + дата
