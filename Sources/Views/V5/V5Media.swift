@@ -54,19 +54,15 @@ struct MediaV5View: View {
 
         var top: [SmoothRow] = []
         top.append(mediaPadRow(id: "title", version: mediaTitleVersion) { mediaTitleRow })
-        top.append(mediaPadRow(id: "desc") { mediaDescRow })
-        if player.current != nil {
-            top.append(mediaPadRow(id: "now") { nowCard })
-        } else {
-            top.append(mediaPadRow(id: "now") { nowCard })
-        }
+        top.append(mediaPadRow(id: "desc", version: "media-desc") { mediaDescRow })
+        top.append(mediaPadRow(id: "now", version: nowCardVersion) { nowCard })
         groups.append(SmoothGroup(id: "media.top", rows: top, spacing: 10, bottomSpacing: 10))
 
         groups.append(SmoothGroup(id: "media.lib.head",
-                                  rows: [mediaPadRow(id: "header") { V5GroupHeader(title: "Библиотека", tint: accent) }],
+                                  rows: [mediaPadRow(id: "header", version: "mhdr|library|\(accent)") { V5GroupHeader(title: "Библиотека", tint: accent) }],
                                   spacing: 0, bottomSpacing: 6))
         groups.append(SmoothGroup(id: "media.lib.card", rows: [
-            SmoothRow(id: "music", version: "\(navidrome.isConfigured)|\(navidrome.newest.count)") {
+            SmoothRow(id: "music", version: "\(navidrome.isConfigured)|\(navidrome.newest.count)|\(accent)") {
                 V5HubRow(icon: "music.note.house.fill", title: "Музыка",
                          subtitle: "Navidrome: новинки, альбомы, избранное",
                          value: self.navidrome.isConfigured ? "\(self.navidrome.newest.count)" : "не подключён",
@@ -106,7 +102,7 @@ struct MediaV5View: View {
                     self.sheet = .offlineCache
                 }
             },
-            SmoothRow(id: "musicStats") {
+            SmoothRow(id: "musicStats", version: "musicStats") {
                 V5HubRow(icon: "chart.bar.doc.horizontal", title: "Статистика прослушиваний",
                          subtitle: "Что играло чаще и дольше",
                          tint: .purple) {
@@ -116,7 +112,7 @@ struct MediaV5View: View {
         ], card: card))
 
         groups.append(SmoothGroup(id: "media.dl.head",
-                                  rows: [mediaPadRow(id: "header") { V5GroupHeader(title: "Загрузки", tint: accent) }],
+                                  rows: [mediaPadRow(id: "header", version: "mhdr|downloads|\(accent)") { V5GroupHeader(title: "Загрузки", tint: accent) }],
                                   spacing: 0, bottomSpacing: 6))
         groups.append(SmoothGroup(id: "media.dl.card", rows: [
             SmoothRow(id: "downloads", version: self.tools.traffic?.downMbps.map { String(format: "%.1f", $0) } ?? "") {
@@ -127,14 +123,14 @@ struct MediaV5View: View {
                     self.sheet = .downloads
                 }
             },
-            SmoothRow(id: "search") {
+            SmoothRow(id: "search", version: "media-search") {
                 V5HubRow(icon: "magnifyingglass", title: "Поиск раздач",
                          subtitle: "JacRed и магниты — сразу в загрузки",
                          tint: .purple) {
                     self.sheet = .torrentSearch
                 }
             },
-            SmoothRow(id: "video") {
+            SmoothRow(id: "video", version: "media-video") {
                 V5HubRow(icon: "arrow.down.circle.fill", title: "Скачать видео по ссылке",
                          subtitle: "YouTube, VK, Rutube → SSD Movies / Music",
                          tint: .red) {
@@ -144,17 +140,17 @@ struct MediaV5View: View {
         ], card: card))
 
         groups.append(SmoothGroup(id: "media.player.head",
-                                  rows: [mediaPadRow(id: "header") { V5GroupHeader(title: "Плеер", tint: accent) }],
+                                  rows: [mediaPadRow(id: "header", version: "mhdr|player|\(accent)") { V5GroupHeader(title: "Плеер", tint: accent) }],
                                   spacing: 0, bottomSpacing: 6))
         groups.append(SmoothGroup(id: "media.player.card", rows: [
-            SmoothRow(id: "player", version: "\(self.player.current?.title ?? "")|\(self.player.sleepText ?? "")") {
+            SmoothRow(id: "player", version: "\(self.player.current?.title ?? "")|\(self.player.sleepText ?? "")|\(accent)") {
                 V5HubRow(icon: "play.circle", title: "Полный плеер",
                          subtitle: self.player.current?.title ?? "Очередь, таймер сна, эквалайзер",
                          value: self.player.sleepText, tint: self.accent) {
                     self.sheet = .player
                 }
             },
-            SmoothRow(id: "sleep") {
+            SmoothRow(id: "sleep", version: "media-sleep") {
                 V5HubRow(icon: "moon.zzz", title: "Таймер сна",
                          subtitle: "Остановить звук через N минут",
                          tint: .indigo) {
@@ -164,7 +160,7 @@ struct MediaV5View: View {
         ], card: card))
 
         groups.append(SmoothGroup(id: "media.footer", rows: [
-            mediaPadRow(id: "footer") {
+            mediaPadRow(id: "footer", version: "media-footer") {
                 Text("Плеер не исчезает: мини-бар остаётся над вкладками, как и раньше.")
                     .font(.system(size: 9.5))
                     .foregroundStyle(.tertiary)
@@ -174,10 +170,19 @@ struct MediaV5View: View {
         return groups
     }
 
-    private func mediaPadRow<Content: View>(id: String, version: String = "", @ViewBuilder content: @escaping () -> Content) -> SmoothRow {
+    private func mediaPadRow<Content: View>(id: String, version: String, @ViewBuilder content: @escaping () -> Content) -> SmoothRow {
         SmoothRow(id: id, version: version) {
             content().padding(.horizontal, 14)
         }
+    }
+
+    /// v6.40: версия строки «сейчас играет» — что изменилось, то и перерисуется.
+    private var nowCardVersion: String {
+        guard let item = player.current else { return "now|none|\(accent)" }
+        return [
+            "now", item.path, item.title, "\(player.isPlaying)", player.sleepText ?? item.subtitleText,
+            player.artwork == nil ? "0" : "1", "\(accent)"
+        ].joined(separator: "|")
     }
 
     private var mediaTitleVersion: String {

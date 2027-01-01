@@ -164,7 +164,7 @@ struct MoreV5View: View {
         // Шапка: заголовок, поиск (строка с постоянной версией — не теряет
         // фокус и клавиатуру при фильтрации), подпись.
         var top: [SmoothRow] = []
-        top.append(morePlainRow(id: "title") { moreTitleRow })
+        top.append(morePlainRow(id: "title", version: "more-title") { moreTitleRow })
         top.append(SmoothRow(id: "search", version: "more-search") {
             V5SearchField(placeholder: "Поиск по разделам и функциям",
                           text: $search,
@@ -172,7 +172,7 @@ struct MoreV5View: View {
                 .padding(.horizontal, 14)
         })
         if query.isEmpty {
-            top.append(morePlainRow(id: "hint") { moreHintRow })
+            top.append(morePlainRow(id: "hint", version: "more-hint") { moreHintRow })
         }
         groups.append(SmoothGroup(id: "more.top", rows: top, spacing: 10, bottomSpacing: 10))
 
@@ -192,19 +192,19 @@ struct MoreV5View: View {
 
         if !query.isEmpty && !anyVisible {
             groups.append(SmoothGroup(id: "more.empty",
-                                      rows: [morePlainRow(id: "empty") { moreEmptySearchRow }],
+                                      rows: [morePlainRow(id: "empty", version: "more-empty|\(accent)") { moreEmptySearchRow }],
                                       spacing: 0))
         }
         if query.isEmpty {
             groups.append(SmoothGroup(id: "more.footer",
-                                      rows: [SmoothRow(id: "footer") { moreFooterRow }],
+                                      rows: [SmoothRow(id: "footer", version: "more-footer") { moreFooterRow }],
                                       spacing: 0))
         }
         return groups
     }
 
-    private func morePlainRow<Content: View>(id: String, @ViewBuilder content: @escaping () -> Content) -> SmoothRow {
-        SmoothRow(id: id) {
+    private func morePlainRow<Content: View>(id: String, version: String, @ViewBuilder content: @escaping () -> Content) -> SmoothRow {
+        SmoothRow(id: id, version: version) {
             content().padding(.horizontal, 14)
         }
     }
@@ -217,15 +217,16 @@ struct MoreV5View: View {
         let visible = visibleEntries(title, entries)
         guard !visible.isEmpty else { return }
         groups.append(SmoothGroup(id: "more.\(id).head",
-                                  rows: [morePlainRow(id: "header") { V5GroupHeader(title: title, tint: accent) }],
+                                  rows: [morePlainRow(id: "header", version: "hdr|\(title)|\(accent)") { V5GroupHeader(title: title, tint: accent) }],
                                   spacing: 0,
                                   bottomSpacing: 6))
         var rows: [SmoothRow] = []
         for entry in visible {
-            rows.append(SmoothRow(id: entry.id) { self.entryRow(entry) })
+            // v6.40: каждый пункт — чистая UIKit-ячейка (`NativeRowCell`), 0% SwiftUI.
+            rows.append(entrySmoothRow(entry))
         }
         if let note {
-            rows.append(SmoothRow(id: "note") { self.moreNoteRow(note) })
+            rows.append(SmoothRow(id: "note", version: "note|\(note)") { self.moreNoteRow(note) })
         }
         groups.append(SmoothGroup(id: "more.\(id).card",
                                   rows: rows,
@@ -233,6 +234,75 @@ struct MoreV5View: View {
                                                         horizontalInset: 14, topSpacing: 0,
                                                         bottomSpacing: 10, dividerLeading: 40),
                                   spacing: 0))
+    }
+
+    // MARK: - v6.40: пункты «Другого» — чистые UIKit-ячейки
+
+    private func entrySmoothRow(_ entry: MoreEntry) -> SmoothRow {
+        SmoothRow(id: entry.id, version: entryVersion(entry), native: nativeEntry(entry))
+    }
+
+    /// Дешёвая подпись содержимого пункта: всё, что влияет на его вид.
+    /// Пока она та же — `UITableView` не пересоздаёт ячейку.
+    private func entryVersion(_ entry: MoreEntry) -> String {
+        var parts: [String] = [
+            "e",
+            entry.title,
+            entry.subtitle,
+            entry.value ?? "",
+            entry.valueTint.map { "\($0)" } ?? "-",
+            "\(entry.tint)",
+            entry.kindSignature
+        ]
+        if case .copyLink = entry.kind { parts.append(copiedLink == entry.title ? "1" : "0") }
+        return parts.joined(separator: "|")
+    }
+
+    private func nativeEntry(_ entry: MoreEntry) -> NativeRowConfig {
+        switch entry.kind {
+        case .action(let action):
+            var cfg = NativeRowConfig(icon: entry.icon, iconTint: nativeColor(entry.tint), title: entry.title)
+            cfg.subtitle = entry.subtitle
+            cfg.value = entry.value
+            cfg.valueTint = entry.valueTint.map { nativeColor($0) } ?? .secondaryLabel
+            cfg.chevron = true
+            cfg.onTap = {
+                Haptics.tap()
+                action()
+            }
+            return cfg
+        case .toggle(let binding):
+            var cfg = NativeRowConfig(icon: entry.icon, iconTint: nativeColor(entry.tint), title: entry.title)
+            cfg.subtitle = entry.subtitle
+            cfg.vPad = 7
+            cfg.toggle = NativeRowToggle(isOn: binding.wrappedValue, tint: nativeColor(accent)) { newValue in
+                binding.wrappedValue = newValue
+            }
+            return cfg
+        case .copyLink(let link):
+            var cfg = NativeRowConfig(icon: entry.icon, iconTint: nativeColor(accent), title: entry.title)
+            cfg.subtitle = entry.subtitle
+            cfg.subtitleSize = 9.5
+            cfg.subtitleMonospaced = true
+            cfg.vPad = 8
+            cfg.trailingSpacing = 4
+            let copied = copiedLink == entry.title
+            cfg.accessoryIcon = copied ? "checkmark.circle.fill" : "doc.on.doc"
+            cfg.accessoryIconTint = copied ? nativeColor(.green) : UIColor.secondaryLabel.withAlphaComponent(0.8)
+            cfg.onTap = {
+                UIPasteboard.general.string = link
+                Haptics.success()
+                copiedLink = entry.title
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+                    if copiedLink == entry.title { copiedLink = nil }
+                }
+            }
+            return cfg
+        case .info:
+            var cfg = NativeRowConfig(icon: entry.icon, iconTint: .secondaryLabel, title: entry.title)
+            cfg.subtitle = entry.subtitle
+            return cfg
+        }
     }
 
     private var moreTitleRow: some View {
@@ -331,6 +401,16 @@ struct MoreV5View: View {
         var tint: Color = .secondary
         var keywords: String = ""
         let kind: Kind
+
+        /// Подпись вида пункта для версии строки (включая состояние тумблера).
+        var kindSignature: String {
+            switch kind {
+            case .toggle(let binding): return "t\(binding.wrappedValue)"
+            case .copyLink: return "c"
+            case .info: return "i"
+            case .action: return "a"
+            }
+        }
     }
 
     /// Совпадает ли пункт с запросом: по названию, подзаголовку/значению,

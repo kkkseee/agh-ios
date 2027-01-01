@@ -52,22 +52,34 @@ struct AuroraBackground: View {
                 endPoint: .bottomTrailing
             )
 
-            Circle()
-                .fill(accent.opacity(scheme == .dark ? 0.30 : 0.20))
-                .frame(width: 420, height: 420)
-                .blur(radius: 90)
-                .offset(x: -110, y: -240)
+            // v6.40: вместо `Circle().blur(90)` / `.blur(100)` — радиальные
+            // градиенты: тот же мягкий блик, но без offscreen-блюра (ноль
+            // blur-пассов при растрировании фона).
+            RadialGradient(
+                stops: [
+                    .init(color: accent.opacity(scheme == .dark ? 0.30 : 0.20), location: 0),
+                    .init(color: accent.opacity(scheme == .dark ? 0.30 : 0.20), location: 0.38),
+                    .init(color: accent.opacity(0), location: 1)
+                ],
+                center: .center, startRadius: 0, endRadius: 300
+            )
+            .frame(width: 600, height: 600)
+            .offset(x: -110, y: -240)
 
-            Circle()
-                .fill(Color(red: 0.36, green: 0.55, blue: 0.98)
-                    .opacity(scheme == .dark ? 0.22 : 0.16))
-                .frame(width: 380, height: 380)
-                .blur(radius: 100)
-                .offset(x: 130, y: 250)
+            RadialGradient(
+                stops: [
+                    .init(color: Color(red: 0.36, green: 0.55, blue: 0.98).opacity(scheme == .dark ? 0.22 : 0.16), location: 0),
+                    .init(color: Color(red: 0.36, green: 0.55, blue: 0.98).opacity(scheme == .dark ? 0.22 : 0.16), location: 0.35),
+                    .init(color: Color(red: 0.36, green: 0.55, blue: 0.98).opacity(0), location: 1)
+                ],
+                center: .center, startRadius: 0, endRadius: 280
+            )
+            .frame(width: 560, height: 560)
+            .offset(x: 130, y: 250)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .ignoresSafeArea()
-        // Один раз растрируем свечение на GPU: блюры больше не пересчитываются каждый кадр.
+        // Один раз растрируем фон на GPU: блики больше не пересчитываются каждый кадр.
         .drawingGroup()
         .allowsHitTesting(false)
     }
@@ -77,23 +89,53 @@ struct AuroraBackground: View {
 
 /// v6.38: статичная «замороженная» подложка стекла вместо живого `.ultraThinMaterial`.
 ///
-/// Материал — это backdrop-блюр, который UIKit пересчитывает на каждом кадре
-/// прокрутки: по одному на каждую карточку и капсулу (в приложении 300+ карточек
-/// и 160+ капсул). Под ними — плавный градиент Aurora, для которого блюр почти
-/// неотличим от полупрозрачной заливки, зато стоит в разы дешевле и держит 120 Гц.
-/// Цвет подобран как усреднённый результат прежнего материала поверх Aurora,
-/// поэтому светлая/тёмная тема и фирменный «стеклянный» вид сохраняются.
+/// v6.40: подложки теперь **непрозрачные** (opacity 1.0) — цвет уже содержит
+/// бывшую полупрозрачную заливку, смешанную с фоном Aurora, и оттенок `tint`.
+/// GPU больше не смешивает 4–5 альфа-слоёв на каждом пикселе карточки 120 раз
+/// в секунду: одна непрозрачная заливка + тонкий контур.
+/// Числа базы — те же, что в `NativePalette` (чистые UIKit-ячейки `NativeRowCell`).
 enum GlassFill {
-    static func card(_ scheme: ColorScheme) -> Color {
-        scheme == .dark
-            ? Color(red: 0.11, green: 0.12, blue: 0.16).opacity(0.72)
-            : Color.white.opacity(0.62)
+    /// Базовый цвет карточки (без tint).
+    static func cardBase(_ scheme: ColorScheme) -> (CGFloat, CGFloat, CGFloat) {
+        scheme == .dark ? (0.102, 0.114, 0.152) : (0.972, 0.978, 0.989)
     }
 
-    static func pill(_ scheme: ColorScheme) -> Color {
-        scheme == .dark
-            ? Color(red: 0.13, green: 0.14, blue: 0.18).opacity(0.78)
-            : Color.white.opacity(0.70)
+    /// Базовый цвет капсулы (без tint).
+    static func pillBase(_ scheme: ColorScheme) -> (CGFloat, CGFloat, CGFloat) {
+        scheme == .dark ? (0.118, 0.130, 0.170) : (0.984, 0.988, 0.995)
+    }
+
+    /// Непрозрачный цвет из компонент.
+    static func opaque(_ base: (CGFloat, CGFloat, CGFloat)) -> Color {
+        Color(.sRGB, red: Double(base.0), green: Double(base.1), blue: Double(base.2), opacity: 1)
+    }
+
+    /// Непрозрачное смешение: цвет с долей `fraction` (с учётом его альфы) поверх базы.
+    static func blend(_ base: (CGFloat, CGFloat, CGFloat), _ color: Color,
+                      fraction: CGFloat, scheme: ColorScheme) -> Color {
+        let ui = UIColor(color).resolved(for: scheme)
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        ui.getRed(&r, green: &g, blue: &b, alpha: &a)
+        let f = max(0, min(1, fraction * a))
+        return Color(.sRGB,
+                     red: Double(base.0 * (1 - f) + r * f),
+                     green: Double(base.1 * (1 - f) + g * f),
+                     blue: Double(base.2 * (1 - f) + b * f),
+                     opacity: 1)
+    }
+
+    /// Непрозрачная карточка (opacity 1.0); `tint` (10%) уже вписан в цвет.
+    static func card(_ scheme: ColorScheme, tint: Color? = nil) -> Color {
+        let base = cardBase(scheme)
+        guard let tint else { return opaque(base) }
+        return blend(base, tint, fraction: 0.10, scheme: scheme)
+    }
+
+    /// Непрозрачная капсула (opacity 1.0); `tint` (8% / 24% в активном виде) вписан в цвет.
+    static func pill(_ scheme: ColorScheme, tint: Color? = nil, active: Bool = false) -> Color {
+        let base = pillBase(scheme)
+        guard let tint else { return opaque(base) }
+        return blend(base, tint, fraction: active ? 0.24 : 0.08, scheme: scheme)
     }
 }
 
@@ -108,19 +150,9 @@ struct GlassCardModifier: ViewModifier {
         content
             .padding(padding)
             .background {
-                ZStack {
-                    shape.fill(GlassFill.card(scheme))
-                    if let tint {
-                        shape.fill(tint.opacity(0.10))
-                    }
-                    shape.fill(
-                        LinearGradient(
-                            colors: [Color.white.opacity(0.10), Color.white.opacity(0.01)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                }
+                // v6.40: одна непрозрачная заливка (tint уже внутри цвета) — без
+                // белого градиентного слоя поверх и без тени (.shadow) снизу.
+                shape.fill(GlassFill.card(scheme, tint: tint))
             }
             .overlay {
                 shape.strokeBorder(
@@ -132,8 +164,8 @@ struct GlassCardModifier: ViewModifier {
                     lineWidth: 1
                 )
             }
-            // v6.38: тень легче (8 вместо 14) — та же мягкая глубина, меньше offscreen-рендера.
-            .shadow(color: Color.black.opacity(0.08), radius: 8, x: 0, y: 3)
+            // v6.40: .shadow(color:..., radius: 8) убран совсем: CoreAnimation на
+            // 120 Гц делал offscreen-пасс на каждой карточке. Глубину даёт контур.
     }
 }
 
@@ -233,9 +265,8 @@ struct GlassPillModifier: ViewModifier {
         let color = tint ?? .accentColor
         content
             .background {
-                // v6.38: статичная заливка вместо живого материала (см. GlassFill).
-                Capsule().fill(GlassFill.pill(scheme))
-                Capsule().fill(color.opacity(active ? 0.24 : 0.08))
+                // v6.40: непрозрачная капсула — tint уже вписан в цвет (без второго слоя).
+                Capsule().fill(GlassFill.pill(scheme, tint: color, active: active))
             }
             .overlay {
                 Capsule().strokeBorder(
@@ -279,7 +310,8 @@ struct RingMeter: View {
                     style: StrokeStyle(lineWidth: lineWidth, lineCap: .round)
                 )
                 .rotationEffect(.degrees(-90))
-                .shadow(color: tint.opacity(0.40), radius: 4)
+                // v6.40: .shadow(color: tint.opacity(0.40), radius: 4) убран — тень на
+                // кольце в прокручиваемой ячейке стоила offscreen-пасса.
                 .animation(.easeInOut(duration: 0.6), value: clamped)
 
             VStack(spacing: 1) {
@@ -384,7 +416,7 @@ struct ServiceDotRow: View {
                     Circle()
                         .fill(item.running ? Color.green : Color.red)
                         .frame(width: 7, height: 7)
-                        .shadow(color: (item.running ? Color.green : Color.red).opacity(0.6), radius: 3)
+                        // v6.40: без .shadow(radius: 3) — точки статуса рисуются в карточке статуса.
                     Text(item.name)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(item.running ? Color.primary : Color.secondary)

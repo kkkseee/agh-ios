@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - v5.2 (build 43): «Фильтры и правила» в едином стиле V5
 //
@@ -125,21 +126,21 @@ struct V5FiltersView: View {
 
         var groups: [SmoothGroup] = []
         groups.append(SmoothGroup(id: "flt.summary",
-                                  rows: [padRow(id: "summary") { summary }],
+                                  rows: [padRow(id: "summary", version: summaryVersion) { summary }],
                                   spacing: 0, bottomSpacing: 10))
         groups.append(SmoothGroup(id: "flt.add",
-                                  rows: [padRow(id: "add") { addDomainCard }],
+                                  rows: [padRow(id: "add", version: "add-domain|\(accent)") { addDomainCard }],
                                   spacing: 0, bottomSpacing: 10))
         groups.append(SmoothGroup(id: "flt.temp",
-                                  rows: [padRow(id: "temp") { tempAllowCard }],
+                                  rows: [padRow(id: "temp", version: tempVersion) { tempAllowCard }],
                                   spacing: 0, bottomSpacing: 10))
 
-        // Списки блокировок — каждая строка списка отдельная ячейка.
+        // Списки блокировок — каждая строка списка отдельная ячейка (v6.40: чистая UIKit).
         var blockRows: [SmoothRow] = []
-        blockRows.append(SmoothRow(id: "header") { self.blocklistsHeaderRow })
         let filters = client.filtering?.filters ?? []
+        blockRows.append(SmoothRow(id: "header", version: "blh|\(filters.count)|\(accent)") { self.blocklistsHeaderRow })
         if filters.isEmpty {
-            blockRows.append(SmoothRow(id: "empty") {
+            blockRows.append(SmoothRow(id: "empty", version: "bl-empty") {
                 Text("AdGuard Home не отдал списки — обновите экран.")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
@@ -147,32 +148,135 @@ struct V5FiltersView: View {
             })
         } else {
             for list in filters {
-                blockRows.append(
-                    SmoothRow(id: "bl.\(list.id)",
-                              version: "\(list.enabled)|\(list.rules_count)|\(list.name)|\(list.last_updated ?? "")") {
-                        self.filterListRow(list)
-                    }
-                )
+                blockRows.append(nativeFilterListRow(list))
             }
         }
         groups.append(SmoothGroup(id: "flt.blocklists", rows: blockRows, card: card(accent)))
 
         groups.append(SmoothGroup(id: "flt.dns",
-                                  rows: [padRow(id: "dns") { dnsCard }],
+                                  rows: [padRow(id: "dns", version: dnsVersion) { dnsCard }],
                                   spacing: 0, bottomSpacing: 10))
 
         groups.append(SmoothGroup(id: "flt.rules", rows: rulesCardRows, card: card(.purple)))
         groups.append(SmoothGroup(id: "flt.rewrites", rows: rewritesCardRows, card: card(.indigo)))
         groups.append(SmoothGroup(id: "flt.footer",
-                                  rows: [padRow(id: "footer") { filterFooterRow }],
+                                  rows: [padRow(id: "footer", version: "flt-footer") { filterFooterRow }],
                                   spacing: 0, bottomSpacing: 26))
         return groups
     }
 
-    private func padRow<Content: View>(id: String, @ViewBuilder content: @escaping () -> Content) -> SmoothRow {
-        SmoothRow(id: id) {
+    private func padRow<Content: View>(id: String, version: String, @ViewBuilder content: @escaping () -> Content) -> SmoothRow {
+        SmoothRow(id: id, version: version) {
             content().padding(.horizontal, 14)
         }
+    }
+
+    // MARK: v6.40: дешёвые версии строк-карточек
+
+    private var summaryVersion: String {
+        "sum|\(client.enabledListRules)|\(client.userRulesCount)|\(client.tempRules.count)|\(accent)"
+    }
+
+    private var tempVersion: String {
+        "temp|\(client.tempRules.map { "\($0.domain)=\($0.leftText)" }.joined(separator: ","))|\(accent)"
+    }
+
+    private var dnsVersion: String {
+        guard let d = client.dnsInfo else { return "dns|none" }
+        return "dns|\(d.upstream_mode ?? "")|\(d.cache_enabled == true)|\(d.cache_size ?? 0)|\(d.cache_optimistic == true)|\(d.cache_ttl_min ?? 0)|\(d.cache_ttl_max ?? 0)|\(d.ratelimit ?? 0)"
+    }
+
+    // MARK: v6.40: строки «Фильтров и правил» — чистые UIKit-ячейки (`NativeRowCell`)
+
+    private func nativeFilterListRow(_ list: FilterList) -> SmoothRow {
+        var cfg = NativeRowConfig(title: list.name)
+        cfg.titleSize = 12.5
+        cfg.titleWeight = .medium
+        cfg.subtitle = "\(list.rules_count) правил"
+        cfg.subtitleSize = 9.5
+        cfg.subtitleMonoDigits = true
+        if list.enabled {
+            cfg.badge = NativeRowBadge(text: "активен", tint: nativeColor(accent))
+        }
+        if let updated = list.last_updated, !updated.isEmpty {
+            cfg.trail = shortDate(updated)
+        }
+        cfg.toggle = NativeRowToggle(isOn: list.enabled, tint: nativeColor(accent)) { value in
+            Haptics.tap()
+            Task { await client.toggleFilterList(list, enabled: value) }
+        }
+        cfg.hPad = 0
+        cfg.vPad = 3
+        cfg.trailingSpacing = 9
+        return SmoothRow(id: "bl.\(list.id)",
+                         version: "bl|\(list.enabled)|\(list.rules_count)|\(list.name)|\(list.last_updated ?? "")|\(accent)",
+                         native: cfg)
+    }
+
+    private func nativeRuleRow(_ rule: String) -> SmoothRow {
+        var cfg = NativeRowConfig(title: rule)
+        cfg.titleMono = true
+        cfg.titleSize = 10.5
+        cfg.titleWeight = .regular
+        cfg.titleColor = .label
+        cfg.hPad = 0
+        cfg.vPad = 2
+        cfg.trailingSpacing = 2
+        cfg.buttons = [
+            NativeRowButton(icon: "pencil", tint: nativeColor(accent), style: .icon, width: 24, height: 22,
+                            action: {
+                                Haptics.tap()
+                                editText = rule
+                                client.rulesError = nil
+                                editTarget = EditRuleTarget(rule: rule)
+                            }, accessibility: "Изменить правило"),
+            NativeRowButton(icon: "trash", tint: nativeColor(.red), style: .icon, width: 24, height: 22,
+                            action: {
+                                Haptics.warning()
+                                Task { await client.removeUserRule(rule) }
+                            }, accessibility: "Удалить правило")
+        ]
+        return SmoothRow(id: "rule.\(rule)", version: "r|\(rule)|\(accent)", native: cfg)
+    }
+
+    private func nativeTrashRow(_ rule: String) -> SmoothRow {
+        var cfg = NativeRowConfig(title: rule)
+        cfg.titleMono = true
+        cfg.titleSize = 10
+        cfg.titleWeight = .regular
+        cfg.titleColor = .secondaryLabel
+        cfg.hPad = 0
+        cfg.vPad = 1
+        cfg.trailingSpacing = 4
+        cfg.buttons = [
+            NativeRowButton(title: "Вернуть", tint: nativeColor(.green), style: .capsule, fontSize: 9.5, hInset: 7, vInset: 3,
+                            action: {
+                                Haptics.success()
+                                Task { await client.restoreDeletedRule(rule) }
+                            }, accessibility: "Вернуть правило")
+        ]
+        return SmoothRow(id: "trash.\(rule)", version: "tr|\(rule)|\(accent)", native: cfg)
+    }
+
+    private func nativeRewriteRow(_ item: AGHRewrite) -> SmoothRow {
+        var cfg = NativeRowConfig(title: item.domain)
+        cfg.titleMono = true
+        cfg.titleSize = 11.5
+        cfg.titleWeight = .medium
+        cfg.subtitle = item.answer
+        cfg.subtitleMonospaced = true
+        cfg.subtitleSize = 10
+        cfg.hPad = 0
+        cfg.vPad = 2
+        cfg.trailingSpacing = 4
+        cfg.buttons = [
+            NativeRowButton(icon: "trash", tint: nativeColor(.red), style: .icon, width: 24, height: 22,
+                            action: {
+                                Haptics.warning()
+                                pendingRewrite = item
+                            }, accessibility: "Удалить перезапись")
+        ]
+        return SmoothRow(id: "rw.\(item.id)", version: "rw|\(item.domain)|\(item.answer)|\(accent)", native: cfg)
     }
 
     private var filterFooterRow: some View {
@@ -242,7 +346,7 @@ struct V5FiltersView: View {
         var rows: [SmoothRow] = []
         rows.append(SmoothRow(id: "header", version: "h|\(userRules.count)") { self.rulesHeaderRow })
         rows.append(SmoothRow(id: "search", version: "flt-rules-search") { self.rulesSearchRow })
-        rows.append(SmoothRow(id: "input", version: "flt-rules-input") { self.rulesInputRow })
+        rows.append(SmoothRow(id: "input", version: "flt-rules-input|\(accent)") { self.rulesInputRow })
         if let deleted = client.lastDeletedRule {
             rows.append(SmoothRow(id: "deleted", version: "del|\(deleted.rule)") {
                 self.rulesDeletedRow(deleted)
@@ -255,7 +359,7 @@ struct V5FiltersView: View {
         }
         let visible = showAllRules ? shownRules : Array(shownRules.prefix(12))
         if visible.isEmpty {
-            rows.append(SmoothRow(id: "empty", version: "empty|\(userRules.isEmpty)|\(ruleSearch)") {
+            rows.append(SmoothRow(id: "empty", version: "empty|\(userRules.isEmpty)|\(ruleSearch)|\(accent)") {
                 Text(self.userRules.isEmpty
                      ? "Своих правил нет: добавьте домен выше или заблокируйте его из журнала."
                      : "По запросу «\(self.ruleSearch)» своих правил нет.")
@@ -265,11 +369,11 @@ struct V5FiltersView: View {
             })
         } else {
             for rule in visible {
-                rows.append(SmoothRow(id: "rule.\(rule)") { self.ruleLineRow(rule) })
+                rows.append(nativeRuleRow(rule))
             }
         }
         if shownRules.count > 12 {
-            rows.append(SmoothRow(id: "more", version: "more|\(showAllRules)|\(shownRules.count)") {
+            rows.append(SmoothRow(id: "more", version: "more|\(showAllRules)|\(shownRules.count)|\(accent)") {
                 self.rulesMoreRow
             })
         }
@@ -281,7 +385,7 @@ struct V5FiltersView: View {
         })
         if showTrash {
             if client.deletedRulesHistory.isEmpty {
-                rows.append(SmoothRow(id: "trash.empty") {
+                rows.append(SmoothRow(id: "trash.empty", version: "trash-empty") {
                     Text("Корзина пуста. Удалённые правила появятся здесь.")
                         .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
@@ -289,9 +393,9 @@ struct V5FiltersView: View {
                 })
             } else {
                 for rule in client.deletedRulesHistory {
-                    rows.append(SmoothRow(id: "trash.\(rule)") { self.trashRuleRow(rule) })
+                    rows.append(nativeTrashRow(rule))
                 }
-                rows.append(SmoothRow(id: "trash.clear") { self.trashClearRow })
+                rows.append(SmoothRow(id: "trash.clear", version: "trash-clear|\(accent)") { self.trashClearRow })
             }
         }
         return rows
@@ -504,12 +608,12 @@ struct V5FiltersView: View {
         var rows: [SmoothRow] = []
         rows.append(SmoothRow(id: "header", version: "h|\(client.rewrites.count)") { self.rewritesHeaderRow })
         rows.append(SmoothRow(id: "desc", version: "desc") { self.rewritesDescRow })
-        rows.append(SmoothRow(id: "input", version: "flt-rw-input") { self.rewritesInputRow })
+        rows.append(SmoothRow(id: "input", version: "flt-rw-input|\(accent)") { self.rewritesInputRow })
         rows.append(SmoothRow(id: "add", version: "add|\(busyRewrite)|\(rewriteDomain.isEmpty)|\(rewriteAnswer.isEmpty)") {
             self.rewritesAddRow
         })
         if client.rewrites.isEmpty {
-            rows.append(SmoothRow(id: "empty") {
+            rows.append(SmoothRow(id: "empty", version: "rw-empty") {
                 Text("Пока пусто: перезаписей нет.")
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
@@ -517,7 +621,7 @@ struct V5FiltersView: View {
             })
         } else {
             for item in client.rewrites {
-                rows.append(SmoothRow(id: "rw.\(item.id)") { self.rewriteLineRow(item) })
+                rows.append(nativeRewriteRow(item))
             }
         }
         return rows

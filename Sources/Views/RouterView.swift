@@ -281,41 +281,143 @@ struct RouterView: View {
     /// Карточки «Роутера» — строки нативного `UITableView` (`SmoothListHost`):
     /// ячейки переиспользуются, высоты кэшируются, а переключатель секций
     /// прокручивает таблицу к нужной строке (`scrollToID`/`scrollToken`).
+    ///
+    /// v6.40: у каждой строки — реальная дешёвая `version` (состояние тех данных,
+    /// что показывает карточка). Пока версия та же, `UITableView` не трогает
+    /// ячейку (0 вызовов `UIHostingConfiguration` на пустые тики `@Published`).
+    /// Карточки-структуры (`HomeScenariosCard`, `ModulesHubCard`, `SqmCard`,
+    /// `PresetsRow`) сами наблюдают окружение и обновляются внутри ячейки.
     private var routerGroups: [SmoothGroup] {
         var rows: [SmoothRow] = []
         if let err = router.lastError, !err.isEmpty {
-            rows.append(routerRow(id: "banner.err", version: err) {
+            rows.append(routerRow(id: "banner.err", version: "err|\(err)") {
                 glassBanner(text: err, color: .red, icon: "exclamationmark.triangle.fill")
             })
         }
         if let msg = router.message, !msg.isEmpty {
-            rows.append(routerRow(id: "banner.msg", version: msg) {
+            rows.append(routerRow(id: "banner.msg", version: "msg|\(msg)") {
                 glassBanner(text: msg, color: .blue, icon: "info.circle.fill")
             })
         }
         if router.onReserve {
-            rows.append(routerRow(id: "banner.reserve") { reserveBanner })
+            rows.append(routerRow(id: "banner.reserve", version: "reserve|\(router.clashPrimary)|\(router.clashAuto)") { reserveBanner })
         }
-        rows.append(routerRow(id: RouterSection.status.rawValue) { statusCard })
-        rows.append(routerRow(id: "siteFix") { siteFixCard })
-        rows.append(routerRow(id: "scenarios") { HomeScenariosCard() })
-        rows.append(routerRow(id: "externalIP") { externalIPCard })
-        rows.append(routerRow(id: "wifi") { wifiCard })
-        rows.append(routerRow(id: "modules") { ModulesHubCard(sheet: $toolSheet) })
-        rows.append(routerRow(id: "sqm") { SqmCard() })
-        rows.append(routerRow(id: "presets") { PresetsRow() })
-        rows.append(routerRow(id: "media") { mediaBlock })
-        rows.append(routerRow(id: "danger") { dangerCard })
-        rows.append(routerRow(id: RouterSection.openclash.rawValue) { openClashCard })
-        rows.append(routerRow(id: RouterSection.xray.rawValue) { xrayCard })
-        rows.append(routerRow(id: RouterSection.torrents.rawValue) { torrentsCard })
+        rows.append(routerRow(id: RouterSection.status.rawValue, version: statusVersion) { statusCard })
+        rows.append(routerRow(id: "siteFix", version: "siteFix") { siteFixCard })
+        rows.append(routerRow(id: "scenarios", version: "scenarios") { HomeScenariosCard() })
+        rows.append(routerRow(id: "externalIP", version: externalIPVersion) { externalIPCard })
+        rows.append(routerRow(id: "wifi", version: wifiVersion) { wifiCard })
+        rows.append(routerRow(id: "modules", version: "modules") { ModulesHubCard(sheet: $toolSheet) })
+        rows.append(routerRow(id: "sqm", version: "sqm") { SqmCard() })
+        rows.append(routerRow(id: "presets", version: "presets") { PresetsRow() })
+        rows.append(routerRow(id: "media", version: mediaVersion) { mediaBlock })
+        rows.append(routerRow(id: "danger", version: dangerVersion) { dangerCard })
+        rows.append(routerRow(id: RouterSection.openclash.rawValue, version: openClashVersion) { openClashCard })
+        rows.append(routerRow(id: RouterSection.xray.rawValue, version: xrayVersion) { xrayCard })
+        rows.append(routerRow(id: RouterSection.torrents.rawValue, version: torrentsVersion) { torrentsCard })
         return [SmoothGroup(id: "router", rows: rows, spacing: 14, bottomSpacing: 24)]
     }
 
-    private func routerRow<Content: View>(id: String, version: String = "", @ViewBuilder content: @escaping () -> Content) -> SmoothRow {
+    private func routerRow<Content: View>(id: String, version: String, @ViewBuilder content: @escaping () -> Content) -> SmoothRow {
         SmoothRow(id: id, version: version) {
             content().padding(.horizontal, 14)
         }
+    }
+
+    // MARK: v6.40: дешёвые версии карточек «Роутера»
+
+    private var statusVersion: String {
+        let s = router.status
+        let services = (s?.services ?? []).map { "\($0.id)=\($0.running == true)" }.joined(separator: ",")
+        return [
+            "status",
+            "\(router.isLoadingStatus)",
+            "\(s?.router_temp_c ?? -999)",
+            "\(s?.pc_online == true)",
+            "\(s?.pc_temp_c ?? -999)",
+            "\(s?.pc_temp_age_sec ?? -1)",
+            "\(s?.router_uptime_sec ?? -1)",
+            "\(s?.uptime_s ?? -1)",
+            "\(s?.mem?.available_mb ?? -1)",
+            "\(s?.mem?.total_mb ?? -1)",
+            "\(s?.mem?.swap_free_mb ?? -1)",
+            "\(s?.cpu?.percent ?? -1)",
+            services,
+            "\(accent)"
+        ].joined(separator: "|")
+    }
+
+    private var externalIPVersion: String {
+        let e = router.extIP
+        return [
+            "extIP", "\(router.isLoadingExtIP)",
+            e?.ip ?? "", e?.country ?? "", e?.colo ?? "", e?.warp ?? "",
+            "\(e?.ping_cloudflare_ms ?? -1)", "\(e?.ping_google_ms ?? -1)", "\(accent)"
+        ].joined(separator: "|")
+    }
+
+    private var wifiVersion: String {
+        let clients = router.wifi?.clients ?? []
+        let sig = clients.map { "\($0.id):\($0.shownName):\($0.ip):\($0.band ?? ""):\($0.signal_dbm ?? 0):\($0.wired == true)" }.joined(separator: ";")
+        return [
+            "wifi", "\(router.isLoadingWifi)", "\(wifiCollapsed)", countsText,
+            router.wifi == nil ? "nil" : "ok", router.lastError ?? "", sig
+        ].joined(separator: "|")
+    }
+
+    private var mediaVersion: String {
+        let navi = router.media?.navidrome
+        let torr = router.media?.torrserver
+        let titles = (torr?.torrents ?? []).prefix(5).map { "\($0.title ?? "")=\($0.size ?? 0)" }.joined(separator: ";")
+        return [
+            "media", "\(router.isLoadingMedia)", router.restartingMedia ?? "",
+            "\(navi?.running == true):\(navi?.tracks ?? 0):\(navi?.albums ?? 0):\(navi?.artists ?? 0)",
+            "\(torr?.running == true):\(torr?.count ?? 0):\(titles)", "\(accent)"
+        ].joined(separator: "|")
+    }
+
+    private var dangerVersion: String {
+        let restartable = router.status?.services?.first(where: { $0.restartable == true })
+        return "danger|\(router.restartingService ?? "")|\(restartable?.id ?? "")|\(restartable?.name ?? "")"
+    }
+
+    private var openClashVersion: String {
+        let servers = router.clashServers.map { "\($0.name)=\($0.delay_ms ?? 0)" }.joined(separator: ";")
+        return [
+            "clash", "\(router.isLoadingClash)", router.clashActive, router.clashPrimary,
+            router.clash?.auto_now ?? "", "\(router.clash?.pinned == true)",
+            "\(router.timerEnd?.timeIntervalSince1970 ?? 0)", router.timerNode ?? "",
+            "\(router.isPinging)", "\(router.isLoadingSpeed)", "\(router.clashSpeedMbps ?? -1)",
+            router.updatingSubscription ?? "", "\(router.clashAlive)", "\(router.clashTotal)",
+            "\(clashCollapsed)", router.switchingNode ?? "", servers, "\(accent)"
+        ].joined(separator: "|")
+    }
+
+    private var xrayVersion: String {
+        let nodes = filteredNodes
+        let sig = nodes.map { "\($0.name)|\($0.proto ?? "")|\($0.transport ?? "")|\($0.security ?? "")|\($0.ping_ms ?? -1)" }.joined(separator: ";")
+        let speeds = router.speed.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ";")
+        let s = router.subs
+        return [
+            "xray", "\(router.isLoadingNodes)",
+            "\(s?.used_gb ?? -1)", s?.expire_label ?? "", "\(s?.online ?? -1)", "\(s?.total ?? -1)",
+            filterRaw, "\(xrayCollapsed)", router.activeNode,
+            router.testingNode ?? "", router.switchingNode ?? "", router.updatingSubscription ?? "",
+            sig, speeds, "\(accent)"
+        ].joined(separator: "|")
+    }
+
+    private var torrentsVersion: String {
+        let list = router.torrents
+        let items = list?.torrents ?? []
+        let sig = items.map { "\($0.hash):\($0.name):\($0.progress ?? 0):\($0.dlspeed ?? 0):\($0.upspeed ?? 0):\($0.state ?? "")" }.joined(separator: ";")
+        let states = (list?.states_ru ?? [:]).sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ";")
+        return [
+            "torrents", "\(router.isLoadingTorrents)", "\(router.qbitAuthRequired)", "\(router.qbitBanned)",
+            list?.ok == true ? "ok" : "no", "\(list?.auth_required == true)", "\(list?.count ?? 0)",
+            "\(list?.dl_speed ?? 0)", "\(list?.up_speed ?? 0)", router.workingTorrent ?? "",
+            states, sig, "\(accent)"
+        ].joined(separator: "|")
     }
 
     // MARK: - Вход в qBittorrent

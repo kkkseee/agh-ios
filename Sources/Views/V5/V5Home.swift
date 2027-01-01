@@ -104,31 +104,94 @@ struct HomeV5View: View {
     /// Каждая карточка «Дома» — строка нативного `UITableView`
     /// (`SmoothListHost`): ячейки переиспользуются, высоты кэшируются,
     /// прокрутка — системный `UIScrollView` на 120 Гц.
+    ///
+    /// v6.40: у каждой строки — реальная дешёвая `version` из тех данных,
+    /// которые она показывает. Пока версия та же, `UITableView` не вызывает
+    /// `UIHostingConfiguration` вообще (0 перерисовок на пустые тики `@Published`).
+    /// Карточки-структуры (`V5RouterStatusCard`, `RouterHealthCard`,
+    /// `TravelModeCard`, `ProxyDoctorCard`, `RouteBadge`) сами наблюдают
+    /// окружение и обновляются внутри ячейки — им версия не нужна.
     private var homeGroups: [SmoothGroup] {
         var rows: [SmoothRow] = []
         if let err = client.lastError {
-            rows.append(homeRow(id: "banner") { banner(err) })
+            rows.append(homeRow(id: "banner", version: "banner|\(err)") { banner(err) })
         }
-        rows.append(homeRow(id: "title") { titleRow })
-        rows.append(homeRow(id: "hero") { heroCard })
-        rows.append(homeRow(id: "quick") { quickGrid })
-        rows.append(homeRow(id: "calm") { calmRow })
-        rows.append(homeRow(id: "strip") { nowStrip })
-        rows.append(homeRow(id: "now") { nowCard })
+        rows.append(homeRow(id: "title", version: "title") { titleRow })
+        rows.append(homeRow(id: "hero", version: heroVersion) { heroCard })
+        rows.append(homeRow(id: "quick", version: quickVersion) { quickGrid })
+        rows.append(homeRow(id: "calm", version: calmVersion) { calmRow })
+        rows.append(homeRow(id: "strip", version: stripVersion) { nowStrip })
+        rows.append(homeRow(id: "now", version: nowCardVersion) { nowCard })
         // v5.1: статус роутера целиком (RAM, Swap, CPU, uptime, службы,
         // ПК и туннель) — тем же источником, что классический «Роутер».
-        rows.append(homeRow(id: "routerStatus") { V5RouterStatusCard { sheet = .routerClassic } })
-        rows.append(homeRow(id: "health") { RouterHealthCard() })
-        rows.append(homeRow(id: "travel") { TravelModeCard() })
-        rows.append(homeRow(id: "doctor") { ProxyDoctorCard() })
-        rows.append(homeRow(id: "stats") { allStatsButton })
+        rows.append(homeRow(id: "routerStatus", version: "routerStatus") { V5RouterStatusCard { sheet = .routerClassic } })
+        rows.append(homeRow(id: "health", version: "health") { RouterHealthCard() })
+        rows.append(homeRow(id: "travel", version: "travel") { TravelModeCard() })
+        rows.append(homeRow(id: "doctor", version: "doctor") { ProxyDoctorCard() })
+        rows.append(homeRow(id: "stats", version: "stats|\(accent)") { allStatsButton })
         return [SmoothGroup(id: "home", rows: rows, spacing: 12, bottomSpacing: 22)]
     }
 
-    private func homeRow<Content: View>(id: String, @ViewBuilder content: @escaping () -> Content) -> SmoothRow {
-        SmoothRow(id: id) {
+    private func homeRow<Content: View>(id: String, version: String, @ViewBuilder content: @escaping () -> Content) -> SmoothRow {
+        SmoothRow(id: id, version: version) {
             content().padding(.horizontal, 14)
         }
+    }
+
+    // MARK: v6.40: дешёвые версии строк (что изменилось — то и перерисуется)
+
+    private var heroVersion: String {
+        let st = client.stats
+        return [
+            "hero",
+            "\(st?.num_dns_queries ?? -1)",
+            "\(st?.num_blocked_filtering ?? -1)",
+            "\(client.status?.protection_enabled == true)",
+            "\(client.status?.version ?? "")",
+            "\(client.enabledListRules)",
+            "\(client.pauseEnd?.timeIntervalSince1970 ?? 0)",
+            "\(client.dnsInfo?.cache_enabled == true)",
+            "\(client.dnsInfo?.cache_size ?? 0)",
+            "\(accent)"
+        ].joined(separator: "|")
+    }
+
+    private var quickVersion: String {
+        var parts: [String] = ["quick", quickTileIDs, "\(accent)"]
+        for tile in homeTiles {
+            parts.append(tile.id)
+            parts.append(tileTitle(tile))
+            parts.append(tileCaption(tile))
+        }
+        return parts.joined(separator: "|")
+    }
+
+    private var calmVersion: String {
+        "calm|\(tools.doctor?.badChecks24h ?? -1)|\(tools.doctor?.state ?? "")"
+    }
+
+    private var stripVersion: String {
+        [
+            "strip",
+            "\(tools.routerHealth?.cpuTemp ?? -1)",
+            routerCaption,
+            "\(tools.ssd?.usedPct ?? -1)",
+            "\(tools.ssd?.freeGb ?? -1)",
+            streetValue,
+            streetCaption,
+            "\(streetTint)"
+        ].joined(separator: "|")
+    }
+
+    private var nowCardVersion: String {
+        let period = homeStatsPeriod
+        guard client.homeStatsKey == period.rawValue, let stats = client.homeStats else {
+            return "now|none|\(period.rawValue)|\(client.isLoadingHomeStats)|\(accent)"
+        }
+        let q = stats.dns_queries ?? []
+        let b = stats.blocked_filtering ?? []
+        let top = topBlockedForPeriod(stats).map { "\($0.0)=\($0.1)" }.joined(separator: ",")
+        return "now|\(period.rawValue)|\(stats.num_dns_queries)|\(stats.num_blocked_filtering)|\(q.count)|\(q.reduce(0, +))|\(b.count)|\(b.reduce(0, +))|\(top)|\(accent)"
     }
 
     private var content: some View {
@@ -226,11 +289,10 @@ struct HomeV5View: View {
                         .lineLimit(1)
 
                     if !protectionOn, let end = client.pauseEnd {
-                        TimelineView(.periodic(from: .now, by: 1)) { context in
-                            Text("вернётся через \(remaining(until: end, now: context.date))")
-                                .font(.system(size: 10.5, weight: .semibold, design: .rounded).monospacedDigit())
-                                .foregroundStyle(.orange)
-                        }
+                        // v6.40: 1-секундный тикер — только внутри маленькой
+                        // изолированной вью: тикает она сама, а вся `V5Home`
+                        // (и этот ряд) не пересобирается.
+                        V5PauseCountdown(end: end)
                     }
                 }
 
@@ -359,15 +421,6 @@ struct HomeV5View: View {
     private func pause(minutes: Int) {
         Haptics.warning()
         Task { await client.setProtection(enabled: false, durationMs: Int64(minutes) * 60_000) }
-    }
-
-    private func remaining(until end: Date, now: Date) -> String {
-        let left = max(0, Int(end.timeIntervalSince(now)))
-        let h = left / 3600
-        let m = (left % 3600) / 60
-        let s = left % 60
-        if h > 0 { return String(format: "%d:%02d:%02d", h, m, s) }
-        return String(format: "%d:%02d", m, s)
     }
 
     // MARK: - Быстрые плитки (v424_quick_tiles)
@@ -876,5 +929,28 @@ struct HomeV5View: View {
             group.addTask { await tools.loadSSD() }
             group.addTask { await tools.loadGuest() }
         }
+    }
+}
+
+/// v6.40: обратный отсчёт паузы блокировки. Свой `TimelineView(.periodic(by: 1))`
+/// живёт только здесь — внутри одной маленькой строки и только пока пауза активна.
+private struct V5PauseCountdown: View {
+    let end: Date
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { context in
+            Text("вернётся через \(Self.remaining(until: end, now: context.date))")
+                .font(.system(size: 10.5, weight: .semibold, design: .rounded).monospacedDigit())
+                .foregroundStyle(.orange)
+        }
+    }
+
+    static func remaining(until end: Date, now: Date) -> String {
+        let left = max(0, Int(end.timeIntervalSince(now)))
+        let h = left / 3600
+        let m = (left % 3600) / 60
+        let s = left % 60
+        if h > 0 { return String(format: "%d:%02d:%02d", h, m, s) }
+        return String(format: "%d:%02d", m, s)
     }
 }

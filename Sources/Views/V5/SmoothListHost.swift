@@ -43,12 +43,24 @@ struct SmoothRow: Identifiable {
     /// изменении родителя»; непустая постоянная — строка не пересоздаётся
     /// (нужно полям ввода, чтобы не терять фокус и клавиатуру).
     let version: String
+    /// v6.40: строка чистого UIKit (`NativeRowCell`) — ноль SwiftUI внутри ячейки.
+    /// nil — обычная строка SwiftUI в `UIHostingConfiguration`.
+    let native: NativeRowConfig?
     let build: () -> AnyView
 
     init<Content: View>(id: String, version: String = "", @ViewBuilder content: @escaping () -> Content) {
         self.id = id
         self.version = version
+        self.native = nil
         self.build = { AnyView(content()) }
+    }
+
+    /// v6.40: чистая UIKit-строка: только `UILabel`/`UIImageView`/`UIButton`/`UISwitch`.
+    init(id: String, version: String, native: NativeRowConfig) {
+        self.id = id
+        self.version = version
+        self.native = native
+        self.build = { AnyView(EmptyView()) }
     }
 }
 
@@ -156,19 +168,9 @@ struct SmoothCardCellView<Content: View>: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
-            ZStack {
-                shape.fill(GlassFill.card(scheme))
-                if let tint = style.tint {
-                    shape.fill(tint.opacity(0.10))
-                }
-                shape.fill(
-                    LinearGradient(
-                        colors: [Color.white.opacity(0.10), Color.white.opacity(0.01)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
-            }
+            // v6.40: одна непрозрачная заливка (tint уже внутри цвета) — без белого
+            // градиентного слоя и без тени: GPU не смешивает 4–5 альфа-слоёв на пиксель.
+            shape.fill(GlassFill.card(scheme, tint: style.tint))
         }
         .overlay {
             shape.strokeBorder(
@@ -248,7 +250,8 @@ struct SmoothFlatRow {
 
 @MainActor
 final class SmoothListCoordinator: NSObject, UITableViewDataSource, UITableViewDelegate {
-    private let reuseID = "v639.smooth.row"
+    private let reuseID = "v640.smooth.row"
+    private let nativeReuseID = "v640.native.row"
     private weak var tableView: UITableView?
     private var flat: [SmoothFlatRow] = []
     private var keys: [String] = []
@@ -263,6 +266,15 @@ final class SmoothListCoordinator: NSObject, UITableViewDataSource, UITableViewD
     private var lastScrollToken = 0
     private var lastBottomExtra: CGFloat = -1
     private var lastColorScheme: ColorScheme?
+    /// v6.40: обновления, отложенные до остановки прокрутки (палец/инерция).
+    private var pendingGroups: [SmoothGroup]?
+    private var pendingForceVisible = false
+
+    /// Идёт ли сейчас прокрутка: палец на экране, торможение или тап-удержание.
+    private var isUserScrolling: Bool {
+        guard let tv = tableView else { return false }
+        return tv.isDragging || tv.isDecelerating || tv.isTracking
+    }
 
     // MARK: Создание таблицы
 
@@ -282,6 +294,7 @@ final class SmoothListCoordinator: NSObject, UITableViewDataSource, UITableViewD
         tv.dataSource = self
         tv.delegate = self
         tv.register(UITableViewCell.self, forCellReuseIdentifier: reuseID)
+        tv.register(NativeRowCell.self, forCellReuseIdentifier: nativeReuseID)
         if #available(iOS 26.0, *) {
             tv.topEdgeEffect.style = .soft
         }
@@ -309,11 +322,47 @@ final class SmoothListCoordinator: NSObject, UITableViewDataSource, UITableViewD
         }
         let schemeChanged = lastColorScheme != host.colorSchemeValue
         lastColorScheme = host.colorSchemeValue
-        apply(groups: host.groups, initial: false, forceVisible: schemeChanged)
+        if isUserScrolling {
+            // v6.40: пока идёт прокрутка — НИКАКИХ переконфигураций и
+            // performBatchUpdates (это и были микрозамирания на 120 Гц).
+            // Запоминаем последние группы и применим их, когда всё встанет.
+            pendingGroups = host.groups
+            pendingForceVisible = pendingForceVisible || schemeChanged
+        } else {
+            apply(groups: host.groups, initial: false, forceVisible: schemeChanged)
+        }
         if host.scrollToken != lastScrollToken {
             lastScrollToken = host.scrollToken
             scroll(to: host.scrollToID, animated: host.scrollAnimated)
         }
+    }
+
+    // MARK: v6.40: отложенные обновления — только после остановки прокрутки
+
+    private func flushPendingIfStopped() {
+        guard !isUserScrolling, let groups = pendingGroups else { return }
+        pendingGroups = nil
+        let force = pendingForceVisible
+        pendingForceVisible = false
+        apply(groups: groups, initial: false, forceVisible: force)
+    }
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate { flushPendingIfStopped() }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        flushPendingIfStopped()
+    }
+
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) {
+        flushPendingIfStopped()
+    }
+
+    func scrollViewShouldScrollToTop(_ scrollView: UIScrollView) -> Bool {
+        // Возврат к началу — тоже не ждём конца инерции, чтобы применить отложенное.
+        Task { @MainActor [weak self] in self?.flushPendingIfStopped() }
+        return true
     }
 
     private func applyBottomExtra(_ extra: CGFloat, on tv: UITableView) {
@@ -374,6 +423,12 @@ final class SmoothListCoordinator: NSObject, UITableViewDataSource, UITableViewD
     }
 
     private func apply(groups: [SmoothGroup], initial: Bool, forceVisible: Bool = false) {
+        // v6.40: во время прокрутки таблицу не трогаем — ждём остановки.
+        if !initial && isUserScrolling {
+            pendingGroups = groups
+            pendingForceVisible = pendingForceVisible || forceVisible
+            return
+        }
         let newFlat = Self.flatten(groups)
         let newKeys = newFlat.map { $0.key }
         let newVersions = newFlat.map { $0.row.version }
@@ -464,6 +519,21 @@ final class SmoothListCoordinator: NSObject, UITableViewDataSource, UITableViewD
     private func configure(_ cell: UITableViewCell, at indexPath: IndexPath) {
         guard indexPath.row < flat.count, let env else { return }
         let item = flat[indexPath.row]
+        // v6.40: плотные списки — чистая UIKit-ячейка, без SwiftUI внутри.
+        if let native = item.row.native, let nativeCell = cell as? NativeRowCell {
+            nativeCell.configure(native,
+                                 card: item.card,
+                                 first: item.first,
+                                 last: item.last,
+                                 divider: item.divider,
+                                 scheme: env.colorScheme)
+            cell.backgroundColor = .clear
+            cell.contentView.backgroundColor = .clear
+            cell.layer.shouldRasterize = false
+            cell.contentView.layer.shouldRasterize = false
+            displayedVersion[item.key] = item.row.version
+            return
+        }
         let content = env.decorate(item.row.build()).id(item.key)
         if let card = item.card {
             cell.contentConfiguration = UIHostingConfiguration {
@@ -484,6 +554,9 @@ final class SmoothListCoordinator: NSObject, UITableViewDataSource, UITableViewD
         cell.backgroundColor = .clear
         cell.contentView.backgroundColor = .clear
         cell.selectionStyle = .none
+        // v6.40: никакой растрируемой тени/слоя у ячейки.
+        cell.layer.shouldRasterize = false
+        cell.contentView.layer.shouldRasterize = false
         displayedVersion[item.key] = item.row.version
     }
 
@@ -521,9 +594,24 @@ final class SmoothListCoordinator: NSObject, UITableViewDataSource, UITableViewD
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: reuseID, for: indexPath)
+        let identifier = (indexPath.row < flat.count && flat[indexPath.row].row.native != nil) ? nativeReuseID : reuseID
+        let cell = tableView.dequeueReusableCell(withIdentifier: identifier, for: indexPath)
         configure(cell, at: indexPath)
         return cell
+    }
+
+    // v6.40: тап по чистой UIKit-строке — действие строки (шторка/экран/правка).
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        guard indexPath.row < flat.count else { return }
+        let item = flat[indexPath.row]
+        tableView.deselectRow(at: indexPath, animated: false)
+        item.row.native?.onTap?()
+    }
+
+    // v6.40: строки без действия (переключатель, поле ввода) не выделяются тапом.
+    func tableView(_ tableView: UITableView, willSelectRowAt indexPath: IndexPath) -> IndexPath? {
+        guard indexPath.row < flat.count else { return nil }
+        return flat[indexPath.row].row.native?.onTap == nil ? nil : indexPath
     }
 
     func tableView(_ tableView: UITableView, estimatedHeightForRowAt indexPath: IndexPath) -> CGFloat {
@@ -599,7 +687,7 @@ private struct NativeScrollRepresentable: UIViewControllerRepresentable {
     }
 }
 
-final class NativeScrollHostController: UIViewController {
+final class NativeScrollHostController: UIViewController, UIScrollViewDelegate {
     private let scrollView = UIScrollView()
     private let hosting: UIHostingController<AnyView>
     private let refresh = UIRefreshControl()
@@ -607,6 +695,12 @@ final class NativeScrollHostController: UIViewController {
     private var refreshAction: RefreshAction?
     private var bottomExtra: CGFloat = 0
     private var lastBottomExtra: CGFloat = -1
+    /// v6.40: контент, пришедший во время прокрутки, — применим, когда всё встанет.
+    private var pendingContent: AnyView?
+
+    private var isScrolling: Bool {
+        scrollView.isDragging || scrollView.isDecelerating || scrollView.isTracking
+    }
 
     init(content: AnyView, showsIndicators: Bool) {
         self.hosting = UIHostingController(rootView: content)
@@ -632,6 +726,7 @@ final class NativeScrollHostController: UIViewController {
         if #available(iOS 26.0, *) {
             scrollView.topEdgeEffect.style = .soft
         }
+        scrollView.delegate = self
         view.addSubview(scrollView)
         NSLayoutConstraint.activate([
             scrollView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -660,7 +755,13 @@ final class NativeScrollHostController: UIViewController {
 
     func update(content: AnyView, refreshAction: RefreshAction?, bottomExtra: CGFloat) {
         self.refreshAction = refreshAction
-        hosting.rootView = content
+        // v6.40: во время прокрутки не пересобираем `rootView` — ждём остановки.
+        if isScrolling {
+            pendingContent = content
+        } else {
+            hosting.rootView = content
+            pendingContent = nil
+        }
         if lastBottomExtra != bottomExtra {
             lastBottomExtra = bottomExtra
             var inset = scrollView.contentInset
@@ -668,6 +769,22 @@ final class NativeScrollHostController: UIViewController {
             scrollView.contentInset = inset
             scrollView.verticalScrollIndicatorInsets.bottom = bottomExtra
         }
+    }
+
+    // MARK: v6.40: не пересобирать `rootView` во время прокрутки
+
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate { flushPendingContent() }
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        flushPendingContent()
+    }
+
+    private func flushPendingContent() {
+        guard !isScrolling, let pending = pendingContent else { return }
+        pendingContent = nil
+        hosting.rootView = pending
     }
 
     @objc private func handleRefresh(_ sender: UIRefreshControl) {
